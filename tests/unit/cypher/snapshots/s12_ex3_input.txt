@@ -1,0 +1,11 @@
+# 00-maestro.md section 12, example 3, input
+query: "MATCH (mi:ModelInstance)-[:HAS_ENTITY]->(e) WHERE toLower(e.value) = 'acme' RETURN mi.uid"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=mi labels=(ModelInstance) props={} where=None
+    Rel var=__r0 types=(HAS_ENTITY) dir=out props={} where=None
+    Node var=e labels=* props={} where=None
+  where=(= (Func tolower (Prop (Var e) value)) (Lit "acme"))
+Return distinct=False order=() skip=None limit=None
+  mi.uid = (Prop (Var mi) uid)

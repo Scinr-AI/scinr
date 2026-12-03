@@ -1,0 +1,17 @@
+# tests/cypher/corpus/guard.jsonl, method count_node_relationships
+query: "CYPHER 25 MATCH (n:`StructureNode` {`id`: $anchor_0} WHERE n.tenant_id IN $__scope_tenants) MATCH (n WHERE (n.tenant_id IN $__scope_tenants OR (n.tenant_id IS NULL AND n:`CatalogModel`|`EntityLabel`|`ModelField`|`Theme`)))<-[r]-(m WHERE (m.tenant_id IN $__scope_tenants OR (m.tenant_id IS NULL AND m:`CatalogModel`|`EntityLabel`|`ModelField`|`Theme`))) RETURN type(r) AS type, labels(m) AS labels, count(r) AS count"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=n labels=(StructureNode) props={id: (Param anchor_0)} where=(IN (Prop (Var n) tenant_id) (Param __scope_tenants))
+  where=None
+Match optional=False
+  Path var=None selector=None
+    Node var=n labels=* props={} where=(OR (IN (Prop (Var n) tenant_id) (Param __scope_tenants)) (AND (IS NULL (Prop (Var n) tenant_id)) (LabelTest (Var n) (CatalogModel|EntityLabel|ModelField|Theme))))
+    Rel var=r types=* dir=in props={} where=None
+    Node var=m labels=* props={} where=(OR (IN (Prop (Var m) tenant_id) (Param __scope_tenants)) (AND (IS NULL (Prop (Var m) tenant_id)) (LabelTest (Var m) (CatalogModel|EntityLabel|ModelField|Theme))))
+  where=None
+Return distinct=False order=() skip=None limit=None
+  type = (Func type (Var r))
+  labels = (Func labels (Var m))
+  count = (Func count (Var r))

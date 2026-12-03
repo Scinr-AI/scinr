@@ -1,0 +1,15 @@
+query: "MATCH (a:Document)((x)-[r:HAS_STRUCTURE]->(y) WHERE x.v < y.v AND r.w > $min){1,3}(b) RETURN a.name AS n, b.name AS m"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=a labels=(Document) props={} where=None
+    Quantified min=1 max=3
+      Node var=x labels=* props={} where=None
+      Rel var=r types=(HAS_STRUCTURE) dir=out props={} where=None
+      Node var=y labels=* props={} where=None
+      where=(AND (< (Prop (Var x) v) (Prop (Var y) v)) (> (Prop (Var r) w) (Param min)))
+    Node var=b labels=* props={} where=None
+  where=None
+Return distinct=False order=() skip=None limit=None
+  n = (Prop (Var a) name)
+  m = (Prop (Var b) name)

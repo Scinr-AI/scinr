@@ -1,0 +1,24 @@
+# tests/cypher/corpus/library.jsonl, method get_extraction_links
+query: "MATCH (d:Document) WHERE d.latest = true MATCH (d)-[:HAS_STRUCTURE|HAS_CHILD*1..]->(:StructureNode)-[:HAS_EXTRACTION]->(er:ExtractionResult)-[r]->(mi:ModelInstance) WHERE (er[$fk0] CONTAINS $fv0 OR mi[$fk0] CONTAINS $fv0) RETURN DISTINCT er {.*, embedding: null} AS er, type(r) AS rel_type, mi ORDER BY er.uid, type(r), mi.uid"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=d labels=(Document) props={} where=None
+  where=(= (Prop (Var d) latest) (Lit true))
+Match optional=False
+  Path var=None selector=None
+    Node var=d labels=* props={} where=None
+    Quantified min=1 max=None
+      Node var=__a0 labels=* props={} where=None
+      Rel var=__r0 types=(HAS_STRUCTURE|HAS_CHILD) dir=out props={} where=None
+      Node var=__a1 labels=* props={} where=None
+    Node var=__a2 labels=(StructureNode) props={} where=None
+    Rel var=__r1 types=(HAS_EXTRACTION) dir=out props={} where=None
+    Node var=er labels=(ExtractionResult) props={} where=None
+    Rel var=r types=* dir=out props={} where=None
+    Node var=mi labels=(ModelInstance) props={} where=None
+  where=(OR (CONTAINS (DynProp (Var er) (Param fk0)) (Param fv0)) (CONTAINS (DynProp (Var mi) (Param fk0)) (Param fv0)))
+Return distinct=True order=((Prop (Var er) uid) ASC, (Var rel_type) ASC, (Prop (Var mi) uid) ASC) skip=None limit=None
+  er = (MapProjection (Var er) .* (embedding (Lit null)))
+  rel_type = (Func type (Var r))
+  mi = (Var mi)

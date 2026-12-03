@@ -1,0 +1,28 @@
+# tests/cypher/corpus/guard.jsonl, method get_entity_triples
+query: "CYPHER 25 MATCH (e:Entity WHERE e.tenant_id IN $__scope_tenants)-[p]->(o:Entity WHERE o.tenant_id IN $__scope_tenants) WHERE (e.uid = $k OR e.value = $k OR e.normalized_value = $kl) RETURN e.value AS subject, type(p) AS predicate, p.predicate_raw AS predicate_raw, o.value AS object UNION MATCH (s:Entity WHERE s.tenant_id IN $__scope_tenants)-[p]->(e:Entity WHERE e.tenant_id IN $__scope_tenants) WHERE (e.uid = $k OR e.value = $k OR e.normalized_value = $kl) RETURN s.value AS subject, type(p) AS predicate, p.predicate_raw AS predicate_raw, e.value AS object"
+---
+Union all=False
+  Query
+    Match optional=False
+      Path var=None selector=None
+        Node var=e labels=(Entity) props={} where=(IN (Prop (Var e) tenant_id) (Param __scope_tenants))
+        Rel var=p types=* dir=out props={} where=None
+        Node var=o labels=(Entity) props={} where=(IN (Prop (Var o) tenant_id) (Param __scope_tenants))
+      where=(OR (OR (= (Prop (Var e) uid) (Param k)) (= (Prop (Var e) value) (Param k))) (= (Prop (Var e) normalized_value) (Param kl)))
+    Return distinct=False order=() skip=None limit=None
+      subject = (Prop (Var e) value)
+      predicate = (Func type (Var p))
+      predicate_raw = (Prop (Var p) predicate_raw)
+      object = (Prop (Var o) value)
+  Query
+    Match optional=False
+      Path var=None selector=None
+        Node var=s labels=(Entity) props={} where=(IN (Prop (Var s) tenant_id) (Param __scope_tenants))
+        Rel var=p types=* dir=out props={} where=None
+        Node var=e labels=(Entity) props={} where=(IN (Prop (Var e) tenant_id) (Param __scope_tenants))
+      where=(OR (OR (= (Prop (Var e) uid) (Param k)) (= (Prop (Var e) value) (Param k))) (= (Prop (Var e) normalized_value) (Param kl)))
+    Return distinct=False order=() skip=None limit=None
+      subject = (Prop (Var s) value)
+      predicate = (Func type (Var p))
+      predicate_raw = (Prop (Var p) predicate_raw)
+      object = (Prop (Var e) value)

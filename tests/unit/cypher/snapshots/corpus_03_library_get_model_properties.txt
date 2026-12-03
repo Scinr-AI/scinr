@@ -1,0 +1,16 @@
+# tests/cypher/corpus/library.jsonl, method get_model_properties
+query: "MATCH (mi:ModelInstance {model_class: $mc}) WITH mi LIMIT 500 UNWIND keys(mi) AS k WITH DISTINCT k WHERE NOT k IN ['uid', 'model_class'] RETURN collect(k) AS observed"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=mi labels=(ModelInstance) props={model_class: (Param mc)} where=None
+  where=None
+With distinct=False order=() skip=None limit=(Lit 500)
+  mi = (Var mi)
+  where=None
+Unwind var=k expr=(Func keys (Var mi))
+With distinct=True order=() skip=None limit=None
+  k = (Var k)
+  where=(NOT (IN (Var k) (List (Lit "uid") (Lit "model_class"))))
+Return distinct=False order=() skip=None limit=None
+  observed = (Func collect (Var k))

@@ -1,0 +1,9 @@
+# tests/cypher/corpus/guard.jsonl, method get_model_instances_by_class
+query: "CYPHER 25 MATCH (mi:ModelInstance {model_class: $model_class} WHERE mi.tenant_id IN $__scope_tenants) RETURN mi ORDER BY mi.`uid` SKIP 1 LIMIT 2"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=mi labels=(ModelInstance) props={model_class: (Param model_class)} where=(IN (Prop (Var mi) tenant_id) (Param __scope_tenants))
+  where=None
+Return distinct=False order=((Prop (Var mi) uid) ASC) skip=(Lit 1) limit=(Lit 2)
+  mi = (Var mi)

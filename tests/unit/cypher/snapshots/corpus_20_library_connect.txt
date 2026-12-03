@@ -1,0 +1,5 @@
+# tests/cypher/corpus/library.jsonl, method connect
+query: "RETURN 1 AS ok"
+---
+Return distinct=False order=() skip=None limit=None
+  ok = (Lit 1)

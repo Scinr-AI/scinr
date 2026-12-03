@@ -1,0 +1,9 @@
+# tests/cypher/corpus/library.jsonl, method get_labeled_entity
+query: "MATCH (le:LabeledEntity {uid: $uid}) RETURN le"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=le labels=(LabeledEntity) props={uid: (Param uid)} where=None
+  where=None
+Return distinct=False order=() skip=None limit=None
+  le = (Var le)

@@ -1,0 +1,17 @@
+# tests/cypher/corpus/library.jsonl, method find_shell_model_instances
+query: "MATCH (mi:ModelInstance) WITH mi.model_class AS m, avg(size(keys(mi))) AS avgk MATCH (mi2:ModelInstance {model_class: m}) WHERE (size(keys(mi2)) < avgk * 0.5 OR size(keys(mi2)) <= 3) RETURN mi2 AS mi ORDER BY mi.model_class, mi.uid"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=mi labels=(ModelInstance) props={} where=None
+  where=None
+With distinct=False order=() skip=None limit=None
+  m = (Prop (Var mi) model_class)
+  avgk = (Func avg (Func size (Func keys (Var mi))))
+  where=None
+Match optional=False
+  Path var=None selector=None
+    Node var=mi2 labels=(ModelInstance) props={model_class: (Var m)} where=None
+  where=(OR (< (Func size (Func keys (Var mi2))) (* (Var avgk) (Lit 0.5))) (<= (Func size (Func keys (Var mi2))) (Lit 3)))
+Return distinct=False order=((Prop (Var mi) model_class) ASC, (Prop (Var mi) uid) ASC) skip=None limit=None
+  mi = (Var mi2)

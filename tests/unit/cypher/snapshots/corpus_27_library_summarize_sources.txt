@@ -1,0 +1,9 @@
+# tests/cypher/corpus/library.jsonl, method summarize_sources
+query: "MATCH (d:Document) WHERE d.path IN $paths RETURN d"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=d labels=(Document) props={} where=None
+  where=(IN (Prop (Var d) path) (Param paths))
+Return distinct=False order=() skip=None limit=None
+  d = (Var d)

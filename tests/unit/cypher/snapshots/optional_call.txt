@@ -1,0 +1,18 @@
+query: "MATCH (d:Document) OPTIONAL CALL (d) { MATCH (d)-[:HAS_STRUCTURE]->(s) RETURN s.title AS title } RETURN d.name AS doc, title"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=d labels=(Document) props={} where=None
+  where=None
+CallSubquery imports=(d) optional=True
+  Match optional=False
+    Path var=None selector=None
+      Node var=d labels=* props={} where=None
+      Rel var=__r0 types=(HAS_STRUCTURE) dir=out props={} where=None
+      Node var=s labels=* props={} where=None
+    where=None
+  Return distinct=False order=() skip=None limit=None
+    title = (Prop (Var s) title)
+Return distinct=False order=() skip=None limit=None
+  doc = (Prop (Var d) name)
+  title = (Var title)

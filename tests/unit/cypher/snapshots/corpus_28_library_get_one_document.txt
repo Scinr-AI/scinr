@@ -1,0 +1,9 @@
+# tests/cypher/corpus/library.jsonl, method get_one_document
+query: "MATCH (d:Document {path: $path, version: $version}) RETURN d"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=d labels=(Document) props={path: (Param path), version: (Param version)} where=None
+  where=None
+Return distinct=False order=() skip=None limit=None
+  d = (Var d)

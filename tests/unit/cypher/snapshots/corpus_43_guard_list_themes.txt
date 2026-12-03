@@ -1,0 +1,9 @@
+# tests/cypher/corpus/guard.jsonl, method list_themes
+query: "CYPHER 25 MATCH (n:StructureNode WHERE n.tenant_id IN $__scope_tenants) WHERE n.theme IS NOT NULL RETURN DISTINCT n.theme AS name ORDER BY name"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=n labels=(StructureNode) props={} where=(IN (Prop (Var n) tenant_id) (Param __scope_tenants))
+  where=(IS NOT NULL (Prop (Var n) theme))
+Return distinct=True order=((Var name) ASC) skip=None limit=None
+  name = (Prop (Var n) theme)

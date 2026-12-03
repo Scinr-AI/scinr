@@ -1,0 +1,9 @@
+# tests/cypher/corpus/library.jsonl, method get_labeled_entities
+query: "MATCH (le:LabeledEntity) RETURN le ORDER BY le.label, le.value"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=le labels=(LabeledEntity) props={} where=None
+  where=None
+Return distinct=False order=((Prop (Var le) label) ASC, (Prop (Var le) value) ASC) skip=None limit=None
+  le = (Var le)

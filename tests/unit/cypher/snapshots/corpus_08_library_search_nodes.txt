@@ -1,0 +1,15 @@
+# tests/cypher/corpus/library.jsonl, method search_nodes
+query: "MATCH (n:`Entity`) WITH n, CASE WHEN n.`uid` = $key_0 THEN 'key' WHEN toLower(n.`value`) CONTAINS $needle THEN 'value' END AS field WHERE field IS NOT NULL RETURN elementId(n) AS eid, field, n { .id, .label, .model, .name, .path, .tenant_id, .uid, .version } AS ident"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=n labels=(Entity) props={} where=None
+  where=None
+With distinct=False order=() skip=None limit=None
+  n = (Var n)
+  field = (Case (WHEN (= (Prop (Var n) uid) (Param key_0)) (Lit "key")) (WHEN (CONTAINS (Func tolower (Prop (Var n) value)) (Param needle)) (Lit "value")) else=None)
+  where=(IS NOT NULL (Var field))
+Return distinct=False order=() skip=None limit=None
+  eid = (Func elementid (Var n))
+  field = (Var field)
+  ident = (MapProjection (Var n) (id (Prop (Var n) id)) (label (Prop (Var n) label)) (model (Prop (Var n) model)) (name (Prop (Var n) name)) (path (Prop (Var n) path)) (tenant_id (Prop (Var n) tenant_id)) (uid (Prop (Var n) uid)) (version (Prop (Var n) version)))

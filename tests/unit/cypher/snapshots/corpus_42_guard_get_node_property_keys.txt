@@ -1,0 +1,12 @@
+# tests/cypher/corpus/guard.jsonl, method get_node_property_keys
+query: "CYPHER 25 MATCH (n:`Entity` WHERE n.tenant_id IN $__scope_tenants) WITH n ORDER BY n.`uid` LIMIT 1 RETURN keys(n) AS ks"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=n labels=(Entity) props={} where=(IN (Prop (Var n) tenant_id) (Param __scope_tenants))
+  where=None
+With distinct=False order=((Prop (Var n) uid) ASC) skip=None limit=(Lit 1)
+  n = (Var n)
+  where=None
+Return distinct=False order=() skip=None limit=None
+  ks = (Func keys (Var n))

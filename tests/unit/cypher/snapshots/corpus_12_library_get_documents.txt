@@ -1,0 +1,9 @@
+# tests/cypher/corpus/library.jsonl, method get_documents
+query: "MATCH (d:Document) WHERE d.latest = true AND d.`name` =~ $w_name RETURN d ORDER BY d.path, d.version"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=d labels=(Document) props={} where=None
+  where=(AND (= (Prop (Var d) latest) (Lit true)) (=~ (Prop (Var d) name) (Param w_name)))
+Return distinct=False order=((Prop (Var d) path) ASC, (Prop (Var d) version) ASC) skip=None limit=None
+  d = (Var d)

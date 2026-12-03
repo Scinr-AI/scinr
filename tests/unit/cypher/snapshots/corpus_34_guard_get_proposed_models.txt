@@ -1,0 +1,22 @@
+# tests/cypher/corpus/guard.jsonl, method get_proposed_models
+query: "CYPHER 25 MATCH (n:StructureNode WHERE n.tenant_id IN $__scope_tenants)-[:HAS_MODEL_DECISION]->(__scope_n0 :ModelDecision WHERE __scope_n0.tenant_id IN $__scope_tenants)-[:HAS_PROPOSED_MODEL]->(pm:ProposedModel WHERE pm.tenant_id IN $__scope_tenants) RETURN pm, [(pm WHERE (pm.tenant_id IN $__scope_tenants OR (pm.tenant_id IS NULL AND pm:`CatalogModel`|`EntityLabel`|`ModelField`|`Theme`)))-[:HAS_PROPOSED_FIELD]->(f WHERE (f.tenant_id IN $__scope_tenants OR (f.tenant_id IS NULL AND f:`CatalogModel`|`EntityLabel`|`ModelField`|`Theme`))) | f { .* }] AS fields, n.id AS node_id ORDER BY pm.uid"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=n labels=(StructureNode) props={} where=(IN (Prop (Var n) tenant_id) (Param __scope_tenants))
+    Rel var=__r0 types=(HAS_MODEL_DECISION) dir=out props={} where=None
+    Node var=__scope_n0 labels=(ModelDecision) props={} where=(IN (Prop (Var __scope_n0) tenant_id) (Param __scope_tenants))
+    Rel var=__r1 types=(HAS_PROPOSED_MODEL) dir=out props={} where=None
+    Node var=pm labels=(ProposedModel) props={} where=(IN (Prop (Var pm) tenant_id) (Param __scope_tenants))
+  where=None
+Return distinct=False order=((Prop (Var pm) uid) ASC) skip=None limit=None
+  pm = (Var pm)
+  fields = (PatternComp #0)
+    #0 PatternComp
+      Path var=None selector=None
+        Node var=pm labels=* props={} where=(OR (IN (Prop (Var pm) tenant_id) (Param __scope_tenants)) (AND (IS NULL (Prop (Var pm) tenant_id)) (LabelTest (Var pm) (CatalogModel|EntityLabel|ModelField|Theme))))
+        Rel var=__r2 types=(HAS_PROPOSED_FIELD) dir=out props={} where=None
+        Node var=f labels=* props={} where=(OR (IN (Prop (Var f) tenant_id) (Param __scope_tenants)) (AND (IS NULL (Prop (Var f) tenant_id)) (LabelTest (Var f) (CatalogModel|EntityLabel|ModelField|Theme))))
+      where=None
+      project=(MapProjection (Var f) .*)
+  node_id = (Prop (Var n) id)

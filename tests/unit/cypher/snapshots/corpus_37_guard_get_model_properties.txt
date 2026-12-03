@@ -1,0 +1,16 @@
+# tests/cypher/corpus/guard.jsonl, method get_model_properties
+query: "CYPHER 25 MATCH (mi:ModelInstance {model_class: $mc} WHERE mi.tenant_id IN $__scope_tenants) WITH mi LIMIT 500 UNWIND keys(mi) AS k WITH DISTINCT k WHERE NOT k IN [$__scope_s0, $__scope_s1] RETURN collect(k) AS observed"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=mi labels=(ModelInstance) props={model_class: (Param mc)} where=(IN (Prop (Var mi) tenant_id) (Param __scope_tenants))
+  where=None
+With distinct=False order=() skip=None limit=(Lit 500)
+  mi = (Var mi)
+  where=None
+Unwind var=k expr=(Func keys (Var mi))
+With distinct=True order=() skip=None limit=None
+  k = (Var k)
+  where=(NOT (IN (Var k) (List (Param __scope_s0) (Param __scope_s1))))
+Return distinct=False order=() skip=None limit=None
+  observed = (Func collect (Var k))
