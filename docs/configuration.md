@@ -83,6 +83,10 @@ Used when `GRAPH_BACKEND`, `STORAGE_BACKEND` or `FREEZE_BACKEND` is `postgres` o
 | `SQL_MAX_ENGINES` | `64` | Maximum SQL engines kept in cache (separately for the synchronous and the asynchronous ones), one per distinct connection (`sql_url`, `sql_schema`, pool size, text-search config) and, for the asynchronous ones, per event loop (minimum `1`). The least recently used one is disposed when the limit is exceeded. Each engine has its own pool, so a process using several configurations can open up to `SQL_POOL_SIZE` connections per engine. See [Several configurations in one process](user-guides/sql-graph.md#several-configurations-in-one-process). |
 | `SQL_FULLTEXT_CONFIG` | `simple` | Postgres text-search configuration of the full-text index on `info_units`. Applied only when the schema is created. Must be a plain identifier. |
 | `SQLITE_FILES_DIR` | *(empty: `<db path without extension>.files/`)* | Folder for the binaries (raw files, images, snapshots) kept by the SQLite backend. Required for an in-memory database. |
+| `CYPHER_MAX_ENUMERATION_HOPS` | `12` | `execute_cypher` on the SQL backends: the longest quantified path (`*1..n`, `{1,n}`) whose paths are enumerated one by one (a named path, a used relationship list, a count of paths). A query that needs a longer enumeration is rejected with `CypherUnsupportedError` (reason `limits`); queries that only need the reached nodes (`DISTINCT`, `EXISTS`) take any bound. Between `1` and `64` (the translator's own ceiling; a larger value is a `ConfigurationError`). The cost of an enumeration grows with the branching of the graph: raise it only for graphs where the paths stay few. |
+| `CYPHER_MAX_UNION_BRANCHES` | `96` | `execute_cypher` on the SQL backends: the most `UNION ALL` branches one translated statement may have (one per candidate label of each unlabelled node, 2 per undirected or multi-type relationship, one per `UNION` branch). A query that needs more is rejected with `CypherUnsupportedError` (reason `limits`). Between `1` and `256` (the translator's own ceiling). The planner time of Postgres grows with the number of branches. |
+| `CYPHER_MAX_SHORTEST_PAIRS` | `1000` | `execute_cypher` on the SQL backends: the most pairs of end nodes a `SHORTEST` pattern may search. One breadth-first search runs per pair, so the cost grows with the product of the candidates of both ends. The pairs are streamed and the query is rejected with `CypherUnsupportedError` (reason `limits`) as soon as it has more. Between `1` and `100000` (the translator's own ceiling). |
+| `CYPHER_DEFAULT_TIMEOUT_SECONDS` | `60` | `execute_cypher` on the SQL backends: deadline in seconds of a call that passes no `timeout_seconds` (the whole call: the `SHORTEST` search, the statement and the rebuild of the entities). Exceeding it raises `QueryTimeoutError`. `0` disables it (no deadline unless the call passes one). A finite number `>= 0`; fractions are allowed. Neo4j is not affected (no client deadline; the server's `db.transaction.timeout` applies). |
 
 ### PDF / Mistral OCR
 
@@ -193,6 +197,10 @@ The same settings as the [SQL environment variables](#sql-postgresql-and-sqlite)
 | `sql_max_engines` | `int \| None` | Maximum SQL engines kept in cache per kind, sync and async (least recently used is disposed). Minimum `1`. Default `64`. |
 | `sql_fulltext_config` | `str \| None` | Postgres text-search configuration. Default `"simple"`. |
 | `sqlite_files_dir` | `str \| None` | Folder for the SQLite binaries. Default `""` (next to the `.db`). |
+| `cypher_max_enumeration_hops` | `int \| None` | Longest quantified path whose paths `execute_cypher` enumerates on the SQL backends (`1`-`64`). Default `12`. |
+| `cypher_max_union_branches` | `int \| None` | Most `UNION ALL` branches of one statement translated by `execute_cypher` on the SQL backends (`1`-`256`). Default `96`. |
+| `cypher_max_shortest_pairs` | `int \| None` | Most pairs of end nodes a `SHORTEST` pattern may search in `execute_cypher` on the SQL backends (`1`-`100000`). Default `1000`. |
+| `cypher_default_timeout_seconds` | `float \| None` | Deadline in seconds of an `execute_cypher` call without `timeout_seconds` on the SQL backends (`0` disables it). Default `60`. |
 
 ### Models / Themes Parameters
 
@@ -648,6 +656,10 @@ For quick lookup, here is every configurable setting with its resolution chain:
 | **SQL Max Engines** | `sql_max_engines` | `SQL_MAX_ENGINES` | `64` |
 | **SQL Full-text Config** | `sql_fulltext_config` | `SQL_FULLTEXT_CONFIG` | `simple` |
 | **SQLite Files Dir** | `sqlite_files_dir` | `SQLITE_FILES_DIR` | `""` (`<db path>.files/`) |
+| **Cypher Max Enumeration Hops** | `cypher_max_enumeration_hops` | `CYPHER_MAX_ENUMERATION_HOPS` | `12` |
+| **Cypher Max Union Branches** | `cypher_max_union_branches` | `CYPHER_MAX_UNION_BRANCHES` | `96` |
+| **Cypher Max Shortest Pairs** | `cypher_max_shortest_pairs` | `CYPHER_MAX_SHORTEST_PAIRS` | `1000` |
+| **Cypher Default Timeout Seconds** | `cypher_default_timeout_seconds` | `CYPHER_DEFAULT_TIMEOUT_SECONDS` | `60` |
 | **Mistral API Key** | `mistral_api_key` | `MISTRAL_API_KEY` | `None` |
 | **OCR Max Pages** | `mistral_ocr_safe_max_pages` | `MISTRAL_OCR_SAFE_MAX_PAGES` | `900` |
 | **OCR Max Bytes** | `mistral_ocr_safe_max_bytes` | `MISTRAL_OCR_SAFE_MAX_BYTES` | `47185920` |

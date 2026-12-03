@@ -81,6 +81,7 @@ nav:
       - Tabular Pipeline: user-guides/tabular-pipeline.md
       - Neo4j Graph Storage: user-guides/neo4j-graph.md
       - SQL Graph Backends: user-guides/sql-graph.md
+      - Cypher on SQL Backends: user-guides/cypher-sql.md
       - Graph Navigation: user-guides/graph-navigation.md
       - Document Deletion: user-guides/document-deletion.md
       - Document Freezing: user-guides/document-freezing.md

@@ -14,6 +14,11 @@ an optional extra. See the new [SQL Graph Backends](docs/user-guides/sql-graph.m
 guide and the [Graph backends](docs/architecture.md#8e-graph-backends-neo4j-and-sql)
 section of the architecture.
 
+### Licence metadata
+
+- The package metadata now declares `GPL-3.0-or-later`, matching `LICENSE` (it said
+  `Apache-2.0`).
+
 ### Breaking changes
 
 - **`neo4j` is now an optional extra.** `pip install scinr` no longer installs the
@@ -49,6 +54,15 @@ section of the architecture.
     `sql_pool_size` / `SQL_POOL_SIZE` / `10`, `sql_fulltext_config` / `SQL_FULLTEXT_CONFIG` /
     `"simple"`, `sqlite_files_dir` / `SQLITE_FILES_DIR` / `""` (the `.files/` folder next to
     the `.db`). `sql_url` is redacted in logs and in `repr(config)`.
+  - `execute_cypher` limits (SQL backends): `cypher_max_enumeration_hops` /
+    `CYPHER_MAX_ENUMERATION_HOPS` / `12` (1-64) and `cypher_max_union_branches` /
+    `CYPHER_MAX_UNION_BRANCHES` / `96` (1-256), and `cypher_max_shortest_pairs` /
+    `CYPHER_MAX_SHORTEST_PAIRS` / `1000` (1-100000: the end pairs a `SHORTEST` pattern may
+    search, one breadth-first search per pair). A query that exceeds one is rejected with
+    `CypherUnsupportedError(reason="limits")`. `cypher_default_timeout_seconds` /
+    `CYPHER_DEFAULT_TIMEOUT_SECONDS` / `60` (a finite number `>= 0`; `0` disables it): the
+    deadline of an `execute_cypher` call that passes no `timeout_seconds`
+    (`QueryTimeoutError`). See `execute_cypher` below.
   - **Simple mode** (default): newton creates the schema on first use and migrates it when it
     is behind. Migrations are numbered `.sql` files per dialect with the `newton_schema`
     control table (no Alembic).
@@ -130,10 +144,58 @@ section of the architecture.
   used one is disposed when the limit is exceeded. Each engine has its own pool
   (`sql_pool_size`), so the connections a process can open grow with
   `sql_pool_size x number of configurations`.
+- **`execute_cypher`: read-only Cypher on every graph backend**
+  (`GraphNavigator.execute_cypher(query, params, *, timeout_seconds, max_rows)`, also
+  `execute_raw(query, dialect="cypher")` on the SQL backends). On Neo4j the query runs as
+  written; on PostgreSQL and SQLite it is **translated to SQL** (`scinr.newton.cypher`: ANTLR
+  parser of the Cypher 25 grammar of `neo4j/cypher-language-support`, validator, binder and a
+  SQLAlchemy Core compiler), run in a read-only transaction and its nodes, relationships and
+  paths are rebuilt in the same transaction. Every backend returns a `CypherResult` (`columns`,
+  `rows`, `missing`, `data()` like `neo4j.Record.data()`) whose entities are `CypherNode`,
+  `CypherRelationship` and `CypherPath`. Scoped navigators refuse it, like `execute_raw`.
+  - A construct the translator cannot run faithfully is rejected, never approximated:
+    `CypherSyntaxError` (`reason="syntax"`) and `CypherUnsupportedError` with `reason`
+    `"write"`, `"unsupported"`, `"phase_b"` (planned) or `"limits"` (new exceptions in
+    `scinr.newton.exceptions`, both `NavigationError`s). Not translated: writes and
+    administration, procedures, `SEARCH`, dynamic labels, `ALL SHORTEST`, `SHORTEST k` with
+    k > 1, `percentileCont`, `percentileDisc`, `stdev`, `stdevP`, among others (the guide lists
+    them, generated from the code).
+  - SQLite needs 3.38 or newer for `execute_cypher` (`UnsupportedOperationError` below), 3.44
+    for `collect()` after `ORDER BY` and ordered `COLLECT { }`, and 3.46 for `reduce()`. On
+    SQLite, an `OPTIONAL MATCH` or `CALL (x) { }` that depends on variables outside its own
+    pattern (no `LATERAL` there) is rejected with `reason="unsupported"` unless it is a pure
+    aggregate.
+  - `timeout_seconds` is one deadline for the whole call (the `SHORTEST` search included;
+    PostgreSQL `statement_timeout`, SQLite progress handler, Neo4j transaction timeout).
+    Without it, the SQL backends apply a default deadline, `cypher_default_timeout_seconds` /
+    `CYPHER_DEFAULT_TIMEOUT_SECONDS` (`60` seconds; `0` disables it); Neo4j applies no client
+    deadline (the server's `db.transaction.timeout`). On SQLite, `=~` refuses a pattern
+    longer than 1000 characters and one it cannot evaluate in bounded time
+    (`reason="limits"`).
+  - Variable-length patterns are enumerated (one row per path, like Neo4j) whenever the rows
+    count, also over the document-tree relationship types, so the result stays Neo4j's even on
+    data that is not a tree; a cheaper reachability search is used only when the result
+    cannot see the multiplicity (`DISTINCT`, `EXISTS`). An enumeration whose first node is
+    already bound starts from the bound nodes only.
+  - Tenant isolation stays with the caller (`graphApi` rewrites the query before calling
+    newton); newton enforces read-only execution, bound parameters, and per-execution tokens on
+    the entity references so stored data cannot forge one.
+  - Differences from Neo4j (ten accepted ones, e.g. `replace(s, '', r)`, `toString` of large
+    floats, `round(x, p)` on SQLite, order of lists and maps in dynamic positions, regex syntax
+    of the engine) and the full tables of supported and rejected constructs are in the new
+    [Cypher on SQL Backends](docs/user-guides/cypher-sql.md) guide. Licence and attribution of
+    the grammar in `src/scinr/newton/cypher/NOTICE.md` (Apache-2.0, Neo4j; Apache AGE was only
+    a source of ideas).
+  - `antlr4-python3-runtime==4.13.2` is added to the `postgres` and `sqlite` extras.
 - **`execute_raw` / `execute_raw_one` accept `timeout_seconds=` and `max_rows=`**
   (keyword-only, both default `None` = no limit). `timeout_seconds` aborts the query with the
   new `QueryTimeoutError`: Postgres uses `statement_timeout` of the read-only transaction,
-  Neo4j the transaction timeout, and SQLite ignores it (it has no server-side timeout).
+  Neo4j the transaction timeout, and SQLite (which has no server-side timeout) a progress
+  handler that interrupts the statement at the deadline. On SQLite the `REGEXP` operator
+  (`regexp()`, Python `re.search` syntax) is bounded too: it uses `re` while the worst case
+  of the pattern for the value is small and a linear-time automaton otherwise, stops at the
+  deadline, and refuses a pattern whose cost cannot be bounded (backreferences or lookaround
+  over a long value) with a `NavigationError`; results of ordinary patterns are unchanged.
   `max_rows` caps the result at **at most `max_rows + 1`** rows, so a caller knows the result
   was truncated when it receives more than `max_rows`.
 - **`QueryTimeoutError`** (a `NavigationError`, exported from `scinr.newton` and
@@ -258,7 +320,9 @@ Between the SQL backends and Neo4j (full list in
   pick the one that sorts first by code-point order (on Postgres this replaced a
   collation-dependent order); Neo4j picks any of them. The SQL engines compute it with a
   bidirectional BFS.
-- `execute_raw` takes read-only SQL on the SQL backends, not Cypher.
+- `execute_raw` takes read-only SQL on the SQL backends; for Cypher use `execute_cypher` or
+  `execute_raw(dialect="cypher")` (translated to SQL, see the differences in
+  [Cypher on SQL Backends](docs/user-guides/cypher-sql.md#differences-from-neo4j)).
 - `get_graph_summary` filtered by `created_by_user_id` or `job_id` fails on Neo4j with a
   `CypherSyntaxError`; the SQL backends answer it.
 - On SQLite tenant isolation is the software filter only (no RLS) and writes are serialized.

@@ -695,8 +695,9 @@ truncated = len(rows) > 1000    # the result has at most max_rows + 1 rows
 ```
 
 `timeout_seconds` aborts the query with `QueryTimeoutError` (Postgres: `statement_timeout` of
-the read-only transaction; Neo4j: the transaction timeout; SQLite ignores it, there is no
-server-side timeout). `max_rows` caps the result at **at most `max_rows + 1`** rows, so
+the read-only transaction; Neo4j: the transaction timeout; SQLite, which has no server-side
+timeout: a progress handler interrupts the statement at the deadline, and the `REGEXP`
+operator, bounded against catastrophic backtracking, stops at it too). `max_rows` caps the result at **at most `max_rows + 1`** rows, so
 receiving more than `max_rows` tells you it was truncated. Both default to `None` (no limit).
 
 `execute_raw` is **non-portable** — the query is written in the engine's own
@@ -726,6 +727,8 @@ table names need no schema prefix), and SQLite with `PRAGMA query_only`. A
 statement that writes fails with a `NavigationError`. Like on Neo4j,
 `execute_raw` cannot be scoped to a tenant: it is an administrative tool outside
 the isolation contract.
+
+For portable, read-only **Cypher** on every backend (translated to SQL on PostgreSQL and SQLite, with the same typed results) use `execute_cypher`, or `execute_raw(query, dialect="cypher")`, which calls it: see [Cypher on SQL Backends](cypher-sql.md).
 
 Limits of the SQL `execute_raw`:
 

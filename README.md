@@ -274,6 +274,10 @@ For the full parameter reference, see the [module README](src/scinr/newton/READM
 | `SQL_POOL_SIZE` | No | `10` | Connection pool size of each SQL engine |
 | `SQL_FULLTEXT_CONFIG` | No | `simple` | Postgres text-search configuration (applied when the schema is created) |
 | `SQLITE_FILES_DIR` | No | next to the `.db` | Folder for the binaries kept by the SQLite backend |
+| `CYPHER_MAX_ENUMERATION_HOPS` | No | `12` | `execute_cypher` on SQL backends: longest quantified path enumerated path by path (1-64) |
+| `CYPHER_MAX_UNION_BRANCHES` | No | `96` | `execute_cypher` on SQL backends: most `UNION ALL` branches per statement (1-256) |
+| `CYPHER_MAX_SHORTEST_PAIRS` | No | `1000` | `execute_cypher` on SQL backends: most end pairs a `SHORTEST` pattern searches (1-100000) |
+| `CYPHER_DEFAULT_TIMEOUT_SECONDS` | No | `60` | `execute_cypher` on SQL backends: deadline in seconds when the call passes no `timeout_seconds` (`0` = none) |
 | `MISTRAL_API_KEY` | For PDFs | — | Mistral OCR API key; required to ingest any PDF (no non-Mistral path) |
 | `STORAGE_BACKEND` | No | `none` | `none`, `mongodb`, `postgres`, `sqlite` or `custom`; enables raw file + page storage |
 | `MONGODB_URI` | No | `mongodb://localhost:27017` | MongoDB connection URI |
