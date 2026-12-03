@@ -126,5 +126,5 @@ Desktop.ini
 # .python-version     — pyenv version pin
 # README.md           — project documentation
 # CHANGELOG.md        — release history
-# LICENSE             — Apache 2.0
+# LICENSE             — GPL-3.0-or-later
 # .env.example        — environment variable reference (no secrets)
