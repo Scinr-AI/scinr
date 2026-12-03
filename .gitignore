@@ -128,3 +128,4 @@ Desktop.ini
 # CHANGELOG.md        — release history
 # LICENSE             — GPL-3.0-or-later
 # .env.example        — environment variable reference (no secrets)
+scripts/cypher_bench/results.json
