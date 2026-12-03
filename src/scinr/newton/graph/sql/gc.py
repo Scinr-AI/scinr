@@ -117,19 +117,21 @@ class SqlOrphanCollector:
 
     @sql_errors()
     def gather(self, keys: Sequence[dict[str, Any]]) -> None:
-        """Add what the ExtractionResults of the documents at *keys* point at (one hop).
+        """Add what the ExtractionResults of the documents at *keys* point at (one hop):
+        those of their StructureNodes and those a frozen Document keeps linked to itself.
         Call it before they are deleted.
 
         Raises:
             GraphError: If the engine fails.
         """
-        results = c.follow(
-            subtree_nodes(document_keys(self._tenant, keys)),
-            [("HAS_EXTRACTION", "ExtractionResult")],
-        )
-        statement = _candidates(c.follow(results, [(None, None)]), self._tenant)
-        for handle in c.sync_read(lambda connection: _rows(connection, statement)):
-            self._add(handle)
+        doc_keys = document_keys(self._tenant, keys)
+        for start in (subtree_nodes(doc_keys), c.nodes_with_keys("Document", doc_keys)):
+            results = c.follow(start, [("HAS_EXTRACTION", "ExtractionResult")])
+            statement = _candidates(c.follow(results, [(None, None)]), self._tenant)
+            for handle in c.sync_read(
+                lambda connection, statement=statement: _rows(connection, statement)
+            ):
+                self._add(handle)
 
     def chunk_done(self) -> None:
         """The ExtractionResults of every gathered document are gone: collect now if enough

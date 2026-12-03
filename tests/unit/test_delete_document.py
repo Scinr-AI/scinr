@@ -15,14 +15,22 @@ from types import SimpleNamespace
 
 import pytest
 
+from scinr.newton.exceptions import ConfigurationError, StorageError
+from scinr.newton.freeze import FreezeRepository, SnapshotRecord
 from scinr.newton.graph import reset_graph_store, set_graph_store
 from scinr.newton.graph.neo4j import _shared
 from scinr.newton.graph.neo4j import deletion as neo_deletion
 from scinr.newton.graph.neo4j import driver as neo_driver
 from scinr.newton.graph.neo4j import gc as neo_gc
+from scinr.newton.graph.neo4j import restore as neo_restore
 from scinr.newton.graph.neo4j.store import Neo4jGraphStore
 from scinr.newton.ingest.deletion import GC_MAX_PASSES, collect_orphans, delete_document
-from scinr.newton.results import DeletedDocument, DeletionResult, OrphanCollectionResult
+from scinr.newton.results import (
+    DeletedDocument,
+    DeletedSnapshot,
+    DeletionResult,
+    OrphanCollectionResult,
+)
 from scinr.newton.storage.base import RawFileRepository
 
 # ---------------------------------------------------------------------------
@@ -104,6 +112,10 @@ class _FakeSession:
             return _FakeResult([{"n": len(params["keys"])}])
         if query == neo_gc.GC_SEEDS_QUERY:
             return _FakeResult(self.driver.seed_rows)
+        if query == neo_gc.GC_DOCUMENT_SEEDS_QUERY:
+            return _FakeResult([])
+        if query == neo_restore._BLOB_REFERENCES_QUERY:
+            return _FakeResult([{"n": self.driver.blob_references.get(params["blob_id"], 0)}])
         if query in _CANDIDATE_QUERIES:
             # One batch of GC candidates: the orphans among them, each with
             # what it points at.
@@ -153,6 +165,7 @@ class _FakeDriver:
         seed_rows: list[dict] | None = None,
         orphans: dict[str, list] | None = None,
         gc_error: Exception | None = None,
+        blob_references: dict[str, int] | None = None,
     ) -> None:
         self.existence_rows = existence_rows if existence_rows is not None else []
         self.raw_file_id_rows = raw_file_id_rows if raw_file_id_rows is not None else []
@@ -172,6 +185,8 @@ class _FakeDriver:
         self.seed_rows = seed_rows or []
         self.orphans = dict(orphans or {})
         self.gc_error = gc_error
+        # Documents still pointing at each snapshot after the delete.
+        self.blob_references = blob_references or {}
         self.lost_commit = False
         self.calls: list[tuple[str, str, dict]] = []
         self.closed = False
@@ -219,8 +234,15 @@ class _FakeDriver:
         return [query for kind, query, _ in self.calls if kind == "session.run"]
 
 
-# Step query -> counter it feeds (None for the steps without one).
-_STEP_COUNTERS = {query: counter for counter, query in neo_deletion.subtree_steps()}
+# Step query -> counter it feeds (None for the steps without one). The steps on
+# what hangs from the Document itself are counted apart, so that they report 0
+# unless a test asks for them.
+_SUBTREE_QUERIES = [query for _, query in neo_deletion.subtree_steps()]
+_LINK_QUERIES = [query for _, query in neo_deletion.document_link_steps()]
+_STEP_COUNTERS = {query: counter for counter, query in neo_deletion.subtree_steps()} | {
+    query: f"linked {counter}" for counter, query in neo_deletion.document_link_steps()
+}
+_SEED_QUERIES = (neo_gc.GC_SEEDS_QUERY, neo_gc.GC_DOCUMENT_SEEDS_QUERY)
 
 # Scoped GC: each batch of candidates is read (which are orphans, and what do
 # they point at), then the orphans are deleted.
@@ -267,7 +289,7 @@ def _cascade_indices(driver: _FakeDriver) -> list[int]:
         for index, (kind, query, _) in enumerate(driver.calls)
         if (kind == "session.run" and neo_deletion._DOCUMENT_KEYS_TAIL in query)
         or (kind == "session.run" and query == neo_deletion._MARK_PENDING_QUERY)
-        or (kind == "session.run" and query == neo_gc.GC_SEEDS_QUERY)
+        or (kind == "session.run" and query in _SEED_QUERIES)
         or (kind == "session.run" and query in _STEP_COUNTERS)
         or (kind == "tx.run" and query == neo_deletion.DOCUMENTS_DELETE_QUERY)
     ]
@@ -279,7 +301,7 @@ def _gc_calls(driver: _FakeDriver) -> list[tuple[str, dict]]:
     return [
         (query, params)
         for kind, query, params in driver.calls
-        if query == neo_gc.GC_SEEDS_QUERY
+        if query in _SEED_QUERIES
         or query in _CANDIDATE_QUERIES
         or query in _ORPHAN_DELETE_QUERIES
         or query in _SWEEP_QUERIES
@@ -314,6 +336,7 @@ def _stub_deletion_config(monkeypatch):
     fake_cfg = SimpleNamespace(neo4j_database="neo4j")
     monkeypatch.setattr(neo_deletion, "get_config", lambda: fake_cfg)
     monkeypatch.setattr(neo_gc, "get_config", lambda: fake_cfg)
+    monkeypatch.setattr(neo_restore, "get_config", lambda: fake_cfg)
 
 
 @pytest.fixture(autouse=True)
@@ -571,7 +594,7 @@ class TestDeleteDocumentCascade:
         assert first == ("session.run", neo_deletion._MARK_PENDING_QUERY, expected)
         assert "SET d.deletion_pending = true" in neo_deletion._MARK_PENDING_QUERY
         steps = _step_calls(fake_driver)
-        assert [query for query, _ in steps] == [query for _, query in neo_deletion.subtree_steps()]
+        assert [query for query, _ in steps] == _SUBTREE_QUERIES + _LINK_QUERIES
         assert all(params == expected for _, params in steps)
         assert _document_delete_calls(fake_driver) == [expected]
 
@@ -891,7 +914,7 @@ class TestDeleteDocumentGarbageCollection:
 
         result = await delete_document("docs/e", version=1, tenant_id=None)
 
-        assert [query for query, _ in _gc_calls(fake_driver)] == [neo_gc.GC_SEEDS_QUERY]
+        assert [query for query, _ in _gc_calls(fake_driver)] == list(_SEED_QUERIES)
         assert result.gc_entity_model_instance_deleted == 0
         assert result.gc_entity_model_instance_passes == 0
         assert result.gc_labeled_entity_deleted == 0
@@ -916,12 +939,12 @@ class TestDeleteDocumentGarbageCollection:
         await delete_document("folder", tenant_id="acme")
 
         order = [
-            "seeds" if query == neo_gc.GC_SEEDS_QUERY else "step"
+            "seeds" if query in _SEED_QUERIES else "step"
             for _, query, _ in fake_driver.calls
-            if query == neo_gc.GC_SEEDS_QUERY or query in _STEP_COUNTERS
+            if query in _SEED_QUERIES or query in _STEP_COUNTERS
         ]
         steps = ["step"] * len(_STEP_COUNTERS)
-        assert order == ["seeds", *steps, "seeds", *steps]
+        assert order == ["seeds", "seeds", *steps, "seeds", "seeds", *steps]
         seed_keys = [p["keys"] for q, p in _gc_calls(fake_driver) if q == neo_gc.GC_SEEDS_QUERY]
         assert [len(keys) for keys in seed_keys] == [_shared.DOCUMENTS_PER_QUERY, 1]
 
@@ -983,10 +1006,10 @@ class TestDeleteDocumentGarbageCollection:
         await delete_document("folder", tenant_id="acme")
 
         order = [
-            "seeds" if query == neo_gc.GC_SEEDS_QUERY else "candidates"
+            "seeds" if query in _SEED_QUERIES else "candidates"
             for query, _ in _gc_calls(fake_driver)
         ]
-        assert order == ["seeds", "candidates", "seeds", "candidates"]
+        assert order == ["seeds", "seeds", "candidates"] * 2
 
     async def test_a_lost_commit_does_not_lose_the_next_candidates(self, patch_driver):
         """A delete retried after its commit response was lost finds the
@@ -1758,7 +1781,7 @@ class TestDeleteDocumentTenantScope:
         # The cascade itself (mark, GC seeds, steps, Document delete) addresses
         # the documents by key, tenant included.
         by_key = [(q, p) for _, q, p in fake_driver.calls if "UNWIND $keys AS k" in q]
-        assert len(by_key) == len(_STEP_COUNTERS) + 3
+        assert len(by_key) == len(_STEP_COUNTERS) + 4
         for q, p in by_key:
             assert "MATCH (d:Document {tenant_id: $tenant_id, path: k.path, version: k.version})" in q
             assert p["tenant_id"] == "acme"
@@ -1774,7 +1797,7 @@ class TestDeleteDocumentTenantScope:
         await delete_document("docs/a", tenant_id="acme")
 
         gc_calls = _gc_calls(fake_driver)
-        assert len(gc_calls) == 3  # seeds, one batch of each kind
+        assert len(gc_calls) == 4  # both seed queries, one batch of each kind
         for q, p in gc_calls:
             assert "tenant_id = $tenant_id" in q
             assert p["tenant_id"] == "acme"
@@ -1810,3 +1833,165 @@ class TestDeleteDocumentTenantScope:
         with pytest.raises(ValueError, match="empty list"):
             await delete_document(tenant_id="acme", **kw)
         assert fake_driver.calls == []
+
+
+class _FakeFreezeRepo(FreezeRepository):
+    """Records what is deleted; ``modes`` overrides the mode of a snapshot."""
+
+    def __init__(self, driver: _FakeDriver, modes=None, failing=()) -> None:
+        self.driver = driver
+        self.modes = modes or {}
+        self.failing = set(failing)
+        self.deleted: list[tuple[str, str]] = []
+
+    async def store_snapshot(self, path, *, tenant_id, metadata, **_):
+        raise AssertionError("not used")
+
+    async def read_snapshot_to_file(self, frozen_blob_id, dest_path, *, tenant_id):
+        raise AssertionError("a delete never reads a snapshot")
+
+    async def get_snapshot(self, frozen_blob_id, *, tenant_id):
+        mode = self.modes.get(frozen_blob_id, "freeze")
+        return SnapshotRecord(frozen_blob_id, mode, None, size_bytes=11)
+
+    async def delete_snapshot(self, frozen_blob_id, *, tenant_id):
+        self.driver.calls.append(("freeze.delete", frozen_blob_id, {}))
+        if frozen_blob_id in self.failing:
+            raise StorageError("boom")
+        self.deleted.append((frozen_blob_id, tenant_id))
+
+
+def _frozen_rows(*blobs: str | None) -> list[dict]:
+    """One matched Document per blob id; ``None`` stands for a document not frozen."""
+    return [
+        {
+            "path": f"docs/{index}",
+            "version": 1,
+            "tenant_id": "acme",
+            "is_seed": True,
+            "frozen": blob is not None,
+            "frozen_blob_id": blob,
+        }
+        for index, blob in enumerate(blobs)
+    ]
+
+
+@pytest.fixture
+def freeze_repo(monkeypatch):
+    def _install(repository) -> None:
+        def factory():
+            if isinstance(repository, Exception):
+                raise repository
+            return repository
+
+        monkeypatch.setattr("scinr.newton.freeze.factory.get_freeze_storage", factory)
+
+    return _install
+
+
+class TestDeleteDocumentFrozenSnapshots:
+    def _driver(self, patch_driver, *blobs, **kwargs) -> _FakeDriver:
+        return patch_driver(
+            _FakeDriver(
+                existence_rows=[{"version": 1}], document_rows=_frozen_rows(*blobs), **kwargs
+            )
+        )
+
+    async def test_the_result_says_which_documents_were_frozen(self, patch_driver, freeze_repo):
+        self._driver(patch_driver, "blob-1", None)
+        # Without delete_snapshots the freeze backend is never even asked for.
+        freeze_repo(AssertionError("the freeze backend must not be used"))
+
+        result = await delete_document("docs", tenant_id="acme")
+
+        assert [d.frozen for d in result.documents] == [True, False]
+        assert result.deleted_snapshots == [] and result.snapshots_not_deleted == []
+
+    async def test_unreferenced_snapshots_go_after_the_documents(self, patch_driver, freeze_repo):
+        driver = self._driver(patch_driver, "blob-1", "blob-1", "shared", blob_references={"shared": 1})
+        repository = _FakeFreezeRepo(driver)
+        freeze_repo(repository)
+
+        result = await delete_document("docs", tenant_id="acme", delete_snapshots=True)
+
+        assert repository.deleted == [("blob-1", "acme")]
+        assert result.deleted_snapshots == [DeletedSnapshot("blob-1", 11)]
+        assert result.snapshots_not_deleted == []
+        order = [query for _, query, _ in driver.calls]
+        assert order.index(neo_deletion.DOCUMENTS_DELETE_QUERY) < order.index("blob-1")
+
+    async def test_a_snapshot_whose_metadata_cannot_be_read_is_kept(
+        self, patch_driver, freeze_repo
+    ):
+        driver = self._driver(patch_driver, "unreadable")
+        repository = _FakeFreezeRepo(driver)
+
+        async def failing(frozen_blob_id, *, tenant_id):
+            raise StorageError("boom")
+
+        repository.get_snapshot = failing
+        freeze_repo(repository)
+
+        result = await delete_document("docs", tenant_id="acme", delete_snapshots=True)
+
+        assert repository.deleted == []
+        assert result.deleted_snapshots == []
+        assert result.snapshots_not_deleted == ["unreadable"]
+
+    async def test_a_repository_without_lookup_still_deletes(self, patch_driver, freeze_repo):
+        driver = self._driver(patch_driver, "blob-1")
+        repository = _FakeFreezeRepo(driver)
+
+        async def unknown(frozen_blob_id, *, tenant_id):
+            return None
+
+        repository.get_snapshot = unknown
+        freeze_repo(repository)
+
+        result = await delete_document("docs", tenant_id="acme", delete_snapshots=True)
+
+        assert result.deleted_snapshots == [DeletedSnapshot("blob-1", None)]
+        assert result.snapshots_not_deleted == []
+
+    async def test_only_freeze_snapshots_are_deleted(self, patch_driver, freeze_repo):
+        driver = self._driver(patch_driver, "backup-blob")
+        repository = _FakeFreezeRepo(driver, modes={"backup-blob": "backup"})
+        freeze_repo(repository)
+
+        result = await delete_document("docs", tenant_id="acme", delete_snapshots=True)
+
+        assert repository.deleted == []
+        assert result.deleted_snapshots == [] and result.snapshots_not_deleted == []
+
+    async def test_a_failed_snapshot_delete_does_not_fail_the_delete(
+        self, patch_driver, freeze_repo, caplog
+    ):
+        driver = self._driver(patch_driver, "bad", "good")
+        freeze_repo(_FakeFreezeRepo(driver, failing={"bad"}))
+
+        with caplog.at_level("WARNING", logger="scinr.newton.ingest.deletion"):
+            result = await delete_document("docs", tenant_id="acme", delete_snapshots=True)
+
+        assert result.documents_deleted == 2
+        assert result.snapshots_not_deleted == ["bad"]
+        assert [s.frozen_blob_id for s in result.deleted_snapshots] == ["good"]
+        assert "bad" in caplog.text
+
+    async def test_an_unavailable_freeze_backend_does_not_fail_the_delete(
+        self, patch_driver, freeze_repo
+    ):
+        self._driver(patch_driver, "blob-2", "blob-1")
+        freeze_repo(ConfigurationError("no freeze backend"))
+
+        result = await delete_document("docs", tenant_id="acme", delete_snapshots=True)
+
+        assert result.documents_deleted == 2
+        assert result.snapshots_not_deleted == ["blob-1", "blob-2"]
+
+    async def test_no_frozen_document_needs_no_freeze_backend(self, patch_driver, freeze_repo):
+        self._driver(patch_driver, None)
+        freeze_repo(AssertionError("the freeze backend must not be used"))
+
+        result = await delete_document("docs", tenant_id="acme", delete_snapshots=True)
+
+        assert result.deleted_snapshots == [] and result.snapshots_not_deleted == []

@@ -42,6 +42,7 @@ from scinr.newton.graph.sql.freeze import document_info
 from scinr.newton.graph.types import (
     DELETE_BATCH_ROWS,
     DOCUMENTS_PER_QUERY,
+    RESTORE_PENDING_PROPERTY,
     DocumentInfo,
     RestoreCounters,
 )
@@ -646,8 +647,26 @@ class SqlRestoreOps(RestoreOps):
             for batch in c.batched(ids, DELETE_BATCH_ROWS):
                 statement = sa.delete(E).where(E.c.id.in_(batch))
                 c.sync_write(lambda connection, statement=statement: connection.execute(statement))
+            # The pending mark goes unless it names a snapshot other than the stub's
+            # (see _RESTORE_FINISH_QUERY); read before frozen_blob_id is cleared.
+            clear_pending = (
+                sa.update(D)
+                .where(
+                    D.c._key.in_(chunk),
+                    sa.or_(
+                        D.c.frozen_blob_id.is_(None),
+                        D.c.frozen_blob_id == c.json_text(D.c.props, RESTORE_PENDING_PROPERTY),
+                    ),
+                )
+                .values(**c.set_columns(D, {RESTORE_PENDING_PROPERTY: None}))
+            )
             statement = sa.update(D).where(D.c._key.in_(chunk)).values(**unmark)
-            c.sync_write(lambda connection, statement=statement: connection.execute(statement))
+
+            def finish(connection: Connection, first=clear_pending, then=statement) -> None:
+                connection.execute(first)
+                connection.execute(then)
+
+            c.sync_write(finish)
 
         if recreated_paths:
             paths = sorted(set(recreated_paths))
@@ -678,7 +697,13 @@ class SqlRestoreOps(RestoreOps):
         statement = (
             sa.select(sa.func.count())
             .select_from(D)
-            .where(D.c.tenant_id == tenant, D.c.frozen_blob_id == blob_id)
+            .where(
+                D.c.tenant_id == tenant,
+                sa.or_(
+                    D.c.frozen_blob_id == blob_id,
+                    c.json_text(D.c.props, RESTORE_PENDING_PROPERTY) == blob_id,
+                ),
+            )
         )
         return c.sync_read(lambda connection: connection.execute(statement).scalar_one())
 

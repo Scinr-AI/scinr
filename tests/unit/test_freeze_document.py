@@ -18,6 +18,7 @@ import pytest
 from neo4j.time import DateTime
 
 from scinr.newton.exceptions import ConfigurationError, FreezeError
+from scinr.newton.freeze import StoredSnapshot
 from scinr.newton.graph import reset_graph_store, set_graph_store
 from scinr.newton.graph.neo4j import deletion as neo_deletion
 from scinr.newton.graph.neo4j import driver as neo_driver
@@ -29,7 +30,7 @@ from scinr.newton.ingest.freeze import (
     export_document_snapshot,
     freeze_document,
 )
-from scinr.newton.results import FreezeResult
+from scinr.newton.results import FreezeResult, FrozenDocument
 
 # ---------------------------------------------------------------------------
 # Fake graph / driver
@@ -135,6 +136,8 @@ class _FakeSession:
             return _FakeResult(d.rels.get(key, []))
         if query == neo_gc.GC_SEEDS_QUERY:
             return _FakeResult(d.seed_rows)
+        if query == neo_gc.GC_DOCUMENT_SEEDS_QUERY:
+            return _FakeResult([])
         if query in _CANDIDATE_QUERIES:
             # Scoped GC: the orphans among a batch of candidates, each with
             # what it points at.
@@ -643,8 +646,8 @@ class TestFreezeDocument:
         steps = driver.step_queries()
         cleanup = queries[2:]
         if not ker:
-            assert cleanup[0] == neo_gc.GC_SEEDS_QUERY
-            cleanup = cleanup[1:]
+            assert cleanup[:2] == [neo_gc.GC_SEEDS_QUERY, neo_gc.GC_DOCUMENT_SEEDS_QUERY]
+            cleanup = cleanup[2:]
         assert cleanup[: len(steps)] == steps
         tail = cleanup[len(steps) :]
         # Kept ExtractionResults orphan nothing: no candidates, no GC.
@@ -900,3 +903,56 @@ class TestResumeInterruptedFreeze:
         with pytest.raises(FreezeError, match="already frozen"):
             await freeze_document("a.pdf", tenant_id="acme")
         assert driver.write_queries() == []
+
+
+class _SizedFreezeRepo(_FakeFreezeRepo):
+    async def store_snapshot(self, path, **kwargs):
+        blob_id = await super().store_snapshot(path, **kwargs)
+        return StoredSnapshot(blob_id, Path(path).stat().st_size)
+
+
+class TestFreezeReport:
+    """``FreezeResult.documents`` and ``snapshot_bytes``."""
+
+    async def test_documents_include_the_descendants(self, env):
+        driver = _graph()
+        driver.docs = [_doc("folder", 1, is_folder=True), _doc("folder/leaf", 7, seed=False)]
+        env(driver)
+
+        result = await freeze_document("folder", tenant_id="acme")
+
+        assert result.documents == [
+            FrozenDocument("folder", 1, True),
+            FrozenDocument("folder/leaf", 7, False),
+        ]
+
+    async def test_not_found_and_backup_freeze_nothing(self, env):
+        env(_FakeDriver())
+        assert (await freeze_document("missing.pdf", tenant_id="acme")).documents == []
+        env(_graph())
+        backup = await freeze_document("a.pdf", tenant_id="acme", delete_after_export=False)
+        assert backup.documents == []
+
+    @pytest.mark.parametrize("delete_after_export", [True, False])
+    async def test_the_size_of_the_snapshot_is_reported(self, env, delete_after_export):
+        _, repo = env(_graph(), _SizedFreezeRepo())
+
+        result = await freeze_document(
+            "a.pdf", tenant_id="acme", delete_after_export=delete_after_export
+        )
+
+        assert result.snapshot_bytes > 0
+        assert type(result.frozen_blob_id) is str and result.frozen_blob_id == "blob-1"
+
+    async def test_a_repository_that_only_returns_the_id_has_no_size(self, env):
+        env(_graph())
+        result = await freeze_document("a.pdf", tenant_id="acme")
+        assert result.frozen_blob_id == "blob-1" and result.snapshot_bytes is None
+
+    async def test_finishing_an_interrupted_freeze(self, env):
+        env(_graph(**_PENDING), _SizedFreezeRepo())
+
+        result = await freeze_document("a.pdf", tenant_id="acme")
+
+        assert result.documents == [FrozenDocument("a.pdf", 1, False)]
+        assert result.snapshot_bytes is None

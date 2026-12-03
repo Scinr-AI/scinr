@@ -26,7 +26,12 @@ from bson.errors import InvalidId
 from bson.objectid import ObjectId
 from gridfs.errors import NoFile
 
-from scinr.newton.freeze.base import FreezeRepository, SnapshotRecord
+from scinr.newton.freeze.base import (
+    FreezeRepository,
+    SnapshotRecord,
+    StoredSnapshot,
+    as_utc,
+)
 from scinr.newton.storage.mongodb.client import get_db, get_gridfs_bucket
 from scinr.newton.storage.mongodb.raw_files import _HashingReader, _owner_fields
 from scinr.newton.utils.tenancy import tenant_key
@@ -41,6 +46,23 @@ def _as_stored(value: str | Sequence[str] | None) -> str | list[str] | None:
     if value is None or isinstance(value, str):
         return value
     return list(value)
+
+
+#: Metadata fields of a :class:`SnapshotRecord` (``_id`` is always returned).
+_RECORD_FIELDS = ("mode", "frozen_at", "documents", "size_bytes", "stored_at")
+
+
+def _record(doc: dict[str, Any]) -> SnapshotRecord:
+    stored_at = doc.get("stored_at")
+    return SnapshotRecord(
+        frozen_blob_id=str(doc["_id"]),
+        mode=doc.get("mode"),
+        frozen_at=doc.get("frozen_at"),
+        documents=list(doc.get("documents") or []),
+        size_bytes=doc.get("size_bytes"),
+        # Naive (in UTC) unless the client was created with tz_aware=True.
+        stored_at=as_utc(stored_at) if stored_at is not None else None,
+    )
 
 
 class MongoDBFreezeRepository(FreezeRepository):
@@ -102,7 +124,7 @@ class MongoDBFreezeRepository(FreezeRepository):
             reader.size,
             owner["tenant_id"],
         )
-        return frozen_blob_id
+        return StoredSnapshot(frozen_blob_id, reader.size)
 
     async def _find_scoped(self, frozen_blob_id: str, tenant_id: str) -> dict | None:
         """Return the metadata document of *frozen_blob_id* if it belongs to
@@ -207,15 +229,12 @@ class MongoDBFreezeRepository(FreezeRepository):
 
         cursor = self._collection().find(
             query,
-            projection={"mode": 1, "frozen_at": 1, "documents": 1},
+            projection=dict.fromkeys(_RECORD_FIELDS, 1),
             sort=[("stored_at", -1)],
         )
-        return [
-            SnapshotRecord(
-                frozen_blob_id=str(doc["_id"]),
-                mode=doc.get("mode"),
-                frozen_at=doc.get("frozen_at"),
-                documents=list(doc.get("documents") or []),
-            )
-            async for doc in cursor
-        ]
+        return [_record(doc) async for doc in cursor]
+
+    async def get_snapshot(self, frozen_blob_id: str, *, tenant_id: str) -> SnapshotRecord | None:
+        """The record of one snapshot of *tenant_id*, by id."""
+        doc = await self._find_scoped(frozen_blob_id, tenant_id)
+        return None if doc is None else _record(doc)

@@ -19,7 +19,7 @@ records = await repo.find_snapshots(tenant_id="acme", path="a.pdf")             
 
 from __future__ import annotations
 
-from scinr.newton.freeze.base import FreezeRepository, SnapshotRecord
+from scinr.newton.freeze.base import FreezeRepository, SnapshotRecord, StoredSnapshot
 from scinr.newton.freeze.factory import get_freeze_storage
 
-__all__ = ["FreezeRepository", "SnapshotRecord", "get_freeze_storage"]
+__all__ = ["FreezeRepository", "SnapshotRecord", "StoredSnapshot", "get_freeze_storage"]

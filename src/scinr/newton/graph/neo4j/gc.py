@@ -51,12 +51,13 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from contextlib import AbstractContextManager, nullcontext
+from functools import partial
 from typing import Any
 
 from scinr.newton.config import get_config
 from scinr.newton.graph.base import GcOps, GcPassKind
 from scinr.newton.graph.neo4j._scope import borrow_sync_driver
-from scinr.newton.graph.neo4j._shared import DELETE_BATCH_ROWS
+from scinr.newton.graph.neo4j._shared import DELETE_BATCH_ROWS, DOCS_BY_KEY
 from scinr.newton.graph.neo4j.deletion import SUBTREE_STRUCTURE
 from scinr.newton.graph.neo4j.errors import neo4j_errors
 from scinr.newton.graph.neo4j.retry import with_neo4j_retry_sync
@@ -114,6 +115,18 @@ _IS_CANDIDATE = (
 GC_SEEDS_QUERY = (
     SUBTREE_STRUCTURE
     + f"""MATCH (s)-[:HAS_EXTRACTION]->(er:ExtractionResult)
+WITH DISTINCT er
+MATCH (er)-->(c)
+WHERE {_IS_CANDIDATE}
+RETURN DISTINCT elementId(c) AS id, c:LabeledEntity AS labeled
+"""
+)
+
+# The same for the ExtractionResults a frozen Document keeps linked to itself
+# once its StructureNodes are gone.
+GC_DOCUMENT_SEEDS_QUERY = (
+    DOCS_BY_KEY
+    + f"""MATCH (d)-[:HAS_EXTRACTION]->(er:ExtractionResult)
 WITH DISTINCT er
 MATCH (er)-->(c)
 WHERE {_IS_CANDIDATE}
@@ -210,13 +223,14 @@ class OrphanCollector:
         """
         with self._driver_scope() as driver:
 
-            def _do_query() -> list[tuple[str, bool]]:
+            def _do_query(query: str) -> list[tuple[str, bool]]:
                 with driver.session(database=self._database) as session:
-                    result = session.run(GC_SEEDS_QUERY, tenant_id=self._tenant, keys=list(keys))
+                    result = session.run(query, tenant_id=self._tenant, keys=list(keys))
                     return [(record["id"], record["labeled"]) for record in result]
 
-            for element_id, labeled in with_neo4j_retry_sync(_do_query):
-                self._add(element_id, labeled)
+            for query in (GC_SEEDS_QUERY, GC_DOCUMENT_SEEDS_QUERY):
+                for element_id, labeled in with_neo4j_retry_sync(partial(_do_query, query)):
+                    self._add(element_id, labeled)
 
     def chunk_done(self) -> None:
         """The :ExtractionResult nodes of every gathered document are gone:

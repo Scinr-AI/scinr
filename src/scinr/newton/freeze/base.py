@@ -30,6 +30,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -46,12 +47,40 @@ class SnapshotRecord:
             dict per document entry of the snapshot (``job_id`` /
             ``created_by_user_id`` only in snapshots stored since they were
             recorded).
+        size_bytes: Stored size of the snapshot, None when unknown.
+        stored_at: When the backend stored it (aware, UTC), None when unknown;
+            ``collect_orphan_snapshots()`` never deletes a snapshot without it.
     """
 
     frozen_blob_id: str
     mode: str | None
     frozen_at: str | None
     documents: list[dict[str, Any]] = field(default_factory=list)
+    size_bytes: int | None = None
+    stored_at: datetime | None = None
+
+
+class StoredSnapshot(str):
+    """A ``frozen_blob_id`` that also says how many bytes were stored.
+
+    What :meth:`FreezeRepository.store_snapshot` returns to report the size. It
+    is a ``str`` (the id itself); a repository that returns a plain ``str`` just
+    leaves the size unknown.
+    """
+
+    size_bytes: int | None
+
+    def __new__(cls, frozen_blob_id: str, size_bytes: int | None = None) -> StoredSnapshot:
+        value = super().__new__(cls, frozen_blob_id)
+        value.size_bytes = size_bytes
+        return value
+
+
+def as_utc(value: datetime) -> datetime:
+    """*value* as an aware UTC datetime (a naive one is taken as UTC)."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=UTC)
+    return value.astimezone(UTC)
 
 
 class FreezeRepository(ABC):
@@ -91,7 +120,8 @@ class FreezeRepository(ABC):
         Returns
         -------
         str
-            The ``frozen_blob_id`` assigned by the backend.
+            The ``frozen_blob_id`` assigned by the backend; a
+            :class:`StoredSnapshot` to report the stored size as well.
         """
 
     @abstractmethod
@@ -168,3 +198,22 @@ class FreezeRepository(ABC):
             f"{type(self).__name__} cannot look snapshots up; pass frozen_blob_id= "
             "to restore_document() to restore a document that has no frozen stub."
         )
+
+    async def get_snapshot(self, frozen_blob_id: str, *, tenant_id: str) -> SnapshotRecord | None:
+        """The metadata of one snapshot of *tenant_id*, or ``None`` when unknown.
+
+        Optional: the default searches :meth:`find_snapshots` and answers
+        ``None`` for a backend without lookup. Backends that can should override
+        it with a direct lookup. A lookup that **fails** must raise, not answer
+        ``None``: ``delete_document(delete_snapshots=True)`` keeps a snapshot
+        whose metadata cannot be read.
+
+        Parameters
+        ----------
+        tenant_id:
+            **Stored** tenant key.
+        """
+        if type(self).find_snapshots is FreezeRepository.find_snapshots:
+            return None
+        records = await self.find_snapshots(tenant_id=tenant_id)
+        return next((r for r in records if r.frozen_blob_id == frozen_blob_id), None)

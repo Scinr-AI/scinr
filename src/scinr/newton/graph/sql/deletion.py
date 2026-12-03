@@ -226,6 +226,33 @@ def subtree_steps(
     return steps
 
 
+def _linked_step(path: list[c.Step]) -> SubtreeStep:
+    """Delete the nodes at the end of *path* from the Documents themselves."""
+
+    def step(_tenant: str, doc_keys: list[str]) -> int:
+        found = c.follow(c.nodes_with_keys("Document", doc_keys), path)
+        return _delete_handles(_read_handles(found))
+
+    return step
+
+
+def document_link_steps() -> list[tuple[str | None, SubtreeStep]]:
+    """Ordered ``(counter, step)`` removing what hangs from the Document itself (as Neo4j's):
+    what a freeze keeps linked to it once the StructureNodes are gone. Only the full delete
+    runs these: a freeze must keep them."""
+    return [
+        (counter, _linked_step(path))
+        for counter, path in (
+            ("proposed_fields_deleted", PROPOSED_FIELD_PATH),
+            ("proposed_models_deleted", PROPOSED_MODEL_PATH),
+            (None, COMPLEMENTARY_MATCH_PATH),
+            (None, SUPPLEMENTARY_FIELD_PATH),
+            ("model_decisions_deleted", MODEL_DECISION_PATH),
+            ("extraction_results_deleted", EXTRACTION_RESULT_PATH),
+        )
+    ]
+
+
 def run_subtree_steps(
     tenant: str,
     keys: Sequence[dict[str, Any]],
@@ -346,6 +373,8 @@ class SqlDeletionOps(DeletionOps):
             D.c.is_folder,
             D.c.deletion_pending,
             D.c.props,
+            D.c.frozen,
+            D.c.frozen_blob_id,
             D.c._key.in_(seed_keys).label("is_seed"),
         ]
         guard_writes = rls_enabled()
@@ -371,6 +400,8 @@ class SqlDeletionOps(DeletionOps):
                         if row["is_folder"] is not None
                         else False,
                         "is_seed": bool(row["is_seed"]),
+                        "frozen": bool(row["frozen"]),
+                        "frozen_blob_id": row["frozen_blob_id"],
                         "interrupted": _interrupted(row["deletion_pending"], props),
                         "can_write": bool(row["can_write"]) if guard_writes else True,
                     }
@@ -401,7 +432,11 @@ class SqlDeletionOps(DeletionOps):
         keys = [{"path": row["path"], "version": row["version"]} for row in addressable]
         documents = [
             DeletedDocument(
-                path=row["path"], version=row["version"], is_folder=bool(row["is_folder"])
+                path=row["path"],
+                version=row["version"],
+                is_folder=bool(row["is_folder"]),
+                frozen=row["frozen"],
+                frozen_blob_id=row["frozen_blob_id"],
             )
             for row in addressable
         ]
@@ -470,12 +505,14 @@ class SqlDeletionOps(DeletionOps):
         caller: str,
     ) -> dict[str, int]:
         """Delete the whole subtree of the documents at *keys* (the Documents stay), in
-        bounded transactions, and return the summed counters.
+        bounded transactions, and return the summed counters. What a frozen Document keeps
+        linked to itself goes too.
 
         Raises:
             GraphError: If the engine fails.
         """
-        return run_subtree_steps(tenant, keys, subtree_steps(), caller=caller, orphans=collector)
+        steps = subtree_steps() + document_link_steps()
+        return run_subtree_steps(tenant, keys, steps, caller=caller, orphans=collector)
 
     @sql_errors()
     def delete_documents(self, tenant: str, keys: Sequence[dict[str, Any]]) -> int:

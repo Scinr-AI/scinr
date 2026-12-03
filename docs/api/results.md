@@ -18,4 +18,12 @@
 
 ::: scinr.newton.results.FreezeResult
 
+::: scinr.newton.results.FrozenDocument
+
 ::: scinr.newton.results.RestoreResult
+
+::: scinr.newton.results.RestoredDocument
+
+::: scinr.newton.results.DeletedSnapshot
+
+::: scinr.newton.results.OrphanSnapshotsResult

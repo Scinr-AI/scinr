@@ -37,7 +37,17 @@ from collections.abc import Sequence
 
 from scinr.newton.graph import GraphStore, get_graph_store
 from scinr.newton.graph.types import GC_MAX_PASSES, DocumentSelector
-from scinr.newton.results import DeletedDocument, DeletionResult, OrphanCollectionResult
+from scinr.newton.ingest.snapshots import (
+    FREEZE_MODE,
+    count_references,
+    delete_stored_snapshot,
+)
+from scinr.newton.results import (
+    DeletedDocument,
+    DeletedSnapshot,
+    DeletionResult,
+    OrphanCollectionResult,
+)
 from scinr.newton.utils.tenancy import tenant_key
 
 logger = logging.getLogger(__name__)
@@ -190,6 +200,78 @@ async def _delete_storage_for_raw_file_ids(
     return raw_files_deleted, converted_pages_deleted, page_images_deleted
 
 
+async def _delete_frozen_snapshots(
+    store: GraphStore, tenant: str, documents: list[DeletedDocument]
+) -> tuple[list[DeletedSnapshot], list[str]]:
+    """Delete the freeze snapshots of the deleted frozen *documents* that no
+    :Document of *tenant* references any more.
+
+    Runs after the graph delete, so nothing raises: what cannot be deleted is
+    logged and returned in the second list.
+
+    Returns
+    -------
+    tuple[list[DeletedSnapshot], list[str]]
+        The deleted snapshots, and the ids that could not be deleted.
+    """
+    blob_ids = sorted({d.frozen_blob_id for d in documents if d.frozen and d.frozen_blob_id})
+    if not blob_ids:
+        return [], []
+
+    from scinr.newton.freeze.factory import get_freeze_storage
+
+    try:
+        repository = get_freeze_storage()
+    except Exception:  # noqa: BLE001 - reported; the documents are already deleted
+        logger.warning(
+            "delete_document: the documents are deleted, but the freeze backend is not "
+            "available: snapshots %s of tenant %r are left in it.",
+            blob_ids,
+            tenant,
+            exc_info=True,
+        )
+        return [], blob_ids
+
+    deleted: list[DeletedSnapshot] = []
+    not_deleted: list[str] = []
+    for blob_id in blob_ids:
+        try:
+            if await count_references(store, tenant, blob_id):
+                logger.info(
+                    "delete_document: snapshot %s kept — other frozen Document(s) of tenant "
+                    "%r reference it.",
+                    blob_id,
+                    tenant,
+                )
+                continue
+            # A read that raises keeps the snapshot (the handler below). None
+            # without raising is a backend without lookup: a stub only ever
+            # points at the snapshot of a freeze, so that one is deleted; a
+            # known other mode never is.
+            record = await repository.get_snapshot(blob_id, tenant_id=tenant)
+            if record is not None and record.mode not in (None, FREEZE_MODE):
+                logger.warning(
+                    "delete_document: snapshot %s of tenant %r kept — its mode is %r.",
+                    blob_id,
+                    tenant,
+                    record.mode,
+                )
+                continue
+            deleted.append(
+                await delete_stored_snapshot(repository, blob_id, tenant=tenant, record=record)
+            )
+        except Exception:  # noqa: BLE001 - reported; the documents are already deleted
+            logger.warning(
+                "delete_document: the documents are deleted, but snapshot %s of tenant %r "
+                "could not be; collect_orphan_snapshots() will remove it.",
+                blob_id,
+                tenant,
+                exc_info=True,
+            )
+            not_deleted.append(blob_id)
+    return deleted, not_deleted
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -202,6 +284,7 @@ async def delete_document(
     tenant_id: str | None,
     created_by_user_id: str | Sequence[str] | None = None,
     job_id: str | Sequence[str] | None = None,
+    delete_snapshots: bool = False,
 ) -> DeletionResult:
     """Completely delete Document node(s), their entire cascade, and orphans.
 
@@ -217,6 +300,20 @@ async def delete_document(
     - All :StructureNode descendants (``HAS_STRUCTURE`` / ``HAS_CHILD``),
       their :InfoUnit, :ModelDecision, :ProposedModel, :ProposedField, and
       :ExtractionResult children.
+    - For a frozen Document (``freeze_document()``), also the annotations and
+      extraction results it kept linked to itself.
+
+    Freeze snapshots
+    ----------------
+    The snapshot of a deleted frozen Document stays in the freeze backend, so
+    it can still be restored. With ``delete_snapshots=True`` it is deleted once
+    the Documents are gone, if no Document of the tenant references it; backups
+    and exports are never deleted. A failure there does not fail the call: the
+    id is listed in ``snapshots_not_deleted``, as is a snapshot whose metadata
+    cannot be read, which is kept. If an interrupted call is run
+    again, the snapshots of the Documents the first run already deleted are no
+    longer known: :func:`~scinr.newton.ingest.snapshots.collect_orphan_snapshots`
+    removes them.
 
     Target selection
     ----------------
@@ -368,6 +465,12 @@ async def delete_document(
         cascade_counts, gc_counts, documents = await asyncio.to_thread(
             _run_cascade_delete, store, selector, filters
         )
+        deleted_snapshots: list[DeletedSnapshot] = []
+        snapshots_not_deleted: list[str] = []
+        if delete_snapshots:
+            deleted_snapshots, snapshots_not_deleted = await _delete_frozen_snapshots(
+                store, selector.tenant_id, documents
+            )
 
         logger.info(
             "delete_document: complete for %s. "
@@ -400,6 +503,8 @@ async def delete_document(
             converted_pages_deleted=converted_pages_deleted,
             page_images_deleted=page_images_deleted,
             documents=documents,
+            deleted_snapshots=deleted_snapshots,
+            snapshots_not_deleted=snapshots_not_deleted,
         )
 
 

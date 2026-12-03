@@ -52,6 +52,12 @@ class DocumentRef(_Base):
     created_by_user_id: str | None = None
     job_id: str | None = None
     context_instructions: str | None = None
+    #: True for a frozen stub (see ``freeze_document()``).
+    frozen: bool = False
+    #: ISO timestamp of the freeze, None when not frozen.
+    frozen_at: str | None = None
+    #: True while a freeze is unfinished: part of the subtree is still in the graph.
+    frozen_cleanup_pending: bool = False
 
 
 class DocumentTree(DocumentRef):

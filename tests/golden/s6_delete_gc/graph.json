@@ -3,23 +3,32 @@
     "by_job": {
       "converted_pages_deleted": 0,
       "created_by_user_id": null,
+      "deleted_snapshots": [],
       "documents": [
         {
+          "frozen": false,
+          "frozen_blob_id": null,
           "is_folder": false,
           "path": "Jobs/del_job.txt",
           "version": 1
         },
         {
+          "frozen": false,
+          "frozen_blob_id": null,
           "is_folder": false,
           "path": "Jobs/del_job2.txt",
           "version": 2
         },
         {
+          "frozen": false,
+          "frozen_blob_id": null,
           "is_folder": true,
           "path": "Jobs",
           "version": 1
         },
         {
+          "frozen": false,
+          "frozen_blob_id": null,
           "is_folder": true,
           "path": "Jobs",
           "version": 2
@@ -40,6 +49,7 @@
       "proposed_fields_deleted": 0,
       "proposed_models_deleted": 0,
       "raw_files_deleted": 2,
+      "snapshots_not_deleted": [],
       "structure_nodes_deleted": 8,
       "tenant_id": "golden-a",
       "version": null,
@@ -53,8 +63,11 @@
     "by_path": {
       "converted_pages_deleted": 0,
       "created_by_user_id": null,
+      "deleted_snapshots": [],
       "documents": [
         {
+          "frozen": false,
+          "frozen_blob_id": null,
           "is_folder": false,
           "path": "del_path.txt",
           "version": 1
@@ -75,6 +88,7 @@
       "proposed_fields_deleted": 0,
       "proposed_models_deleted": 0,
       "raw_files_deleted": 1,
+      "snapshots_not_deleted": [],
       "structure_nodes_deleted": 4,
       "tenant_id": "golden-a",
       "version": null,
@@ -85,8 +99,11 @@
     "by_path_and_user": {
       "converted_pages_deleted": 0,
       "created_by_user_id": "other-user",
+      "deleted_snapshots": [],
       "documents": [
         {
+          "frozen": false,
+          "frozen_blob_id": null,
           "is_folder": false,
           "path": "del_user.txt",
           "version": 1
@@ -107,6 +124,7 @@
       "proposed_fields_deleted": 0,
       "proposed_models_deleted": 0,
       "raw_files_deleted": 1,
+      "snapshots_not_deleted": [],
       "structure_nodes_deleted": 4,
       "tenant_id": "golden-a",
       "version": null,
@@ -117,8 +135,11 @@
     "by_version": {
       "converted_pages_deleted": 0,
       "created_by_user_id": null,
+      "deleted_snapshots": [],
       "documents": [
         {
+          "frozen": false,
+          "frozen_blob_id": null,
           "is_folder": false,
           "path": "del_version.txt",
           "version": 1
@@ -139,6 +160,7 @@
       "proposed_fields_deleted": 0,
       "proposed_models_deleted": 0,
       "raw_files_deleted": 1,
+      "snapshots_not_deleted": [],
       "structure_nodes_deleted": 4,
       "tenant_id": "golden-a",
       "version": 1,
@@ -156,6 +178,7 @@
     "missing": {
       "converted_pages_deleted": 0,
       "created_by_user_id": null,
+      "deleted_snapshots": [],
       "documents": [],
       "documents_deleted": 0,
       "extraction_results_deleted": 0,
@@ -172,6 +195,7 @@
       "proposed_fields_deleted": 0,
       "proposed_models_deleted": 0,
       "raw_files_deleted": 0,
+      "snapshots_not_deleted": [],
       "structure_nodes_deleted": 0,
       "tenant_id": "golden-a",
       "version": null,

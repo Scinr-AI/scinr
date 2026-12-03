@@ -9,6 +9,7 @@ tests/unit/test_storage_tenancy.py.
 
 from __future__ import annotations
 
+from datetime import UTC
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -18,8 +19,8 @@ from bson.objectid import ObjectId
 from gridfs.errors import NoFile
 
 from scinr.newton.config import configure
-from scinr.newton.exceptions import ConfigurationError, StorageError
-from scinr.newton.freeze.base import FreezeRepository
+from scinr.newton.exceptions import ConfigurationError, FreezeError, StorageError
+from scinr.newton.freeze.base import FreezeRepository, SnapshotRecord, StoredSnapshot
 from scinr.newton.freeze.factory import get_freeze_storage
 from scinr.newton.freeze.mongodb.repository import MongoDBFreezeRepository
 
@@ -166,6 +167,7 @@ class _Result:
 class _Collection:
     def __init__(self) -> None:
         self.docs: list[dict] = []
+        self.projections: list[dict | None] = []
 
     async def insert_one(self, doc: dict) -> _Result:
         doc = {"_id": ObjectId(), **doc}
@@ -176,6 +178,7 @@ class _Collection:
         return next((d for d in self.docs if _matches(d, query)), None)
 
     def find(self, query: dict, projection=None, sort=None) -> _Cursor:
+        self.projections.append(projection)
         out = [d for d in self.docs if _matches(d, query)]
         for key, direction in reversed(sort or []):
             out.sort(key=lambda d, k=key: d.get(k), reverse=direction < 0)
@@ -373,3 +376,52 @@ class TestMongoDBFreezeRepository:
 
         with pytest.raises(FreezeError, match="frozen_blob_id"):
             await _CustomRepo().find_snapshots(tenant_id="acme", path="a.pdf")
+
+    async def test_store_returns_the_id_with_its_size(self, mongo, tmp_path):
+        blob_id = await _store(tmp_path, "acme")
+        assert isinstance(blob_id, str)
+        assert isinstance(blob_id, StoredSnapshot)
+        assert blob_id.size_bytes == len(_PAYLOAD)
+
+    async def test_find_and_get_report_size_and_age(self, mongo, tmp_path):
+        blob_id = await _store(tmp_path, "acme", documents=[_meta("a.pdf", 1)])
+        # The driver returns naive UTC datetimes unless the client is tz-aware.
+        stored = mongo.collection.docs[0]["stored_at"].replace(tzinfo=None)
+        mongo.collection.docs[0]["stored_at"] = stored
+
+        [record] = await repo.find_snapshots(tenant_id="acme")
+        one = await repo.get_snapshot(str(blob_id), tenant_id="acme")
+
+        assert record == one
+        assert record.size_bytes == len(_PAYLOAD)
+        assert record.stored_at == stored.replace(tzinfo=UTC)
+        assert {"size_bytes", "stored_at"} <= set(mongo.collection.projections[0])
+
+    async def test_get_snapshot_is_tenant_scoped(self, mongo, tmp_path):
+        blob_id = await _store(tmp_path, "acme")
+        assert await repo.get_snapshot(str(blob_id), tenant_id="other") is None
+        assert await repo.get_snapshot("garbage", tenant_id="acme") is None
+
+
+class TestDefaultGetSnapshot:
+    async def test_without_lookup_it_is_unknown(self):
+        assert await _CustomRepo().get_snapshot("x", tenant_id="acme") is None
+
+    async def test_it_goes_through_find_snapshots(self):
+        class _Listing(_CustomRepo):
+            async def find_snapshots(self, *, tenant_id, **filters):
+                return [SnapshotRecord("x", "freeze", None), SnapshotRecord("y", "backup", None)]
+
+        listing = _Listing()
+        record = await listing.get_snapshot("y", tenant_id="acme")
+        assert record.mode == "backup"
+        assert record.size_bytes is None and record.stored_at is None
+        assert await listing.get_snapshot("z", tenant_id="acme") is None
+
+    async def test_a_failed_listing_is_not_reported_as_unknown(self):
+        class _Broken(_CustomRepo):
+            async def find_snapshots(self, *, tenant_id, **filters):
+                raise FreezeError("backend down")
+
+        with pytest.raises(FreezeError):
+            await _Broken().get_snapshot("x", tenant_id="acme")

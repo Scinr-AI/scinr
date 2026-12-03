@@ -412,3 +412,66 @@ async def test_a_shortest_path_to_the_same_node_is_refused(nav) -> None:
         await nav.subgraph(decision, depth=0)
     with pytest.raises(NavigationError):
         await nav.neighbors(NodeSelector(type="bad type", key="uid", value=1))
+
+
+# ── frozen documents ─────────────────────────────────────────────────────────
+
+
+def _document(path: str, *, frozen: bool | None = None, **extra) -> sa.Insert:
+    values = {
+        "_key": f'["t","{path}",1]',
+        "tenant_id": "t",
+        "path": path,
+        "version": 1,
+        "latest": True,
+        "is_folder": False,
+        **extra,
+    }
+    if frozen is not None:
+        values["frozen"] = frozen
+    return sa.insert(T.documents).values(**values)
+
+
+async def test_frozen_state_is_reported_and_filtered(nav) -> None:
+    """A frozen document inside a folder is not a root; ``frozen=False`` includes the
+    documents that never had the property."""
+    _insert(
+        _document("dir", is_folder=True),
+        _document(
+            "dir/stub",
+            frozen=True,
+            props={"frozen_at": "2026-01-01T00:00:00+00:00", "frozen_cleanup_pending": True},
+        ),
+        _document("never"),
+        _document("restored", frozen=False),
+        _document("stub", frozen=True),
+        sa.insert(T.edges).values(
+            **_edge(
+                "IS_COMPOSED_OF",
+                ("Document", '["t","dir",1]'),
+                ("Document", '["t","dir/stub",1]'),
+            )
+        ),
+    )
+    paths = lambda docs: [d.path for d in docs]  # noqa: E731
+
+    assert paths(await nav.get_documents(frozen=True)) == ["dir/stub", "stub"]
+    assert paths(await nav.get_documents(frozen=False)) == ["dir", "never", "restored"]
+    assert len(await nav.get_documents()) == 5
+    assert paths(await nav.list_root_documents(frozen=True)) == ["stub"]
+    assert paths(await nav.list_root_documents(frozen=False)) == ["dir", "never", "restored"]
+    assert await nav.count_root_documents(frozen=True) == 1
+    assert await nav.count_root_documents(frozen=False) == 3
+    assert await nav.count_root_documents() == 4
+
+    [nested, root] = await nav.get_documents(frozen=True)
+    assert nested.frozen is True and nested.frozen_at == "2026-01-01T00:00:00+00:00"
+    assert nested.frozen_cleanup_pending is True
+    assert root.frozen_at is None and root.frozen_cleanup_pending is False
+    [never] = await nav.get_documents(path="never")
+    assert never.frozen is False and never.frozen_at is None
+
+    scoped = nav.scoped(tenant_id="t")
+    assert paths(await scoped.get_documents(frozen=True)) == ["dir/stub", "stub"]
+    tree = await scoped.get_document_tree("dir")
+    assert [c.frozen for c in tree.children] == [True]

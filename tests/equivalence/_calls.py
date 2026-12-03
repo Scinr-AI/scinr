@@ -288,16 +288,22 @@ def build_calls(dump: dict[str, Any]) -> list[Call]:
     # ── documents ────────────────────────────────────────────────────────────
     add("list_root_documents", {})
     add("list_root_documents", {"latest_only": False})
+    add("list_root_documents", {"frozen": True})
+    add("list_root_documents", {"frozen": False, "latest_only": False})
     add("list_root_documents", {"only_folders": True})
     add("list_root_documents", {"only_leaves": True, "limit": 1, "skip": 1}, only=_one_tenant)
     add("list_root_documents", {"only_folders": True, "only_leaves": True}, scoped=False)
     add("count_root_documents", {})
+    add("count_root_documents", {"frozen": True})
+    add("count_root_documents", {"frozen": False})
     add("count_root_documents", {"latest_only": False, "only_leaves": True})
     add("count_root_documents", {"only_folders": True, "only_leaves": True}, scoped=False)
     for d in (doc, old):
         add("get_one_document", {"path": d["path"], "version": d["version"]})
     add("get_one_document", {"path": MISSING, "version": 1}, scoped=False)
     add("get_documents", {})
+    add("get_documents", {"frozen": True, "latest_only": False})
+    add("get_documents", {"frozen": False, "latest_only": False})
     add("get_documents", {"path": doc["path"]})
     add(
         "get_documents",

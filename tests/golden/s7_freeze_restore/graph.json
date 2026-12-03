@@ -2,6 +2,7 @@
   "extras": {
     "backup": {
       "created_by_user_id": null,
+      "documents": [],
       "documents_frozen": 1,
       "extraction_results_deleted": 0,
       "extraction_results_kept": 0,
@@ -19,6 +20,7 @@
       "path": "frz_c.txt",
       "proposed_fields_deleted": 0,
       "proposed_models_deleted": 0,
+      "snapshot_bytes": 22559,
       "structure_nodes_deleted": 0,
       "structure_nodes_kept": 0,
       "tenant_id": "golden-a",
@@ -3891,6 +3893,13 @@
     },
     "freeze": {
       "created_by_user_id": null,
+      "documents": [
+        {
+          "is_folder": false,
+          "path": "frz_c.txt",
+          "version": 1
+        }
+      ],
       "documents_frozen": 1,
       "extraction_results_deleted": 4,
       "extraction_results_kept": 0,
@@ -3908,6 +3917,7 @@
       "path": "frz_c.txt",
       "proposed_fields_deleted": 0,
       "proposed_models_deleted": 0,
+      "snapshot_bytes": 22664,
       "structure_nodes_deleted": 4,
       "structure_nodes_kept": 0,
       "tenant_id": "golden-a",
@@ -3918,6 +3928,28 @@
     },
     "freeze_keep": {
       "created_by_user_id": null,
+      "documents": [
+        {
+          "is_folder": false,
+          "path": "Frz/frz_a.txt",
+          "version": 1
+        },
+        {
+          "is_folder": false,
+          "path": "Frz/frz_b.txt",
+          "version": 2
+        },
+        {
+          "is_folder": true,
+          "path": "Frz",
+          "version": 1
+        },
+        {
+          "is_folder": true,
+          "path": "Frz",
+          "version": 2
+        }
+      ],
       "documents_frozen": 4,
       "extraction_results_deleted": 0,
       "extraction_results_kept": 8,
@@ -3935,6 +3967,7 @@
       "path": null,
       "proposed_fields_deleted": 0,
       "proposed_models_deleted": 0,
+      "snapshot_bytes": 49362,
       "structure_nodes_deleted": 0,
       "structure_nodes_kept": 8,
       "tenant_id": "golden-a",
@@ -3946,6 +3979,38 @@
     },
     "restore_folder": {
       "created_by_user_id": null,
+      "deleted_snapshots": [
+        {
+          "frozen_blob_id": "<oid:6>",
+          "size_bytes": 49362
+        }
+      ],
+      "documents": [
+        {
+          "is_folder": false,
+          "path": "Frz/frz_a.txt",
+          "recreated": false,
+          "version": 1
+        },
+        {
+          "is_folder": false,
+          "path": "Frz/frz_b.txt",
+          "recreated": false,
+          "version": 2
+        },
+        {
+          "is_folder": true,
+          "path": "Frz",
+          "recreated": false,
+          "version": 1
+        },
+        {
+          "is_folder": true,
+          "path": "Frz",
+          "recreated": false,
+          "version": 2
+        }
+      ],
       "documents_recreated": 0,
       "documents_restored": 4,
       "found": true,
@@ -3962,6 +4027,7 @@
       "path": null,
       "relationships_created": 8,
       "snapshots_deleted": 1,
+      "snapshots_not_deleted": [],
       "tenant_id": "golden-a",
       "version": null,
       "versions_restored": [
@@ -3971,6 +4037,15 @@
     },
     "restore_snapshot": {
       "created_by_user_id": null,
+      "deleted_snapshots": [],
+      "documents": [
+        {
+          "is_folder": false,
+          "path": "frz_d.txt",
+          "recreated": true,
+          "version": 1
+        }
+      ],
       "documents_recreated": 1,
       "documents_restored": 1,
       "found": true,
@@ -3987,6 +4062,7 @@
       "path": "frz_d.txt",
       "relationships_created": 48,
       "snapshots_deleted": 0,
+      "snapshots_not_deleted": [],
       "tenant_id": "golden-a",
       "version": null,
       "versions_restored": [
@@ -3995,6 +4071,20 @@
     },
     "restore_stubs": {
       "created_by_user_id": null,
+      "deleted_snapshots": [
+        {
+          "frozen_blob_id": "<oid:5>",
+          "size_bytes": 22664
+        }
+      ],
+      "documents": [
+        {
+          "is_folder": false,
+          "path": "frz_c.txt",
+          "recreated": false,
+          "version": 1
+        }
+      ],
       "documents_recreated": 0,
       "documents_restored": 1,
       "found": true,
@@ -4011,6 +4101,7 @@
       "path": "frz_c.txt",
       "relationships_created": 48,
       "snapshots_deleted": 1,
+      "snapshots_not_deleted": [],
       "tenant_id": "golden-a",
       "version": null,
       "versions_restored": [

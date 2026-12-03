@@ -120,6 +120,33 @@ class TestBatchedQueries:
         ]
         assert all("DETACH DELETE" in query for _, query in steps)
 
+    def test_document_link_steps_start_at_the_document_children_first(self):
+        steps = neo_deletion.document_link_steps()
+        assert [counter for counter, _ in steps] == [
+            "proposed_fields_deleted",
+            "proposed_models_deleted",
+            None,  # ComplementaryMatch
+            None,  # SupplementaryField
+            "model_decisions_deleted",
+            "extraction_results_deleted",
+        ]
+        for _, query in steps:
+            assert query.startswith(_shared.DOCS_BY_KEY + "MATCH (d)-[:HAS_")
+            assert "HAS_STRUCTURE" not in query
+            assert f"IN TRANSACTIONS OF {_shared.DELETE_BATCH_ROWS} ROWS" in query
+            assert "collect(" not in query
+
+    def test_a_freeze_never_deletes_what_is_linked_to_the_document(self):
+        links = {query for _, query in neo_deletion.document_link_steps()}
+        for flags in ((False, False, False), (False, True, True), (True, True, True)):
+            assert not links & {query for _, query in neo_deletion.subtree_steps(*flags)}
+
+    def test_the_document_seeds_query_starts_at_the_document(self):
+        query = neo_gc.GC_DOCUMENT_SEEDS_QUERY
+        assert query.startswith(_shared.DOCS_BY_KEY + "MATCH (d)-[:HAS_EXTRACTION]->(er:")
+        assert "MATCH (er)-->(c)" in query
+        assert "c.tenant_id = $tenant_id" in query
+
     @pytest.mark.parametrize(
         "query", [neo_gc.GC_ENTITY_MODEL_INSTANCE_QUERY, neo_gc.GC_LABELED_ENTITY_QUERY]
     )
@@ -333,7 +360,8 @@ class TestGcOps:
             collector.gather(_keys(1))
         assert len(created) == 1
         assert driver.closed == 1
-        assert [query for query, _ in driver.calls] == [neo_gc.GC_SEEDS_QUERY] * 2
+        seeds = [neo_gc.GC_SEEDS_QUERY, neo_gc.GC_DOCUMENT_SEEDS_QUERY]
+        assert [query for query, _ in driver.calls] == seeds * 2
         assert driver.calls[0][1] == {"tenant_id": "acme", "keys": _keys(2)}
 
     def test_collector_outside_a_scope_borrows_a_private_driver_per_call(self, gc_store):
@@ -348,6 +376,8 @@ class TestGcOps:
         def serve(query, params):
             if query == neo_gc.GC_SEEDS_QUERY:
                 return [{"id": "a", "labeled": False}]
+            if query == neo_gc.GC_DOCUMENT_SEEDS_QUERY:
+                return []
             if query == neo_gc.GC_ENTITY_MODEL_INSTANCE_ORPHANS_QUERY:
                 return [
                     {"id": i, "dependents": [["b", True]] if i == "a" else []}
@@ -423,4 +453,26 @@ class TestDeletionOps:
         )
         assert events == ["gather", "done"]
         assert counters["structure_nodes_deleted"] == 2
-        assert len(driver.calls) == len(neo_deletion.subtree_steps())
+        queries = [query for query, _ in driver.calls]
+        assert queries == [
+            query for _, query in neo_deletion.subtree_steps() + neo_deletion.document_link_steps()
+        ]
+
+    def test_fetch_document_keys_reports_the_frozen_documents(self, gc_store):
+        base = {"tenant_id": "acme", "is_folder": False, "is_seed": True, "interrupted": False}
+        rows = [
+            {**base, "path": "a", "version": 1, "frozen": True, "frozen_blob_id": "blob-1"},
+            {**base, "path": "b", "version": 1, "frozen": False, "frozen_blob_id": None},
+        ]
+        store, driver, _ = gc_store(lambda query, params: rows)
+
+        _, documents, _ = store.deletion.fetch_document_keys(
+            DocumentSelector(tenant_id="acme", path="a")
+        )
+
+        assert [(d.path, d.frozen, d.frozen_blob_id) for d in documents] == [
+            ("a", True, "blob-1"),
+            ("b", False, None),
+        ]
+        assert "coalesce(doc.frozen, false) AS frozen" in driver.calls[0][0]
+        assert "doc.frozen_blob_id AS frozen_blob_id" in driver.calls[0][0]

@@ -40,6 +40,7 @@ from scinr.newton.exceptions import (
 from scinr.newton.ingest.deletion import collect_orphans, delete_document
 from scinr.newton.ingest.freeze import export_document_snapshot, freeze_document
 from scinr.newton.ingest.restore import restore_document
+from scinr.newton.ingest.snapshots import collect_orphan_snapshots
 from scinr.newton.media.transcriber import Transcriber, TranscriptSegment
 from scinr.newton.models.transcript import TranscriptCue
 from scinr.newton.navigation import (
@@ -58,12 +59,16 @@ from scinr.newton.progress import (
 )
 from scinr.newton.results import (
     DeletedDocument,
+    DeletedSnapshot,
     DeletionResult,
     DiscoveredDocuments,
     DocumentResult,
     FreezeResult,
+    FrozenDocument,
     OrphanCollectionResult,
+    OrphanSnapshotsResult,
     PipelineResult,
+    RestoredDocument,
     RestoreResult,
     SkippedFile,
     StageResult,
@@ -142,7 +147,11 @@ __all__ = [
     "SkippedFile",
     "OrphanCollectionResult",
     "FreezeResult",
+    "FrozenDocument",
     "RestoreResult",
+    "RestoredDocument",
+    "DeletedSnapshot",
+    "OrphanSnapshotsResult",
     # Unified pipeline
     "run_pipeline",
     "discover_documents",
@@ -174,6 +183,7 @@ __all__ = [
     "freeze_document",
     "restore_document",
     "export_document_snapshot",
+    "collect_orphan_snapshots",
     # Graph navigation (read-only)
     "get_graph_navigator",
     "graph_navigator",

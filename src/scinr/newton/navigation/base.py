@@ -348,6 +348,7 @@ class GraphNavigator(ABC):
         latest_only: bool = True,
         only_folders: bool = False,
         only_leaves: bool = False,
+        frozen: bool | None = None,
         limit: int | None = None,
         skip: int = 0,
         tenant_id: str | None = None,
@@ -362,6 +363,10 @@ class GraphNavigator(ABC):
             only_folders: Restrict to folder-parents (``is_folder = true``).
             only_leaves: Restrict to leaf documents (``is_folder = false``).
                 Mutually exclusive with *only_folders*.
+            frozen: ``True`` keeps only frozen documents, ``False`` only the
+                rest (documents never frozen included); ``None`` (default)
+                does not filter. A frozen document inside a folder is not a
+                root: use :meth:`get_documents` to find it.
         """
 
     @abstractmethod
@@ -371,6 +376,7 @@ class GraphNavigator(ABC):
         latest_only: bool = True,
         only_folders: bool = False,
         only_leaves: bool = False,
+        frozen: bool | None = None,
         tenant_id: str | None = None,
         include_public: bool = False,
         created_by_user_id: str | Sequence[str] | None = None,
@@ -407,6 +413,7 @@ class GraphNavigator(ABC):
         version: int | None = None,
         latest_only: bool = True,
         is_folder: bool | None = None,
+        frozen: bool | None = None,
         path_prefix: str | None = None,
         where: _Where = None,
         limit: int | None = None,
@@ -422,6 +429,9 @@ class GraphNavigator(ABC):
         ``(path, version)`` key can match more than one node.
 
         Args:
+            frozen: ``True`` keeps only frozen documents, ``False`` only the
+                rest (documents never frozen included); ``None`` (default)
+                does not filter.
             where: Property filters on the ``:Document`` node, as
                 ``{property_name: value | Op}``. A bare value means equality; the
                 operator objects (``Eq``, ``In``, ``Gte``, ``Contains``,

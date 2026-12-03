@@ -10,13 +10,23 @@ them, and rebuild a deleted document through ``restore.batch_writer`` from what
 from __future__ import annotations
 
 import asyncio
+from datetime import timedelta
 from typing import Any
 
 import pytest
 
+from scinr.newton import (
+    collect_orphan_snapshots,
+    delete_document,
+    freeze_document,
+    restore_document,
+)
 from scinr.newton.exceptions import FreezeError
+from scinr.newton.freeze import get_freeze_storage
 from scinr.newton.graph.types import DocumentSelector
 from scinr.newton.ingest.freeze import node_identity
+from scinr.newton.navigation import graph_navigator
+from scinr.newton.results import DeletedSnapshot
 from tests.golden._scenarios import TENANT_A, TENANT_B
 
 from ._helpers import diff, documents, labels, same
@@ -354,3 +364,191 @@ class TestRestore:
         writer = graph_store.restore.batch_writer(1)
         await writer.abort()
         await writer.drain()
+
+
+def keys_of(documents_: list[Any]) -> list[tuple[str, int]]:
+    return sorted((d.path, d.version) for d in documents_)
+
+
+async def seed_folder(env) -> None:
+    await env.full("a.txt", folder="Frz", tenant=TENANT_A)
+    await env.full("b.txt", folder="Frz", tenant=TENANT_A)
+
+
+async def stored_snapshots(tenant: str = TENANT_A) -> list[str]:
+    records = await get_freeze_storage().find_snapshots(tenant_id=tenant)
+    return [r.frozen_blob_id for r in records]
+
+
+class _Interrupted(Exception):
+    pass
+
+
+async def stop_before_finishing(graph_store, monkeypatch, path: str) -> None:
+    """``restore_document()`` of a deleted document that dies once the data is written."""
+
+    def stop(*args, **kwargs):
+        raise _Interrupted
+
+    with monkeypatch.context() as patched:
+        patched.setattr(type(graph_store.restore), "finish_restore", stop)
+        with pytest.raises(_Interrupted):
+            await restore_document(path, tenant_id=TENANT_A)
+
+
+async def raw_properties(graph_store, path: str) -> dict[str, Any]:
+    """The properties of the one Document at *path*, ids not normalized."""
+    [doc] = await in_thread(graph_store.freeze.fetch_document_set, select(path=path))
+    return doc.properties
+
+
+class TestPublicResults:
+    """What ``freeze_document``, ``restore_document``, ``delete_document`` and the
+    snapshot sweep report, through the public API."""
+
+    async def test_documents_and_sizes_of_a_freeze_and_a_restore(self, graph_store, env):
+        await seed_folder(env)
+        # Each ingestion into the folder adds a version: take the set from the store.
+        everything = keys_of(
+            await in_thread(graph_store.freeze.fetch_document_set, select(path="Frz"))
+        )
+        assert {path for path, _ in everything} == {"Frz", "Frz/a.txt", "Frz/b.txt"}
+
+        frozen = await freeze_document("Frz", tenant_id=TENANT_A)
+
+        assert keys_of(frozen.documents) == everything
+        assert {d.path for d in frozen.documents if d.is_folder} == {"Frz"}
+        [record] = await get_freeze_storage().find_snapshots(tenant_id=TENANT_A)
+        assert frozen.snapshot_bytes == record.size_bytes > 0
+        assert record.stored_at is not None
+
+        restored = await restore_document("Frz", tenant_id=TENANT_A)
+
+        assert keys_of(restored.documents) == everything
+        assert {d.path for d in restored.documents if d.is_folder} == {"Frz"}
+        assert not any(d.recreated for d in restored.documents)
+        assert restored.deleted_snapshots == [
+            DeletedSnapshot(frozen.frozen_blob_id, frozen.snapshot_bytes)
+        ]
+        assert restored.snapshots_deleted == 1
+        assert restored.snapshots_not_deleted == []
+
+    async def test_navigator_reports_and_filters_the_frozen_state(self, graph_store, env):
+        await seed_folder(env)
+        await freeze_document("Frz/a.txt", tenant_id=TENANT_A)
+
+        async with graph_navigator() as nav:
+            nav = nav.scoped(tenant_id=TENANT_A)
+            [stub] = await nav.get_documents(frozen=True)
+            live = await nav.get_documents(frozen=False)
+            roots = await nav.list_root_documents(frozen=False)
+            frozen_roots = await nav.list_root_documents(frozen=True)
+            counts = [await nav.count_root_documents(frozen=f) for f in (True, False, None)]
+
+        assert stub.path == "Frz/a.txt"
+        assert stub.frozen is True and stub.frozen_at
+        assert stub.frozen_cleanup_pending is False
+        assert [d.path for d in live] == ["Frz", "Frz/b.txt"]
+        assert all(not d.frozen and d.frozen_at is None for d in live)
+        assert [d.path for d in roots] == ["Frz"]
+        assert frozen_roots == []
+        assert counts == [0, 1, 1]
+
+    async def test_deleting_the_documents_deletes_the_snapshot_only_at_the_end(
+        self, graph_store, env
+    ):
+        await seed_folder(env)
+        await freeze_document("Frz", tenant_id=TENANT_A, delete_after_export=False)
+        [backup] = await stored_snapshots()
+        frozen = await freeze_document("Frz", tenant_id=TENANT_A)
+
+        partial = await delete_document("Frz/a.txt", tenant_id=TENANT_A, delete_snapshots=True)
+
+        assert partial.deleted_snapshots == [] and partial.snapshots_not_deleted == []
+        assert frozen.frozen_blob_id in await stored_snapshots()
+
+        rest = await delete_document("Frz", tenant_id=TENANT_A, delete_snapshots=True)
+
+        assert rest.deleted_snapshots == [
+            DeletedSnapshot(frozen.frozen_blob_id, frozen.snapshot_bytes)
+        ]
+        assert await stored_snapshots() == [backup]
+
+    async def test_the_sweep_deletes_the_snapshot_of_a_deleted_document(self, graph_store, env):
+        await seed(env)
+        await seed(env, "kept.txt")
+        gone = await freeze_document("frz.txt", tenant_id=TENANT_A)
+        kept = await freeze_document("kept.txt", tenant_id=TENANT_A)
+        deleted = await delete_document("frz.txt", tenant_id=TENANT_A)
+        assert deleted.deleted_snapshots == []
+
+        recent = await collect_orphan_snapshots(tenant_id=TENANT_A)
+        assert recent.checked == 0 and recent.deleted_snapshots == []
+        dry = await collect_orphan_snapshots(tenant_id=TENANT_A, min_age=timedelta(0), dry_run=True)
+        other_tenant = await collect_orphan_snapshots(tenant_id=TENANT_B, min_age=timedelta(0))
+        assert other_tenant.checked == 0
+        assert len(await stored_snapshots()) == 2
+        swept = await collect_orphan_snapshots(tenant_id=TENANT_A, min_age=timedelta(0))
+
+        orphan = [DeletedSnapshot(gone.frozen_blob_id, gone.snapshot_bytes)]
+        assert dry.deleted_snapshots == swept.deleted_snapshots == orphan
+        assert swept.checked == 2
+        assert await stored_snapshots() == [kept.frozen_blob_id]
+
+    async def test_a_restore_that_stops_half_way_keeps_the_snapshot_referenced(
+        self, graph_store, env, monkeypatch, tmp_path
+    ):
+        await seed(env)
+        frozen = await freeze_document("frz.txt", tenant_id=TENANT_A)
+        blob = frozen.frozen_blob_id
+        await delete_document("frz.txt", tenant_id=TENANT_A)
+        await stop_before_finishing(graph_store, monkeypatch, "frz.txt")
+
+        # The recreated Document is not a stub, yet it still counts as a reference.
+        half = await raw_properties(graph_store, "frz.txt")
+        assert half["restore_pending_blob_id"] == blob and not half.get("frozen")
+        assert await in_thread(graph_store.restore.count_blob_references, TENANT_A, blob) == 1
+        swept = await collect_orphan_snapshots(tenant_id=TENANT_A, min_age=timedelta(0))
+        assert swept.deleted_snapshots == []
+        assert await stored_snapshots() == [blob]
+
+        # The mark is not part of a snapshot of that Document.
+        backup = await freeze_document("frz.txt", tenant_id=TENANT_A, delete_after_export=False)
+        target = tmp_path / "backup.json"
+        assert await get_freeze_storage().read_snapshot_to_file(
+            backup.frozen_blob_id, target, tenant_id=TENANT_A
+        )
+        assert "restore_pending_blob_id" not in target.read_text()
+
+        # Delete the half-restored Document and restore again: the mark goes.
+        await delete_document("frz.txt", tenant_id=TENANT_A)
+        restored = await restore_document("frz.txt", tenant_id=TENANT_A, frozen_blob_id=blob)
+
+        assert [d.recreated for d in restored.documents] == [True]
+        assert "restore_pending_blob_id" not in await raw_properties(graph_store, "frz.txt")
+        assert [s.frozen_blob_id for s in restored.deleted_snapshots] == [blob]
+
+    async def test_freezing_a_half_restored_document_does_not_release_the_first_snapshot(
+        self, graph_store, env, monkeypatch
+    ):
+        await seed(env)
+        first = (await freeze_document("frz.txt", tenant_id=TENANT_A)).frozen_blob_id
+        await delete_document("frz.txt", tenant_id=TENANT_A)
+        await stop_before_finishing(graph_store, monkeypatch, "frz.txt")
+
+        second = (await freeze_document("frz.txt", tenant_id=TENANT_A)).frozen_blob_id
+        restored = await restore_document("frz.txt", tenant_id=TENANT_A)
+
+        assert [s.frozen_blob_id for s in restored.deleted_snapshots] == [second]
+        assert (await raw_properties(graph_store, "frz.txt"))["restore_pending_blob_id"] == first
+        await collect_orphan_snapshots(tenant_id=TENANT_A, min_age=timedelta(0))
+        assert await stored_snapshots() == [first]
+
+    async def test_a_deleted_frozen_document_is_reported_as_recreated(self, graph_store, env):
+        await seed(env)
+        await freeze_document("frz.txt", tenant_id=TENANT_A)
+        await delete_document("frz.txt", tenant_id=TENANT_A)
+
+        restored = await restore_document("frz.txt", tenant_id=TENANT_A)
+
+        assert [(d.path, d.recreated) for d in restored.documents] == [("frz.txt", True)]

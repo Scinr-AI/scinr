@@ -43,6 +43,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from scinr.newton.exceptions import FreezeError
+from scinr.newton.freeze.base import StoredSnapshot
 from scinr.newton.graph import get_graph_store
 from scinr.newton.graph.identity import (  # noqa: F401 — re-exported: the identity moved to graph/identity.py
     CATALOG_KEY_FIELDS,
@@ -50,6 +51,7 @@ from scinr.newton.graph.identity import (  # noqa: F401 — re-exported: the ide
     node_identity,
 )
 from scinr.newton.graph.types import (
+    RESTORE_PENDING_PROPERTY,
     DocumentInfo,
     DocumentSelector,
     ExportReader,
@@ -61,7 +63,7 @@ from scinr.newton.ingest._json_stream import (
     SnapshotWriter,
 )
 from scinr.newton.ingest.deletion import _as_list
-from scinr.newton.results import FreezeResult
+from scinr.newton.results import FreezeResult, FrozenDocument
 from scinr.newton.utils.tenancy import tenant_key
 
 logger = logging.getLogger(__name__)
@@ -183,7 +185,10 @@ def _endpoint(labels: Sequence[str], key_props: dict[str, Any]) -> tuple[str, di
 
 def _export_document(reader: ExportReader, writer: SnapshotWriter, doc: DocumentInfo, tenant: str) -> int:
     """Write one ``documents[]`` entry; return the number of nodes written."""
-    writer.begin_document(doc.properties)
+    # The mark of a half-finished restore belongs to this graph, not to a snapshot.
+    writer.begin_document(
+        {name: value for name, value in doc.properties.items() if name != RESTORE_PENDING_PROPERTY}
+    )
 
     emitted: set[str] = set()
     for raw in reader.subtree_nodes(doc):
@@ -312,8 +317,9 @@ async def _export_to_storage(
     created_by_user_id: str | Sequence[str] | None,
     job_id: str | Sequence[str] | None,
     timings: dict[str, float] | None = None,
-) -> str:
-    """Graph → temporary file → freeze backend; return the ``frozen_blob_id``.
+) -> tuple[str, int | None]:
+    """Graph → temporary file → freeze backend; return the ``frozen_blob_id`` and
+    the stored size (``None`` when the repository does not report it).
 
     The backend is resolved first, so a ``ConfigurationError`` (backend
     ``"none"``) is raised before reading the graph. With *timings*, the
@@ -330,7 +336,7 @@ async def _export_to_storage(
         started = time.perf_counter()
         await asyncio.to_thread(_write_snapshot_file, docs, header, tmp_path)
         uploading = time.perf_counter()
-        blob_id = await repository.store_snapshot(
+        stored = await repository.store_snapshot(
             tmp_path,
             tenant_id=tenant_id,
             created_by_user_id=created_by_user_id,
@@ -348,7 +354,10 @@ async def _export_to_storage(
         if timings is not None:
             timings["export"] = uploading - started
             timings["upload"] = time.perf_counter() - uploading
-        return blob_id
+        if isinstance(stored, StoredSnapshot):
+            # The graph and the results only carry the plain id.
+            return str(stored), stored.size_bytes
+        return stored, None
     finally:
         tmp_path.unlink(missing_ok=True)
 
@@ -504,7 +513,7 @@ async def export_document_snapshot(
             dest = Path(file_path)
             await asyncio.to_thread(_write_snapshot_file, docs, header, dest)
             return dest
-        return await _export_to_storage(
+        blob_id, _size = await _export_to_storage(
             docs,
             header,
             mode="export",
@@ -514,6 +523,7 @@ async def export_document_snapshot(
             created_by_user_id=created_by_user_id,
             job_id=job_id,
         )
+        return blob_id
 
 
 async def freeze_document(
@@ -647,6 +657,7 @@ async def freeze_document(
         timestamp = _now_iso()
         keep_flags: KeepFlags = (keep_structure_nodes, keep_annotations, keep_extraction_results)
         blob_id: str | None = None
+        snapshot_bytes: int | None = None
         if fresh:
             header = _snapshot_header(
                 tenant,
@@ -658,7 +669,7 @@ async def freeze_document(
                 },
                 mode,
             )
-            blob_id = await _export_to_storage(
+            blob_id, snapshot_bytes = await _export_to_storage(
                 fresh,
                 header,
                 mode=mode,
@@ -693,6 +704,7 @@ async def freeze_document(
                     frozen_blob_id=blob_id,
                     versions_frozen=versions,
                     documents_frozen=len(fresh),
+                    snapshot_bytes=snapshot_bytes,
                 )
 
             await asyncio.to_thread(
@@ -760,6 +772,11 @@ async def freeze_document(
             frozen_blob_id=blob_id,
             versions_frozen=versions,
             documents_frozen=len(docs),
+            documents=[
+                FrozenDocument(doc.path, doc.version, bool(doc.properties.get("is_folder")))
+                for doc in docs
+            ],
+            snapshot_bytes=snapshot_bytes,
             **counters,
             **gc_counts,
         )

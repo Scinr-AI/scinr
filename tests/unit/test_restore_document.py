@@ -20,7 +20,8 @@ from unittest.mock import create_autospec
 
 import pytest
 
-from scinr.newton.exceptions import FreezeError
+from scinr.newton.exceptions import FreezeError, StorageError
+from scinr.newton.freeze import SnapshotRecord
 from scinr.newton.graph import reset_graph_store, set_graph_store
 from scinr.newton.graph.base import SchemaOps
 from scinr.newton.graph.neo4j import deletion as neo_deletion
@@ -32,7 +33,7 @@ from scinr.newton.graph.neo4j.store import Neo4jGraphStore
 from scinr.newton.ingest import restore
 from scinr.newton.ingest.freeze import SNAPSHOT_SCHEMA_VERSION, validate_identifier
 from scinr.newton.ingest.restore import iter_snapshot, restore_document
-from scinr.newton.results import RestoreResult
+from scinr.newton.results import DeletedSnapshot, RestoredDocument, RestoreResult
 
 # ---------------------------------------------------------------------------
 # Snapshot builders
@@ -1011,3 +1012,65 @@ def test_validate_identifier_accepts_names_the_extraction_writes(name):
 def test_validate_identifier_rejects_unsafe_names(name):
     with pytest.raises(FreezeError, match="Invalid label"):
         validate_identifier(name)
+
+
+class TestRestoreReport:
+    """What the result says about the documents and the snapshots."""
+
+    async def test_documents_restored_and_recreated(self, env):
+        folder = _stub("folder", 1)
+        folder["properties"]["is_folder"] = True
+        snap = _snapshot(_entry("folder", 1, "f"), _entry("folder/leaf", 1, "l"))
+        env([folder, _stub("folder/leaf", 1, seed=False)], {"blob-1": ("acme", snap)})
+
+        result = await restore_document("folder", tenant_id="acme")
+
+        assert result.documents == [
+            RestoredDocument("folder", 1, True, False),
+            RestoredDocument("folder/leaf", 1, False, False),
+        ]
+        # A repository that cannot report sizes: the size is unknown.
+        assert result.deleted_snapshots == [DeletedSnapshot("blob-1", None)]
+        assert result.snapshots_not_deleted == []
+
+    async def test_a_deleted_document_is_reported_as_recreated(self, env):
+        env([], {"blob-1": ("acme", _snapshot(_entry("a.pdf", 1, "a1")))})
+        result = await restore_document("a.pdf", tenant_id="acme")
+        assert result.documents == [RestoredDocument("a.pdf", 1, False, True)]
+
+    async def test_the_size_is_read_before_deleting(self, env):
+        e = env([_stub("a.pdf", 1)], {"blob-1": ("acme", _snapshot(_entry("a.pdf", 1, "a1")))})
+
+        async def get_snapshot(blob_id, *, tenant_id):
+            assert e.repo.deleted == []
+            return SnapshotRecord(blob_id, "freeze", None, size_bytes=123)
+
+        e.repo.get_snapshot = get_snapshot
+        result = await restore_document("a.pdf", tenant_id="acme")
+
+        assert result.deleted_snapshots == [DeletedSnapshot("blob-1", 123)]
+        assert result.snapshots_deleted == 1
+
+    async def test_a_failed_snapshot_deletion_does_not_fail_the_restore(self, env, caplog):
+        e = env(
+            [_stub("a.pdf", 1, blob="blob-1"), _stub("a.pdf", 2, blob="blob-2")],
+            {
+                "blob-1": ("acme", _snapshot(_entry("a.pdf", 1, "a1"))),
+                "blob-2": ("acme", _snapshot(_entry("a.pdf", 2, "a2"))),
+            },
+        )
+        delete = e.repo.delete_snapshot
+
+        async def failing(blob_id, *, tenant_id):
+            if blob_id == "blob-1":
+                raise StorageError("boom")
+            await delete(blob_id, tenant_id=tenant_id)
+
+        e.repo.delete_snapshot = failing
+        result = await restore_document("a.pdf", tenant_id="acme")
+
+        assert result.found and result.documents_restored == 2
+        assert result.snapshots_not_deleted == ["blob-1"]
+        assert result.deleted_snapshots == [DeletedSnapshot("blob-2", None)]
+        assert result.snapshots_deleted == 1
+        assert "blob-1" in caplog.text

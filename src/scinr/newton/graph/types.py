@@ -14,6 +14,13 @@ from dataclasses import dataclass, field
 from typing import Any, NamedTuple, Protocol
 
 GC_MAX_PASSES = 7
+
+#: :Document property naming the snapshot a Document is being recreated from. It
+#: is set when ``restore_document()`` first writes a deleted Document and removed
+#: when the restore finishes; while it is there the snapshot counts as referenced,
+#: so a restore that stops half-way never leaves the only complete copy looking
+#: orphaned. It is never exported into a snapshot.
+RESTORE_PENDING_PROPERTY = "restore_pending_blob_id"
 """Maximum number of iterations the tenant-wide orphan sweep runs for each pass."""
 
 DELETE_BATCH_ROWS = 1000
@@ -44,6 +51,7 @@ __all__ = [
     "GC_FLUSH_CANDIDATES",
     "GC_MAX_PASSES",
     "GC_REACHABILITY_MAX_HOPS",
+    "RESTORE_PENDING_PROPERTY",
     "DocumentInfo",
     "DocumentSelector",
     "ExportReader",
