@@ -444,3 +444,7 @@ Please open a GitHub issue with:
 ## License
 
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
+
+The library is licensed under **GPL-3.0-or-later** ([LICENSE](LICENSE)). The agent skills in
+`skills/` and the plugin manifests in `.claude-plugin/` are licensed under **Apache-2.0**
+([skills/scinr-extraction-models/LICENSE](skills/scinr-extraction-models/LICENSE)).
