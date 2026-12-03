@@ -1,0 +1,9 @@
+# tests/cypher/corpus/library.jsonl, method list_catalog_models
+query: "MATCH (cm:CatalogModel) RETURN cm ORDER BY cm.name"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=cm labels=(CatalogModel) props={} where=None
+  where=None
+Return distinct=False order=((Prop (Var cm) name) ASC) skip=None limit=None
+  cm = (Var cm)

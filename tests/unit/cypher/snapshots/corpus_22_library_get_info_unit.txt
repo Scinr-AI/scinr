@@ -1,0 +1,9 @@
+# tests/cypher/corpus/library.jsonl, method get_info_unit
+query: "MATCH (u:InfoUnit {uid: $uid}) RETURN u"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=u labels=(InfoUnit) props={uid: (Param uid)} where=None
+  where=None
+Return distinct=False order=() skip=None limit=None
+  u = (Var u)

@@ -1,0 +1,9 @@
+# tests/cypher/corpus/library.jsonl, method list_themes
+query: "MATCH (t:Theme) RETURN t ORDER BY t.path"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=t labels=(Theme) props={} where=None
+  where=None
+Return distinct=False order=((Prop (Var t) path) ASC) skip=None limit=None
+  t = (Var t)

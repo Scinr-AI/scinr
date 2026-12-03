@@ -1,0 +1,9 @@
+# tests/cypher/corpus/library.jsonl, method get_catalog_graph
+query: "MATCH (el:EntityLabel) RETURN el.label AS label ORDER BY label"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=el labels=(EntityLabel) props={} where=None
+  where=None
+Return distinct=False order=((Var label) ASC) skip=None limit=None
+  label = (Prop (Var el) label)

@@ -1,0 +1,21 @@
+# tests/cypher/corpus/library.jsonl, method get_node_path
+query: "MATCH (t:StructureNode {id: $node_id}) MATCH p = (doc:Document)-[:HAS_STRUCTURE]->(a:StructureNode)-[:HAS_CHILD*0..]->(t) RETURN doc AS doc, [x IN nodes(p) WHERE x:StructureNode] AS nodes ORDER BY length(p) DESC LIMIT 1"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=t labels=(StructureNode) props={id: (Param node_id)} where=None
+  where=None
+Match optional=False
+  Path var=p selector=None
+    Node var=doc labels=(Document) props={} where=None
+    Rel var=__r0 types=(HAS_STRUCTURE) dir=out props={} where=None
+    Node var=a labels=(StructureNode) props={} where=None
+    Quantified min=0 max=None
+      Node var=__a0 labels=* props={} where=None
+      Rel var=__r1 types=(HAS_CHILD) dir=out props={} where=None
+      Node var=__a1 labels=* props={} where=None
+    Node var=t labels=* props={} where=None
+  where=None
+Return distinct=False order=((Func length (Var p)) DESC) skip=None limit=(Lit 1)
+  doc = (Var doc)
+  nodes = (ListComp x (Func nodes (Var p)) where=(LabelTest (Var x) (StructureNode)) project=None)

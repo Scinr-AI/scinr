@@ -1,0 +1,5 @@
+# tests/cypher/corpus/guard.jsonl, method connect
+query: "CYPHER 25 RETURN 1 AS ok"
+---
+Return distinct=False order=() skip=None limit=None
+  ok = (Lit 1)

@@ -1,0 +1,9 @@
+# tests/cypher/corpus/guard.jsonl, method get_documents
+query: "CYPHER 25 MATCH (d:Document WHERE d.tenant_id IN $__scope_tenants) WHERE CASE WHEN (d IS NULL OR (d.tenant_id IN $__scope_tenants OR (d.tenant_id IS NULL AND d:`CatalogModel`|`EntityLabel`|`ModelField`|`Theme`))) THEN (toLower(d.name) CONTAINS toLower($name_contains)) ELSE false END RETURN d ORDER BY d.path, d.version"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=d labels=(Document) props={} where=(IN (Prop (Var d) tenant_id) (Param __scope_tenants))
+  where=(Case (WHEN (OR (IS NULL (Var d)) (OR (IN (Prop (Var d) tenant_id) (Param __scope_tenants)) (AND (IS NULL (Prop (Var d) tenant_id)) (LabelTest (Var d) (CatalogModel|EntityLabel|ModelField|Theme))))) (CONTAINS (Func tolower (Prop (Var d) name)) (Func tolower (Param name_contains)))) else=(Lit false))
+Return distinct=False order=((Prop (Var d) path) ASC, (Prop (Var d) version) ASC) skip=None limit=None
+  d = (Var d)

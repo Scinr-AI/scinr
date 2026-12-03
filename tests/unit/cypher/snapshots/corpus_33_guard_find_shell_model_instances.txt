@@ -1,0 +1,17 @@
+# tests/cypher/corpus/guard.jsonl, method find_shell_model_instances
+query: "CYPHER 25 MATCH (mi:ModelInstance WHERE mi.tenant_id IN $__scope_tenants) WHERE mi.model_class = $model_class WITH mi.model_class AS m, avg(size(keys(mi))) AS avgk MATCH (mi2:ModelInstance {model_class: m} WHERE mi2.tenant_id IN $__scope_tenants) WHERE CASE WHEN (mi2 IS NULL OR (mi2.tenant_id IN $__scope_tenants OR (mi2.tenant_id IS NULL AND mi2:`CatalogModel`|`EntityLabel`|`ModelField`|`Theme`))) THEN ((size(keys(mi2)) < avgk * 0.5 OR size(keys(mi2)) <= 3)) ELSE false END RETURN mi2 AS mi ORDER BY mi.model_class, mi.uid LIMIT 1"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=mi labels=(ModelInstance) props={} where=(IN (Prop (Var mi) tenant_id) (Param __scope_tenants))
+  where=(= (Prop (Var mi) model_class) (Param model_class))
+With distinct=False order=() skip=None limit=None
+  m = (Prop (Var mi) model_class)
+  avgk = (Func avg (Func size (Func keys (Var mi))))
+  where=None
+Match optional=False
+  Path var=None selector=None
+    Node var=mi2 labels=(ModelInstance) props={model_class: (Var m)} where=(IN (Prop (Var mi2) tenant_id) (Param __scope_tenants))
+  where=(Case (WHEN (OR (IS NULL (Var mi2)) (OR (IN (Prop (Var mi2) tenant_id) (Param __scope_tenants)) (AND (IS NULL (Prop (Var mi2) tenant_id)) (LabelTest (Var mi2) (CatalogModel|EntityLabel|ModelField|Theme))))) (OR (< (Func size (Func keys (Var mi2))) (* (Var avgk) (Lit 0.5))) (<= (Func size (Func keys (Var mi2))) (Lit 3)))) else=(Lit false))
+Return distinct=False order=((Prop (Var mi) model_class) ASC, (Prop (Var mi) uid) ASC) skip=None limit=(Lit 1)
+  mi = (Var mi2)

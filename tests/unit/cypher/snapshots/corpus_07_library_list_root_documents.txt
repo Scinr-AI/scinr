@@ -1,0 +1,16 @@
+# tests/cypher/corpus/library.jsonl, method list_root_documents
+query: "MATCH (d:Document) WHERE NOT ( ()-[:IS_COMPOSED_OF]->(d) ) AND d.latest = true AND d.is_folder = false AND d.tenant_id = $scope_tenant RETURN d ORDER BY d.path, d.version SKIP 1 LIMIT 1"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=d labels=(Document) props={} where=None
+  where=(AND (AND (AND (NOT (Exists #0)) (= (Prop (Var d) latest) (Lit true))) (= (Prop (Var d) is_folder) (Lit false))) (= (Prop (Var d) tenant_id) (Param scope_tenant)))
+    #0 Exists
+      Match optional=False
+        Path var=None selector=None
+          Node var=__a0 labels=* props={} where=None
+          Rel var=__r0 types=(IS_COMPOSED_OF) dir=out props={} where=None
+          Node var=d labels=* props={} where=None
+        where=None
+Return distinct=False order=((Prop (Var d) path) ASC, (Prop (Var d) version) ASC) skip=(Lit 1) limit=(Lit 1)
+  d = (Var d)

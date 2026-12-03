@@ -1,0 +1,9 @@
+# tests/cypher/corpus/library.jsonl, method get_graph_summary
+query: "MATCH (x) RETURN count(x) AS c"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=x labels=* props={} where=None
+  where=None
+Return distinct=False order=() skip=None limit=None
+  c = (Func count (Var x))

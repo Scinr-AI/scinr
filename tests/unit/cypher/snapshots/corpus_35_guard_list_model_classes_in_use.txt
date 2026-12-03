@@ -1,0 +1,33 @@
+# tests/cypher/corpus/guard.jsonl, method list_model_classes_in_use
+query: "CYPHER 25 CALL () { MATCH (mi:ModelInstance WHERE mi.tenant_id IN $__scope_tenants) RETURN mi.model_class AS model_class, count(*) AS model_instances, 0 AS extraction_results UNION ALL MATCH (er:ExtractionResult WHERE er.tenant_id IN $__scope_tenants) RETURN er.model_class AS model_class, 0 AS model_instances, count(*) AS extraction_results } WITH model_class, sum(model_instances) AS model_instances, sum(extraction_results) AS extraction_results WHERE model_class IS NOT NULL RETURN model_class, model_instances, extraction_results, model_instances + extraction_results AS count ORDER BY count DESC, model_class"
+---
+CallSubquery imports=()
+  Union all=True
+    Query
+      Match optional=False
+        Path var=None selector=None
+          Node var=mi labels=(ModelInstance) props={} where=(IN (Prop (Var mi) tenant_id) (Param __scope_tenants))
+        where=None
+      Return distinct=False order=() skip=None limit=None
+        model_class = (Prop (Var mi) model_class)
+        model_instances = (CountStar)
+        extraction_results = (Lit 0)
+    Query
+      Match optional=False
+        Path var=None selector=None
+          Node var=er labels=(ExtractionResult) props={} where=(IN (Prop (Var er) tenant_id) (Param __scope_tenants))
+        where=None
+      Return distinct=False order=() skip=None limit=None
+        model_class = (Prop (Var er) model_class)
+        model_instances = (Lit 0)
+        extraction_results = (CountStar)
+With distinct=False order=() skip=None limit=None
+  model_class = (Var model_class)
+  model_instances = (Func sum (Var model_instances))
+  extraction_results = (Func sum (Var extraction_results))
+  where=(IS NOT NULL (Var model_class))
+Return distinct=False order=((Var count) DESC, (Var model_class) ASC) skip=None limit=None
+  model_class = (Var model_class)
+  model_instances = (Var model_instances)
+  extraction_results = (Var extraction_results)
+  count = (+ (Var model_instances) (Var extraction_results))

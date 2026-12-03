@@ -1,0 +1,9 @@
+# tests/cypher/corpus/library.jsonl, method get_model_instance
+query: "MATCH (mi:ModelInstance {uid: $uid}) RETURN mi"
+---
+Match optional=False
+  Path var=None selector=None
+    Node var=mi labels=(ModelInstance) props={uid: (Param uid)} where=None
+  where=None
+Return distinct=False order=() skip=None limit=None
+  mi = (Var mi)
