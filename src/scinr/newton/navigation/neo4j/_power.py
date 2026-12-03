@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
-from typing import Any, Literal
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from scinr.newton.exceptions import GraphConnectionError, NavigationError, QueryTimeoutError
 from scinr.newton.graph.identity import PRIMARY_LABELS
@@ -25,6 +25,11 @@ from scinr.newton.navigation.neo4j._common import _Neo4jRuntime
 from scinr.newton.navigation.neo4j._safe import assert_read_only, check_raw_limits, safe_ident
 from scinr.newton.navigation.scope import Scope, make_scope
 from scinr.newton.utils.redaction import redact_secrets
+
+if TYPE_CHECKING:
+    from scinr.newton.cypher.values import CypherResult
+
+_T = TypeVar("_T")
 
 #: Global catalogue labels: they carry no tenant, and are the bridge through
 #: which a free graph walk could hop from one tenant's data to another's
@@ -554,6 +559,75 @@ class _PowerMixin(_Neo4jRuntime):
                 hits.append(browse.Hit(label, node_key, rec["field"]))
         return hits
 
+    async def _guarded(self, run: Callable[[], Awaitable[_T]]) -> _T:
+        """Run *run* with the driver's retry and the errors of ``execute_raw`` /
+        ``execute_cypher``: a timeout is a ``QueryTimeoutError``, a rejected query a
+        ``NavigationError`` that keeps the Neo4j ``code``, a lost server a
+        ``GraphConnectionError``."""
+        from neo4j.exceptions import Neo4jError, ServiceUnavailable
+
+        from scinr.newton.graph.neo4j.retry import with_neo4j_retry
+
+        try:
+            return await with_neo4j_retry(run)
+        except Neo4jError as exc:
+            code = getattr(exc, "code", None)
+            message = redact_secrets(str(getattr(exc, "message", None) or exc))
+            if isinstance(code, str) and code.startswith(_TIMEOUT_CODE_PREFIX):
+                raise QueryTimeoutError(message, code=code) from exc
+            if isinstance(code, str) and code.startswith("Neo.ClientError."):
+                raise NavigationError(message, code=code) from exc
+            raise
+        except ServiceUnavailable as exc:
+            raise GraphConnectionError(redact_secrets(str(exc))) from exc
+
+    # -- Cypher ------------------------------------------------------------
+
+    async def execute_cypher(
+        self,
+        query: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        timeout_seconds: float | None = None,
+        max_rows: int | None = None,
+    ) -> CypherResult:
+        """Run a read-only Cypher query as written and convert the driver's values.
+
+        Nodes, relationships and paths become ``CypherNode``, ``CypherRelationship`` and
+        ``CypherPath`` (``scinr.newton.cypher.values``), with ``label`` / ``key`` from
+        ``node_identity`` + ``encode_key``. See
+        :meth:`~scinr.newton.navigation.base.GraphNavigator.execute_cypher`.
+        """
+        assert_read_only(query, operation="execute_cypher")
+        check_raw_limits(timeout_seconds, max_rows)
+        from neo4j import unit_of_work
+
+        from scinr.newton.cypher.values import CypherResult
+        from scinr.newton.navigation.neo4j._cypher import Converter
+
+        driver = self._live_driver()
+        values = dict(params or {})
+
+        async def _tx(tx: Any) -> CypherResult:
+            result = await tx.run(query, values)
+            columns = tuple(result.keys())
+            converter = Converter()
+            rows: list[tuple[Any, ...]] = []
+            async for record in result:
+                rows.append(tuple(converter.value(item) for item in record.values()))
+                if max_rows is not None and len(rows) > max_rows:
+                    break
+            await result.consume()
+            return CypherResult(columns, rows)
+
+        work = unit_of_work(timeout=timeout_seconds)(_tx) if timeout_seconds is not None else _tx
+
+        async def _run() -> CypherResult:
+            async with driver.session(database=self._database()) as session:
+                return await session.execute_read(work)
+
+        return await self._guarded(_run)
+
     # -- raw escape hatch --------------------------------------------------
 
     async def execute_raw(
@@ -572,9 +646,6 @@ class _PowerMixin(_Neo4jRuntime):
         assert_read_only(query)
         check_raw_limits(timeout_seconds, max_rows)
         from neo4j import unit_of_work
-        from neo4j.exceptions import Neo4jError, ServiceUnavailable
-
-        from scinr.newton.graph.neo4j.retry import with_neo4j_retry
 
         driver = self._live_driver()
         values = dict(params or {})
@@ -595,15 +666,4 @@ class _PowerMixin(_Neo4jRuntime):
             async with driver.session(database=self._database()) as session:
                 return await session.execute_read(work)
 
-        try:
-            return await with_neo4j_retry(_run)
-        except Neo4jError as exc:
-            code = getattr(exc, "code", None)
-            message = redact_secrets(str(getattr(exc, "message", None) or exc))
-            if isinstance(code, str) and code.startswith(_TIMEOUT_CODE_PREFIX):
-                raise QueryTimeoutError(message, code=code) from exc
-            if isinstance(code, str) and code.startswith("Neo.ClientError."):
-                raise NavigationError(message, code=code) from exc
-            raise
-        except ServiceUnavailable as exc:
-            raise GraphConnectionError(redact_secrets(str(exc))) from exc
+        return await self._guarded(_run)

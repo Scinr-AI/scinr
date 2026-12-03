@@ -23,12 +23,18 @@ ALLOWED_DIRS = tuple(
     SRC_ROOT / package / "sql" if package else SRC_ROOT / "sql"
     for package in ("", "graph", "navigation", "storage", "freeze")
 )
+# El traductor Cypher→SQL (plans/cypher-sql-translator, §3.1) construye SQL con SQLAlchemy
+# solo en ``cypher/compile/`` y ``cypher/run.py``.
+ALLOWED_DIRS += (SRC_ROOT / "cypher" / "compile",)
+ALLOWED_FILES = (SRC_ROOT / "cypher" / "run.py",)
 FORBIDDEN = ("sqlalchemy", "psycopg", "aiosqlite", "sqlite3")
 
 
 def _guarded_files() -> list[Path]:
     return sorted(
-        p for p in SRC_ROOT.rglob("*.py") if not any(d in p.parents for d in ALLOWED_DIRS)
+        p
+        for p in SRC_ROOT.rglob("*.py")
+        if p not in ALLOWED_FILES and not any(d in p.parents for d in ALLOWED_DIRS)
     )
 
 

@@ -21,6 +21,9 @@ ALLOWED_DIRS = (
     SRC_ROOT / "graph" / "neo4j",
     SRC_ROOT / "navigation" / "neo4j",
 )
+# The Cypher translator parses Cypher text, so it may contain it; it still must not
+# import the ``neo4j`` driver.
+CYPHER_TEXT_ALLOWED_DIRS = (SRC_ROOT / "cypher",)
 
 CYPHER_RE = re.compile(
     r"\b(MATCH|MERGE|UNWIND|DETACH DELETE|OPTIONAL MATCH)\b(\s|\(|\{|$)"
@@ -33,6 +36,12 @@ def _guarded_files() -> list[Path]:
         for p in SRC_ROOT.rglob("*.py")
         if not any(d in p.parents for d in ALLOWED_DIRS)
     )
+
+
+def _cypher_text_files() -> list[Path]:
+    return [
+        p for p in _guarded_files() if not any(d in p.parents for d in CYPHER_TEXT_ALLOWED_DIRS)
+    ]
 
 
 def _docstring_nodes(tree: ast.AST) -> set[int]:
@@ -109,7 +118,7 @@ def test_no_neo4j_driver_imports_outside_backend() -> None:
 def test_no_cypher_text_outside_backend() -> None:
     offenders = [
         f"{_rel(p)}:{line}: {text!r}"
-        for p in _guarded_files()
+        for p in _cypher_text_files()
         for line, text in _cypher_violations(_parse(p))
     ]
     assert not offenders, "Cypher outside the backend:\n" + "\n".join(offenders)

@@ -33,6 +33,10 @@ def _isolated_config(monkeypatch):
         "SQL_MAX_ENGINES",
         "SQL_FULLTEXT_CONFIG",
         "SQLITE_FILES_DIR",
+        "CYPHER_MAX_ENUMERATION_HOPS",
+        "CYPHER_MAX_UNION_BRANCHES",
+        "CYPHER_MAX_SHORTEST_PAIRS",
+        "CYPHER_DEFAULT_TIMEOUT_SECONDS",
     ):
         monkeypatch.delenv(name, raising=False)
     previous = cfg_module._config

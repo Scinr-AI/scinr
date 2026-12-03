@@ -156,22 +156,24 @@ def check_raw_sql(query: str, *, refused: frozenset[str], nested_comments: bool)
         )
 
 
-def assert_read_only(query: str) -> None:
+def assert_read_only(query: str, *, operation: str = "execute_raw") -> None:
     """Raise if *query* contains a write or side-effecting clause.
 
     Comments are stripped first so a ``// MERGE`` in a comment does not trip the
-    guard and a real ``MERGE`` hidden after ``/* ... */`` still does.
+    guard and a real ``MERGE`` hidden after ``/* ... */`` still does. *operation* names
+    the method in the message (``execute_raw`` or ``execute_cypher``).
 
     Raises:
         NavigationError: If a write clause is detected.
     """
     if not isinstance(query, str) or not query.strip():
-        raise NavigationError("execute_raw: query must be a non-empty string.")
+        raise NavigationError(f"{operation}: query must be a non-empty string.")
     stripped = _COMMENT_RE.sub(" ", query)
     m = _WRITE_RE.search(stripped)
     if m:
         raise NavigationError(
-            f"execute_raw is read-only; refusing query containing {m.group(1).split()[0].upper()!r}."
+            f"{operation} is read-only; refusing query containing "
+            f"{m.group(1).split()[0].upper()!r}."
         )
 
 

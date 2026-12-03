@@ -136,7 +136,7 @@ async def test_execute_raw_cannot_write(nav, statement) -> None:
 
 async def test_execute_raw_checks_the_dialect_and_the_query(nav) -> None:
     with pytest.raises(NavigationError, match="dialect"):
-        await nav.execute_raw("SELECT 1", dialect="cypher")
+        await nav.execute_raw("SELECT 1", dialect="gremlin")
     with pytest.raises(NavigationError):
         await nav.execute_raw("   ")
 
@@ -150,7 +150,9 @@ async def test_execute_raw_max_rows_returns_one_more_than_the_cap(nav) -> None:
     assert await nav.execute_raw_one(query, max_rows=2) == {"n": 1}
 
 
-@pytest.mark.parametrize("kwargs", [{"timeout_seconds": 0}, {"timeout_seconds": -1}, {"max_rows": -1}])
+@pytest.mark.parametrize(
+    "kwargs", [{"timeout_seconds": 0}, {"timeout_seconds": -1}, {"max_rows": -1}]
+)
 async def test_execute_raw_rejects_invalid_limits(nav, kwargs) -> None:
     with pytest.raises(NavigationError):
         await nav.execute_raw("SELECT 1", **kwargs)
@@ -158,7 +160,8 @@ async def test_execute_raw_rejects_invalid_limits(nav, kwargs) -> None:
 
 async def test_execute_raw_timeout_aborts_a_slow_query_on_postgres(nav, sql_backend) -> None:
     if sql_backend.backend != "postgres":
-        # SQLite has no server-side timeout: the argument is accepted and ignored.
+        # SQLite has no server-side timeout (a progress handler enforces it: see
+        # tests/sql/test_cypher_hardening.py); a fast query under a timeout succeeds.
         assert await nav.execute_raw("SELECT 1 AS one", timeout_seconds=0.5) == [{"one": 1}]
         return
     with pytest.raises(QueryTimeoutError) as caught:
