@@ -38,7 +38,7 @@ from scinr.newton.navigation.models import NodeSelector
 LIFECYCLE = frozenset({"connect", "close", "ping"})
 
 #: Methods that take a free-form query: not compared across engines (each has its own tests).
-NOT_COMPARED = frozenset({"execute_raw", "execute_raw_one"})
+NOT_COMPARED = frozenset({"execute_raw", "execute_raw_one", "execute_cypher"})
 
 MISSING = "does-not-exist"
 

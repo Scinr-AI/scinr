@@ -28,7 +28,7 @@ _NEO = {"neo4j_user": "neo4j", "neo4j_password": "pw", "llm": make_fake_llm()}
 SCOPE_KWARGS = ("tenant_id", "include_public", "created_by_user_id", "job_id")
 #: Global catalogue / lifecycle / raw methods: they take no scope.
 EXEMPT = {
-    "connect", "close", "ping", "execute_raw", "execute_raw_one",
+    "connect", "close", "ping", "execute_raw", "execute_raw_one", "execute_cypher",
     "list_catalog_models", "get_catalog_graph", "list_themes",
     "list_relationship_types", "list_node_labels",
 }

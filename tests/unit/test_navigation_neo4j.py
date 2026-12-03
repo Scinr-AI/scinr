@@ -706,3 +706,12 @@ async def test_get_node_property_keys_scopes_by_label_kind_and_rejects_unknown()
     assert "scope_tenant" not in drv.last_queries[-1][1]  # the catalogue is not scoped
     with pytest.raises(NavigationError):
         await nav.get_node_property_keys("Nope")
+
+
+async def test_execute_cypher_names_itself_when_it_refuses_a_write() -> None:
+    """The read-only refusal names the method that was called (it used to say execute_raw)."""
+    nav, _ = _mk(_resp({}))
+    with pytest.raises(NavigationError, match="^execute_cypher is read-only"):
+        await nav.execute_cypher("MATCH (n) SET n.x = 1")
+    with pytest.raises(NavigationError, match="^execute_raw is read-only"):
+        await nav.execute_raw("MATCH (n) SET n.x = 1")

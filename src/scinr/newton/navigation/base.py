@@ -9,6 +9,8 @@ call to their native query language; the only backend today is
 Nothing on this interface mutates the graph. The single non-portable seam is
 :meth:`GraphNavigator.execute_raw` (and its one-row sibling): an optional escape
 hatch whose query string is written in the backend's own dialect.
+:meth:`GraphNavigator.execute_cypher` is its portable sibling: read-only Cypher on
+every backend (translated to SQL on the SQL ones) with typed results.
 
 Conventions
 -----------
@@ -70,7 +72,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping, Sequence
-from typing import Any, ClassVar, Literal, TypeAlias
+from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypeAlias
 
 from scinr.newton.exceptions import UnsupportedOperationError
 from scinr.newton.navigation.models import (
@@ -124,6 +126,9 @@ from scinr.newton.navigation.models import (
     ThemeRef,
     Triple,
 )
+
+if TYPE_CHECKING:
+    from scinr.newton.cypher.values import CypherResult
 
 #: Fallback depth applied only when ``depth=None``. Not a hard ceiling — pass an
 #: explicit ``depth`` to traverse deeper.
@@ -198,7 +203,7 @@ class GraphNavigator(ABC):
         filled in; a call that passes a *different* ``tenant_id``, asks for
         ``include_public`` when the view does not, or names user / job values
         outside the view's raises ``NavigationError`` (it can narrow, never
-        widen). ``execute_raw`` is refused. Lifecycle (``connect`` / ``close``)
+        widen). ``execute_raw`` and ``execute_cypher`` are refused. Lifecycle (``connect`` / ``close``)
         is shared with this navigator.
 
         Recommended for any multi-user API layer: the unscoped default is
@@ -227,9 +232,10 @@ class GraphNavigator(ABC):
     ) -> list[dict[str, Any]]:
         """Run a raw, engine-native **read** query and return raw records.
 
-        NON-PORTABLE: *query* is written in :attr:`dialect`. Prefer a typed
-        method; reach for this only for one-off queries the typed API cannot
-        express.
+        NON-PORTABLE: *query* is written in :attr:`dialect` (SQL on the SQL
+        backends, Cypher on Neo4j). Prefer a typed method, or
+        :meth:`execute_cypher` for portable Cypher; reach for this only for
+        one-off queries the typed API cannot express.
 
         Args:
             query: An engine-native read query.
@@ -239,8 +245,9 @@ class GraphNavigator(ABC):
             timeout_seconds: Abort the query after this many seconds
                 (:class:`~scinr.newton.exceptions.QueryTimeoutError`). Postgres:
                 ``statement_timeout`` of the read-only transaction; Neo4j: the
-                transaction timeout; SQLite: ignored (it has no server-side timeout).
-                ``None`` = no limit.
+                transaction timeout; SQLite: a progress handler stops the statement at
+                the deadline (and the ``REGEXP`` operator checks it too). ``None`` = no
+                limit.
             max_rows: Row cap. The result has **at most** ``max_rows + 1`` rows, so
                 a caller knows the result was truncated when it receives more than
                 ``max_rows``. ``None`` = no cap.
@@ -258,6 +265,57 @@ class GraphNavigator(ABC):
         """
         raise UnsupportedOperationError(
             f"{type(self).__name__} (dialect={self.dialect!r}) has no execute_raw"
+        )
+
+    async def execute_cypher(
+        self,
+        query: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        timeout_seconds: float | None = None,
+        max_rows: int | None = None,
+    ) -> CypherResult:
+        """Run a read-only **Cypher** query on any backend and return typed values.
+
+        On Neo4j the query runs as written. On the SQL backends it is translated to
+        SQL (``scinr.newton.cypher``), run in a read-only transaction and its
+        nodes, relationships and paths are rebuilt from the database in the same
+        transaction. Either way the result has the same shape: nodes, relationships
+        and paths come back as :class:`~scinr.newton.cypher.values.CypherNode`,
+        :class:`~scinr.newton.cypher.values.CypherRelationship` and
+        :class:`~scinr.newton.cypher.values.CypherPath`; ``result.data()`` converts
+        them like ``neo4j.Record.data()``.
+
+        Args:
+            query: A read-only Cypher query (an optional ``"CYPHER 25 "`` prefix is
+                accepted by the SQL backends).
+            params: Query parameters (always bound, never interpolated).
+            timeout_seconds: As in :meth:`execute_raw`. On the SQL backends it is one
+                deadline for the whole call (a ``SHORTEST`` search runs several
+                statements); on SQLite it also interrupts the statement. ``None``: on
+                the SQL backends, the configured default
+                (``cypher_default_timeout_seconds`` / ``CYPHER_DEFAULT_TIMEOUT_SECONDS``,
+                60 s; ``0`` disables it); on Neo4j, no client deadline (the server's
+                ``db.transaction.timeout`` applies).
+            max_rows: As in :meth:`execute_raw`: at most ``max_rows + 1`` rows.
+
+        Returns:
+            A :class:`~scinr.newton.cypher.values.CypherResult`. Its ``missing``
+            lists the entities that disappeared between the query and the rebuild
+            (SQL only; their values are ``None``).
+
+        Raises:
+            UnsupportedOperationError: If this backend cannot run Cypher.
+            CypherSyntaxError: The query does not parse (SQL backends).
+            CypherUnsupportedError: The SQL translator rejects the query, with the
+                ``reason`` (``"write"``, ``"unsupported"``, ``"phase_b"``,
+                ``"limits"``) and a hint to rewrite it (SQL backends).
+            QueryTimeoutError: If the query exceeded *timeout_seconds* (or the default
+                deadline).
+            NavigationError: Invalid arguments, a write clause, or an engine error.
+        """
+        raise UnsupportedOperationError(
+            f"{type(self).__name__} (dialect={self.dialect!r}) has no execute_cypher"
         )
 
     async def execute_raw_one(

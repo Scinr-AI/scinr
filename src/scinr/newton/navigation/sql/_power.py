@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import math
+import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 import sqlalchemy as sa
 from sqlalchemy.sql.elements import ColumnElement
@@ -39,6 +40,9 @@ from scinr.newton.sql.errors import translate
 from scinr.newton.sql.names import KEY_COLUMN, LABEL_TABLE
 from scinr.newton.utils.redaction import redact_secrets
 
+if TYPE_CHECKING:
+    from scinr.newton.cypher.values import CypherResult
+
 #: Global catalogue labels: they carry no tenant, and are the bridge through which a free
 #: graph walk could hop from one tenant's data to another's
 #: (``ModelDecision(A) -[:MATCHED_MODEL]-> CatalogModel <-[:MATCHED_MODEL]- ModelDecision(B)``).
@@ -56,7 +60,14 @@ _QUERY_CANCELED = "57014"
 
 
 def _raise_raw_error(exc: Exception, dl: Dialect) -> None:
-    """Raise the ``NavigationError`` family for an engine error of ``execute_raw``.
+    """Raise the ``NavigationError`` family for an engine error of ``execute_raw``
+    (:func:`raise_engine_error`)."""
+    raise_engine_error(exc, dl, operation="execute_raw")
+
+
+def raise_engine_error(exc: Exception, dl: Dialect, *, operation: str) -> None:
+    """Raise the ``NavigationError`` family for an engine error of a read-only *operation*
+    (``"execute_raw"``, ``"execute_cypher"``: it names the refusal of a write).
 
     A cancelled statement is a :class:`QueryTimeoutError`, a refused write a
     :class:`NavigationError`, any other rejected query a :class:`NavigationError` with the
@@ -76,7 +87,7 @@ def _raise_raw_error(exc: Exception, dl: Dialect) -> None:
         raise QueryTimeoutError(message, code=code) from exc
     if any(marker in message.lower() for marker in _READ_ONLY_MARKERS):
         raise NavigationError(
-            "execute_raw is read-only; the statement was refused.", code=code
+            f"{operation} is read-only; the statement was refused.", code=code
         ) from exc
     translated = translate(exc, dialect=dl)
     if translated is None:
@@ -874,6 +885,51 @@ class _PowerMixin(_SqlRuntime):
         )
         return [browse.Hit(label, r["key"], r["field"]) for r in await self._read(statement)]
 
+    # -- Cypher ------------------------------------------------------------
+
+    async def execute_cypher(
+        self,
+        query: str,
+        params: Mapping[str, Any] | None = None,
+        *,
+        timeout_seconds: float | None = None,
+        max_rows: int | None = None,
+    ) -> CypherResult:
+        """Run a read-only Cypher query by translating it to SQL (``scinr.newton.cypher``).
+
+        The translation (cached by query text, engine and parameter types) runs in a
+        read-only transaction like :meth:`execute_raw`; its nodes, relationships and paths
+        are rebuilt from the database in the same transaction. Without *timeout_seconds*
+        the call gets the deadline ``cypher_default_timeout_seconds`` (60 s by default;
+        ``0``: none). See
+        :meth:`~scinr.newton.navigation.base.GraphNavigator.execute_cypher`.
+        """
+        if not isinstance(query, str) or not query.strip():
+            raise NavigationError("execute_cypher: query must be a non-empty string.")
+        check_raw_limits(timeout_seconds, max_rows)
+        dl = self._dl
+        dl.check_cypher_support()
+        from scinr.newton.config import get_config
+        from scinr.newton.cypher.cache import cached_translate
+        from scinr.newton.cypher.run import run_compiled
+
+        cfg = get_config()
+        compiled = cached_translate(query, params, dialect=dl)
+        default = timeout_seconds is None
+        if default and cfg.cypher_default_timeout_seconds > 0:
+            timeout_seconds = cfg.cypher_default_timeout_seconds
+        timeout_ms = (
+            max(1, math.ceil(timeout_seconds * 1000)) if timeout_seconds is not None else None
+        )
+        return await run_compiled(
+            dl,
+            compiled,
+            schema=cfg.sql_schema,
+            timeout_ms=timeout_ms,
+            max_rows=max_rows,
+            default_timeout=default,
+        )
+
     # -- raw escape hatch --------------------------------------------------
 
     async def execute_raw(
@@ -903,12 +959,20 @@ class _PowerMixin(_SqlRuntime):
         *max_rows*: at most ``max_rows + 1`` rows are read (``fetchmany``); receiving more
         than ``max_rows`` means the result was truncated. *timeout_seconds*: Postgres sets
         ``SET LOCAL statement_timeout`` (whole milliseconds, at least 1) and a statement that
-        exceeds it raises :class:`QueryTimeoutError`; SQLite ignores it.
+        exceeds it raises :class:`QueryTimeoutError`; SQLite has no such setting: a progress
+        handler interrupts the statement once the deadline passes, and the ``REGEXP``
+        operator (bounded by ``sql/_regex.py``) stops at it too, raising
+        :class:`QueryTimeoutError` as well.
 
         Engine errors are raised as :class:`NavigationError` carrying the ``SQLSTATE`` (when
         the driver gives one) in ``code``; connection, authentication, transient and
         resource errors keep their own :class:`GraphError` classes.
         """
+        if dialect == "cypher":
+            result = await self.execute_cypher(
+                query, params, timeout_seconds=timeout_seconds, max_rows=max_rows
+            )
+            return result.data()
         if dialect is not None and dialect != self.dialect:
             raise NavigationError(
                 f"execute_raw called with dialect={dialect!r} on a {self.dialect!r} backend"
@@ -946,9 +1010,25 @@ class _PowerMixin(_SqlRuntime):
                 return [dict(row._mapping) for row in rows]
 
         engine = get_async_engine().execution_options(**{SQLITE_DEFERRED_OPTION: True})
+        deadline = time.monotonic() + timeout_seconds if timeout_seconds is not None else None
         try:
             async with engine.connect() as connection:
-                return await connection.run_sync(run)
+                # SQLite has no statement_timeout: a progress handler and the REGEXP function
+                # stop at the deadline (Postgres: nothing to do).
+                async with dl.async_call_guard(connection, deadline) as guard:
+                    try:
+                        return await connection.run_sync(run)
+                    except Exception as exc:
+                        if guard.expired:
+                            raise QueryTimeoutError(
+                                "execute_raw exceeded timeout_seconds; the query was stopped."
+                            ) from exc
+                        if guard.costly is not None:
+                            raise NavigationError(
+                                "execute_raw: a regular expression (REGEXP) is too costly to "
+                                f"evaluate on SQLite: {guard.costly}"
+                            ) from exc
+                        raise
         except Exception as exc:
             _raise_raw_error(exc, dl)
             raise

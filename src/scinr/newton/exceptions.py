@@ -114,6 +114,42 @@ class NavigationError(ScinrError):
         self.code = code
 
 
+CYPHER_REASONS = frozenset({"syntax", "write", "unsupported", "phase_b", "limits"})
+
+
+class CypherSyntaxError(NavigationError):
+    """
+    Raised when a Cypher query does not parse (lexical or syntax error, or an
+    unsupported ``CYPHER``/``EXPLAIN``/``PROFILE`` prefix).
+
+    Attributes:
+        reason: Always ``"syntax"``.
+    """
+
+    def __init__(self, *args: object, code: str | None = None) -> None:
+        super().__init__(*args, code=code)
+        self.reason = "syntax"
+
+
+class CypherUnsupportedError(NavigationError):
+    """
+    Raised when a Cypher query uses a construct the SQL translator rejects.
+
+    The message suggests a rewrite when one exists.
+
+    Attributes:
+        reason: One of ``"syntax"``, ``"write"``, ``"unsupported"``
+            (never supported), ``"phase_b"`` (not supported yet) or
+            ``"limits"`` (size or nesting limit exceeded).
+    """
+
+    def __init__(self, *args: object, reason: str = "unsupported", code: str | None = None) -> None:
+        if reason not in CYPHER_REASONS:
+            raise ValueError(f"unknown Cypher rejection reason: {reason!r}")
+        super().__init__(*args, code=code)
+        self.reason = reason
+
+
 class GraphError(ScinrError):
     """
     Base class for every error that comes from the graph engine.

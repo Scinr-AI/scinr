@@ -27,6 +27,7 @@ from __future__ import annotations
 
 import dataclasses
 import logging
+import math
 import os
 import re
 import warnings
@@ -38,6 +39,15 @@ from enum import Enum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
+from scinr.newton.cypher.limits import (
+    CEILING_ENUMERATION_HOPS,
+    CEILING_SHORTEST_PAIRS,
+    CEILING_UNION_BRANCHES,
+    DEFAULT_CYPHER_TIMEOUT_SECONDS,
+    DEFAULT_MAX_ENUMERATION_HOPS,
+    DEFAULT_MAX_SHORTEST_PAIRS,
+    DEFAULT_MAX_UNION_BRANCHES,
+)
 from scinr.newton.exceptions import ConfigurationError
 
 if TYPE_CHECKING:
@@ -106,7 +116,6 @@ Examples::
 # ---------------------------------------------------------------------------
 
 
-
 #: Stages that accept their own LLM configuration (llm_stage_configuration keys).
 LLM_STAGES: tuple[str, ...] = ("extraction", "annotation", "entity_extraction", "tabular")
 
@@ -171,6 +180,11 @@ class ScinrConfig:
     sql_max_engines: int = 64
     sql_fulltext_config: str = "simple"
     sqlite_files_dir: str = ""
+    # Cypher translator (SQL backends): limits on what a query may cost
+    cypher_max_enumeration_hops: int = DEFAULT_MAX_ENUMERATION_HOPS
+    cypher_max_union_branches: int = DEFAULT_MAX_UNION_BRANCHES
+    cypher_max_shortest_pairs: int = DEFAULT_MAX_SHORTEST_PAIRS
+    cypher_default_timeout_seconds: float = DEFAULT_CYPHER_TIMEOUT_SECONDS
     # Converters
     extra_converters: dict[str, type] = field(default_factory=dict)
     # PDF
@@ -293,9 +307,7 @@ _SQL_URL_SCHEMES = {"postgresql": "postgres", "postgres": "postgres", "sqlite": 
 _config: ScinrConfig | None = None
 
 #: Configuration that replaces the global one in the current context (see use_config()).
-_config_override: ContextVar[ScinrConfig | None] = ContextVar(
-    "scinr_config_override", default=None
-)
+_config_override: ContextVar[ScinrConfig | None] = ContextVar("scinr_config_override", default=None)
 
 
 @contextmanager
@@ -381,6 +393,11 @@ def build_config(
     sql_max_engines: int | None = None,
     sql_fulltext_config: str | None = None,
     sqlite_files_dir: str | None = None,
+    # Cypher translator (SQL backends)
+    cypher_max_enumeration_hops: int | None = None,
+    cypher_max_union_branches: int | None = None,
+    cypher_max_shortest_pairs: int | None = None,
+    cypher_default_timeout_seconds: float | None = None,
     # Converters
     extra_converters: dict[str, type] | None = None,
     # PDF
@@ -511,6 +528,26 @@ def build_config(
             Default: `'simple'`.
         sqlite_files_dir: Folder for the binaries kept by the SQLite backend. Empty means
             `<db path without extension>.files/` next to the `.db`. Env: `SQLITE_FILES_DIR`.
+        cypher_max_enumeration_hops: Longest quantified path (`*1..n`, `{1,n}`) whose paths the
+            Cypher translator of the SQL backends enumerates one by one; a query that needs a
+            longer enumeration is rejected (`CypherUnsupportedError`, reason `limits`). Between
+            1 and 64 (the translator's own ceiling). Env: `CYPHER_MAX_ENUMERATION_HOPS`.
+            Default: `12`.
+        cypher_max_union_branches: Most `UNION ALL` branches one translated statement may have
+            (one per candidate label of each unlabelled node, 2 per undirected or
+            multi-type relationship); a query that needs more is rejected (reason `limits`).
+            Between 1 and 256 (the translator's own ceiling). Env: `CYPHER_MAX_UNION_BRANCHES`.
+            Default: `96`.
+        cypher_max_shortest_pairs: Most pairs of end nodes a `SHORTEST` pattern may search
+            on the SQL backends (one breadth-first search runs per pair); a query with more
+            is rejected (reason `limits`). Between 1 and 100000 (the translator's own
+            ceiling). Env: `CYPHER_MAX_SHORTEST_PAIRS`. Default: `1000`.
+        cypher_default_timeout_seconds: Deadline in seconds of an `execute_cypher` call on
+            the SQL backends that passes no `timeout_seconds` (the whole call: translation
+            excluded, the `SHORTEST` search, the statement and the hydration);
+            `QueryTimeoutError` when exceeded. `0` disables it (no deadline unless the call
+            gives one). Must be `>= 0` and finite. Env: `CYPHER_DEFAULT_TIMEOUT_SECONDS`.
+            Default: `60`.
         extra_converters: Dict mapping file extensions to custom `BaseConverter` subclasses.
         mistral_api_key: Mistral API key for PDF OCR conversion.
         mistral_ocr_safe_max_pages: Maximum number of pages per PDF chunk sent to the
@@ -816,6 +853,36 @@ def build_config(
     )
     resolved_sql_fulltext_config = sql_fulltext_config or os.getenv("SQL_FULLTEXT_CONFIG", "simple")
     resolved_sqlite_files_dir = sqlite_files_dir or os.getenv("SQLITE_FILES_DIR", "")
+    resolved_cypher_max_enumeration_hops = _resolve_int(
+        cypher_max_enumeration_hops,
+        "CYPHER_MAX_ENUMERATION_HOPS",
+        DEFAULT_MAX_ENUMERATION_HOPS,
+        "cypher_max_enumeration_hops",
+        minimum=1,
+        maximum=CEILING_ENUMERATION_HOPS,
+    )
+    resolved_cypher_max_union_branches = _resolve_int(
+        cypher_max_union_branches,
+        "CYPHER_MAX_UNION_BRANCHES",
+        DEFAULT_MAX_UNION_BRANCHES,
+        "cypher_max_union_branches",
+        minimum=1,
+        maximum=CEILING_UNION_BRANCHES,
+    )
+    resolved_cypher_max_shortest_pairs = _resolve_int(
+        cypher_max_shortest_pairs,
+        "CYPHER_MAX_SHORTEST_PAIRS",
+        DEFAULT_MAX_SHORTEST_PAIRS,
+        "cypher_max_shortest_pairs",
+        minimum=1,
+        maximum=CEILING_SHORTEST_PAIRS,
+    )
+    resolved_cypher_default_timeout_seconds = _resolve_seconds(
+        cypher_default_timeout_seconds,
+        "CYPHER_DEFAULT_TIMEOUT_SECONDS",
+        DEFAULT_CYPHER_TIMEOUT_SECONDS,
+        "cypher_default_timeout_seconds",
+    )
     _validate_sql_config(
         sql_url=resolved_sql_url,
         sql_schema=resolved_sql_schema,
@@ -1200,6 +1267,10 @@ def build_config(
         sql_max_engines=resolved_sql_max_engines,
         sql_fulltext_config=resolved_sql_fulltext_config,
         sqlite_files_dir=resolved_sqlite_files_dir,
+        cypher_max_enumeration_hops=resolved_cypher_max_enumeration_hops,
+        cypher_max_union_branches=resolved_cypher_max_union_branches,
+        cypher_max_shortest_pairs=resolved_cypher_max_shortest_pairs,
+        cypher_default_timeout_seconds=resolved_cypher_default_timeout_seconds,
         extra_converters=extra_converters or {},
         mistral_api_key=mistral_api_key or os.getenv("MISTRAL_API_KEY"),
         mistral_ocr_safe_max_pages=resolved_mistral_ocr_safe_max_pages,
@@ -1288,6 +1359,11 @@ def configure(
     sql_max_engines: int | None = None,
     sql_fulltext_config: str | None = None,
     sqlite_files_dir: str | None = None,
+    # Cypher translator (SQL backends)
+    cypher_max_enumeration_hops: int | None = None,
+    cypher_max_union_branches: int | None = None,
+    cypher_max_shortest_pairs: int | None = None,
+    cypher_default_timeout_seconds: float | None = None,
     # Converters
     extra_converters: dict[str, type] | None = None,
     # PDF
@@ -1475,8 +1551,16 @@ def _parse_int(raw: str, name: str) -> int:
         raise ConfigurationError(f"{name} must be an integer. Received: {raw!r}.") from None
 
 
-def _resolve_int(value: int | None, env: str, default: int, name: str, *, minimum: int) -> int:
-    """Explicit argument > env variable > default, validated against *minimum*."""
+def _resolve_int(
+    value: int | None,
+    env: str,
+    default: int,
+    name: str,
+    *,
+    minimum: int,
+    maximum: int | None = None,
+) -> int:
+    """Explicit argument > env variable > default, validated against *minimum* / *maximum*."""
     if value is not None:
         resolved = value
     else:
@@ -1484,7 +1568,32 @@ def _resolve_int(value: int | None, env: str, default: int, name: str, *, minimu
         resolved = default if raw is None else _parse_int(raw, env)
     if resolved < minimum:
         raise ConfigurationError(f"{name} must be >= {minimum}. Received: {resolved!r}.")
+    if maximum is not None and resolved > maximum:
+        raise ConfigurationError(f"{name} must be <= {maximum}. Received: {resolved!r}.")
     return resolved
+
+
+def _resolve_seconds(value: float | None, env: str, default: float, name: str) -> float:
+    """Explicit argument > env variable > default: a finite number of seconds ``>= 0``."""
+    if value is not None:
+        resolved: Any = value
+    else:
+        raw = os.getenv(env)
+        if raw is None:
+            resolved = default
+        else:
+            try:
+                resolved = float(raw)
+            except ValueError:
+                raise ConfigurationError(f"{env} must be a number. Received: {raw!r}.") from None
+    if (
+        isinstance(resolved, bool)
+        or not isinstance(resolved, int | float)
+        or not math.isfinite(resolved)
+        or resolved < 0
+    ):
+        raise ConfigurationError(f"{name} must be a finite number >= 0. Received: {resolved!r}.")
+    return float(resolved)
 
 
 def _resolve_graph_concurrency(

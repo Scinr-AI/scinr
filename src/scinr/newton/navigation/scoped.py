@@ -38,7 +38,7 @@ class ScopedNavigator:
 
     Scope-aware methods get the view's filters filled in; catalogue methods
     (which take no scope) are passed through. ``execute_raw`` /
-    ``execute_raw_one`` are refused: raw queries cannot be scoped.
+    ``execute_raw_one`` / ``execute_cypher`` are refused: raw queries cannot be scoped.
     """
 
     def __init__(
@@ -85,6 +85,12 @@ class ScopedNavigator:
         )
 
     execute_raw_one = execute_raw
+
+    async def execute_cypher(self, *args: Any, **kwargs: Any) -> Any:
+        raise NavigationError(
+            "execute_cypher is not available on a scoped navigator: a Cypher query cannot be "
+            "confined to the scope. Use the unscoped navigator (an administrative tool)."
+        )
 
     # -- scope merging ----------------------------------------------------------
 
