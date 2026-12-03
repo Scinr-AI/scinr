@@ -91,7 +91,7 @@ from scinr.newton.stages import (
 )
 from scinr.newton.tabular.normalization import NormalizationEngine
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 __all__ = [
     # Configuration
