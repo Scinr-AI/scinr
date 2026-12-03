@@ -143,3 +143,5 @@ This example uses Neo4j, the default graph backend (`pip install "scinr[neo4j]"`
 * **[Architecture](architecture.md)** — Pipeline stages, data flow, and system design.
 
 * **[SQL Graph Backends](user-guides/sql-graph.md)** — Run the graph, storage and snapshots on PostgreSQL or SQLite instead of Neo4j.
+
+* **[Cypher on SQL Backends](user-guides/cypher-sql.md)** — Run read-only Cypher on PostgreSQL and SQLite with `execute_cypher`: what is supported, the limits and the differences from Neo4j.
