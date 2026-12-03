@@ -279,10 +279,11 @@ children of `get_model_instance_subtree`), as the free walks already do.
   documents, surviving shared nodes keep listing that job.
 - A `job_id` filter on merged nodes without a `tenant_id` scans the label (the
   arrays are not indexable); with a tenant, the `tenant_id` index narrows first.
-- Navigation does not filter on `frozen`: a frozen document is still listed, but
-  its structure, annotations and extractions are not in the graph until
-  `restore_document()` (see [Document Freezing](document-freezing.md)). Check the
-  `frozen` property of the `:Document` when that matters.
+- By default navigation does not filter on `frozen`: a frozen document is still
+  listed, but its structure, annotations and extractions are not in the graph
+  until `restore_document()` (see [Document Freezing](document-freezing.md)).
+  Check `DocumentRef.frozen`, or pass `frozen=False` to the listings that take it
+  (see [Documents and folders](#documents-and-folders)).
 
 ---
 
@@ -309,6 +310,15 @@ chain      = await nav.get_version_chain("path/to/doc")
 
 stats      = await nav.get_document_stats("path/to/doc")            # counts by role / class / label
 ```
+
+**Frozen documents** (see [Document Freezing](document-freezing.md)) stay in the graph as stubs. Every `DocumentRef` says so: `frozen`, `frozen_at` and `frozen_cleanup_pending` (`True` while a freeze is unfinished). `list_root_documents`, `count_root_documents` and `get_documents` take a `frozen` filter:
+
+```python
+live  = await nav.list_root_documents(frozen=False)   # includes documents never frozen
+stubs = await nav.get_documents(frozen=True)          # every frozen document, at any depth
+```
+
+`None`, the default, does not filter. A frozen document inside a folder that is not frozen is not a root, so list it with `get_documents`.
 
 Doc-scoped calls take an optional `version: int` — omit it for the current
 (`latest=true`) version. Traversal methods take `depth: int | None`: `1` = direct

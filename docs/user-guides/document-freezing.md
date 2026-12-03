@@ -9,13 +9,14 @@ from scinr.newton import (
     FreezeError,
     FreezeResult,
     RestoreResult,
+    collect_orphan_snapshots,
     export_document_snapshot,
     freeze_document,
     restore_document,
 )
 ```
 
-All three are `async` functions. Each opens and closes its own graph connection.
+All of them are `async` functions. Each opens and closes its own graph connection.
 
 ---
 
@@ -35,7 +36,7 @@ Snapshots live in a **freeze backend**, configured next to the storage backend:
 - `"none"` — `freeze_document()`, `restore_document()` and `export_document_snapshot(destination="storage")` raise `ConfigurationError`. The `"dict"` and `"file"` destinations of the export still work.
 - `"postgres"` / `"sqlite"` — each snapshot is a row of `frozen_snapshots` plus its bytes (chunks in the database on Postgres, a file in the SQLite files folder). They need `sql_url` and the same engine as the other SQL axes; see [Storage Backends](storage-backends.md#freeze-backend-document-snapshots).
 - `"mongodb"` — the snapshot JSON goes to GridFS (`frozen_snapshots`), and a metadata document goes to `frozen_documents`. The metadata document holds the tenant, `created_by_user_id`, `job_id`, the size, the SHA-256 checksum, `frozen_at` and the keep flags. Its `_id` is the snapshot's id (`frozen_blob_id`).
-- `"custom"` — pass an instance of `scinr.newton.freeze.base.FreezeRepository` as `custom_freeze_storage`. It has three mandatory methods, `store_snapshot`, `read_snapshot_to_file` and `delete_snapshot`, and an optional one, `find_snapshots`, which `restore_document()` needs to find the snapshot of a document that is no longer in the graph. All of them are tenant-scoped.
+- `"custom"` — pass an instance of `scinr.newton.freeze.base.FreezeRepository` as `custom_freeze_storage`. It has three mandatory methods, `store_snapshot`, `read_snapshot_to_file` and `delete_snapshot`, and two optional ones: `find_snapshots`, which `restore_document()` needs to find the snapshot of a document that is no longer in the graph and `collect_orphan_snapshots()` needs to list them, and `get_snapshot`, the metadata of one snapshot (its default goes through `find_snapshots`). All of them are tenant-scoped.
 
 ```python
 configure(..., storage_backend="mongodb")                          # snapshots in MongoDB too
@@ -148,7 +149,7 @@ If the selector matches **no** `:Document` in the graph, the restore does not st
 
 Steps:
 
-1. **Ensure the lookup indexes** the rebuild relies on: `:ModelDecision(uid)` and its children, and `:CatalogModel(name)`. A graph ingested before document freezing may lack them. They are created with `IF NOT EXISTS`, so this costs nothing when they already exist. A newly created index is waited for until it is online. If the database user lacks schema privileges, a warning is logged and the restore goes on, only slower.
+1. **Ensure the lookup indexes** the rebuild relies on: `:ModelDecision(uid)` and its children, `:CatalogModel(name)`, and the snapshot references `:Document(tenant_id, frozen_blob_id)` / `:Document(tenant_id, restore_pending_blob_id)`. A graph ingested before document freezing may lack them. They are created with `IF NOT EXISTS`, so this costs nothing when they already exist. A newly created index is waited for until it is online. If the database user lacks schema privileges, a warning is logged and the restore goes on, only slower.
 2. **Download** every snapshot involved. The download is tenant-scoped: a snapshot of another tenant is "not found".
 3. **Validate** each snapshot in a first streaming pass, without writing anything. The pass checks:
    - the schema version;
@@ -163,9 +164,9 @@ Steps:
    - `:ModelInstance` / `:Entity` / `:LabeledEntity` are `MERGE`d by `uid`. A node still alive, because it is shared with another document of the tenant, keeps its properties and only gains the snapshot's `created_by_user_ids` / `job_ids` (set union).
    - Catalog nodes are `MERGE`d by their key, as the pipeline does.
    - Relationships are created only when an identical one (same type, endpoints and properties) does not already exist.
-5. **Finish**, 50 documents at a time: remove the temporary `(:Document)-[:HAS_MODEL_DECISION|HAS_EXTRACTION]->()` links (in batches of 1,000, since there is one per kept node), then set `frozen=false` and remove `frozen_blob_id`, `frozen_at`, the `frozen_keep_*` properties and `frozen_cleanup_pending`. A document is unmarked only once its links are gone.
+5. **Finish**, 50 documents at a time: remove the temporary `(:Document)-[:HAS_MODEL_DECISION|HAS_EXTRACTION]->()` links (in batches of 1,000, since there is one per kept node), then set `frozen=false` and remove `frozen_blob_id`, `frozen_at`, the `frozen_keep_*` properties `frozen_cleanup_pending` and `restore_pending_blob_id` (see [Idempotent and retryable](#idempotent-and-retryable)). A document is unmarked only once its links are gone.
 6. **Garbage-collect**, but only if the restore found `:ExtractionResult` nodes to delete on kept structure nodes — something was extracted onto the document while it was frozen. A restore otherwise only creates nodes, so nothing can have been orphaned, and the `gc_*` counters are 0. When it does run, it is a sweep of every `:Entity` / `:ModelInstance` / `:LabeledEntity` of the tenant, as [`collect_orphans()`](document-deletion.md#collect_orphans-sweeping-a-whole-tenant) does.
-7. **Delete the snapshot** from the freeze backend once no `:Document` of the tenant references it any more. This applies only to the snapshots of a freeze; backups and exports are kept.
+7. **Delete the snapshot** from the freeze backend once no `:Document` of the tenant references it any more. This applies only to the snapshots of a freeze; backups and exports are kept. A failure here does not fail the restore, since the documents are already restored: it is logged, the snapshot's id is returned in `snapshots_not_deleted`, and [`collect_orphan_snapshots()`](#deleting-orphan-snapshots) removes it later.
 
 The duration of each phase is logged at `INFO` level at the end of the restore (`timings: indexes=… download=… validate=… stale_delete=… rebuild=… finish=… gc=…`).
 
@@ -180,7 +181,7 @@ await restore_document("reports/2024.pdf", tenant_id="acme", frozen_blob_id=blob
 ```
 
 - **Which snapshot.** Without `frozen_blob_id`, the freeze backend is searched (`FreezeRepository.find_snapshots`) for the snapshots of the tenant holding a matching document. **Each document is restored from its newest snapshot**, whatever its mode (freeze, backup or `destination="storage"` export). With `frozen_blob_id`, that snapshot is used, and its entries matching the selector are restored, plus their descendants in the snapshot.
-- **The `:Document` is recreated** from the properties it had at export time (the `frozen*` ones excepted). Its links to other Documents are recreated where the other Document still exists: the folder's `IS_COMPOSED_OF` and the version chain's `HAS_NEWER_VERSION`. `latest` is then recomputed for its path, so it is `true` only on the newest version.
+- **The `:Document` is recreated** from the properties it had at export time (the `frozen*` ones excepted). Until the restore finishes it carries `restore_pending_blob_id`, the snapshot it is being rebuilt from. Its links to other Documents are recreated where the other Document still exists: the folder's `IS_COMPOSED_OF` and the version chain's `HAS_NEWER_VERSION`. `latest` is then recomputed for its path, so it is `true` only on the newest version.
 - **A document that exists unfrozen is refused** with `FreezeError` before any write, and so is one frozen with another snapshot. Restoring a backup never merges into a live document: delete it first.
 - **The snapshot is kept** when it is a backup or an export: it is history. A freeze snapshot is deleted once no `:Document` references it.
 - **Raw files are not in the snapshot.** `delete_document()` removed them from storage, so the recreated `:Document` keeps a `raw_file_id` that points nowhere, and a warning is logged. The graph is complete; only the original file is missing.
@@ -190,6 +191,32 @@ Limits:
 - **Lookup by `job_id` / `created_by_user_id`** only finds snapshots stored since each document's `job_id` and `created_by_user_id` are recorded in the snapshot metadata. For older ones, select by `path`, or pass `frozen_blob_id`.
 - **Folders and version links** are only in snapshots exported since they are recorded. An older snapshot restores a deleted document without re-linking it to its folder or to its other versions. It also cannot bring a folder's children along from a snapshot unless the selector matches them.
 - **A custom backend** that does not implement `find_snapshots` raises `FreezeError`: pass `frozen_blob_id`.
+
+### Deleting orphan snapshots
+
+A freeze snapshot that no `:Document` references is left over in the freeze backend. That happens when its deletion failed (`snapshots_not_deleted` of a restore or of a delete), when its documents were deleted without `delete_snapshots=True` (the default of [`delete_document()`](document-deletion.md#frozen-documents), and what older versions did), or when a freeze failed after storing it. `collect_orphan_snapshots()` removes them:
+
+```python
+from datetime import timedelta
+
+from scinr.newton import collect_orphan_snapshots
+
+preview = await collect_orphan_snapshots(tenant_id="acme", dry_run=True)   # nothing is deleted
+result = await collect_orphan_snapshots(tenant_id="acme")                  # older than 24 hours
+result = await collect_orphan_snapshots(tenant_id="acme", min_age=timedelta(days=30))
+print(result.checked, [(s.frozen_blob_id, s.size_bytes) for s in result.deleted_snapshots])
+```
+
+> **The sweep removes the possibility of restoring a deleted document.** The snapshot of a frozen document deleted without `delete_snapshots=True` is an orphan too: after the sweep, `restore_document()` cannot rebuild that document. If you rely on restoring deleted documents, do not schedule the sweep, or set a `min_age` as long as that guarantee.
+
+- **Only snapshots of mode `freeze`.** Backups and exports are never deleted.
+- **Indexes.** The sweep creates the two snapshot-reference indexes if they are missing (not with `dry_run`).
+- **Minimum age.** `freeze_document()` stores the snapshot **before** it marks the `:Document` nodes, so while a freeze runs nobody references its snapshot yet. Only snapshots stored more than `min_age` ago (24 hours by default) are considered; keep it longer than your longest freeze. A snapshot whose repository reports no `stored_at` (a custom backend) is never deleted. `dry_run` applies the same filters.
+- **The graph decides.** A snapshot is orphaned when no `:Document` of the tenant, in the configured graph, has it as `frozen_blob_id` or `restore_pending_blob_id` (a restore that has not finished). Configure the same graph and freeze backends the freezes used: pointed at another graph database, every snapshot looks orphaned.
+- `tenant_id` is mandatory, as in `delete_document()` (`None` = public documents).
+- A snapshot that cannot be deleted is logged and returned in `snapshots_not_deleted`; the sweep goes on. A custom backend without `find_snapshots` raises `FreezeError`.
+
+It returns an `OrphanSnapshotsResult`: `tenant_id`, `checked` (the freeze snapshots old enough to be looked up in the graph), `deleted_snapshots` (id and size; with `dry_run`, the ones that would be deleted), `snapshots_not_deleted` and `dry_run`.
 
 ### Batch size and concurrency
 
@@ -226,7 +253,16 @@ The families the freeze **kept** were never removed and are not replaced: they a
 
 ### Idempotent and retryable
 
-Every write of the rebuild is idempotent (`MERGE`, relationship creation guarded by `NOT EXISTS`). If a restore fails half-way, the documents stay frozen and the snapshot stays stored. Call `restore_document()` again and it completes the restore.
+Every write of the rebuild is idempotent (`MERGE`, relationship creation guarded by `NOT EXISTS`). If a restore of frozen stubs fails half-way, the documents stay frozen and the snapshot stays stored. Call `restore_document()` again and it completes the restore.
+
+A document that was being **recreated** (it was no longer in the graph) is different: it is left unfrozen and incomplete, so a second `restore_document()` refuses it. It keeps `restore_pending_blob_id`, which counts as a reference to the snapshot: neither the sweep nor `delete_snapshots=True` deletes it. To finish, delete the half-restored document and restore again, passing `frozen_blob_id` (the value of the property):
+
+```python
+await delete_document("reports/2024.pdf", tenant_id="acme")
+await restore_document("reports/2024.pdf", tenant_id="acme", frozen_blob_id=blob_id)
+```
+
+Once the half-restored document is deleted nothing references the snapshot, so do not run `collect_orphan_snapshots()` between the two calls. If you freeze a half-restored document instead, restoring it later brings back the incomplete state; `restore_pending_blob_id` stays on it, so the first, complete snapshot is not released. The property is never exported into a snapshot.
 
 ---
 
@@ -323,6 +359,8 @@ As with `delete_document()`, who may freeze or restore public documents (`tenant
 | `frozen_blob_id` | Id of the snapshot in the freeze backend. When the call only finished an interrupted freeze, the snapshot of the first matched document. |
 | `versions_frozen` | Sorted versions of the matched documents. |
 | `documents_frozen` | Matched documents plus their `IS_COMPOSED_OF*` descendants. |
+| `documents` | The documents this call left frozen, descendants included, as `FrozenDocument(path, version, is_folder)`. When the call only finished an interrupted freeze, the ones it finished. Empty in backup mode and when `found` is `False`. |
+| `snapshot_bytes` | Size of the snapshot this call stored. `None` when it only finished an interrupted freeze, or when a custom repository does not report it (read `SnapshotRecord.size_bytes` from `find_snapshots` then). |
 | `structure_nodes_deleted` / `_kept`, `info_units_deleted`, `model_decisions_deleted` / `_kept`, `proposed_models_deleted`, `proposed_fields_deleted`, `extraction_results_deleted` / `_kept` | What the mutation deleted or kept (0 in backup mode). A lower bound if a delete had to be retried, and only what was left when the call finished an interrupted freeze. |
 | `gc_*` | Same meaning as in `DeletionResult`: the orphans this freeze caused (0 with `keep_extraction_results=True`). |
 
@@ -337,6 +375,9 @@ As with `delete_document()`, who may freeze or restore public documents (`tenant
 | `documents_recreated` | How many of them no longer existed and were recreated. |
 | `frozen_blob_ids` | Snapshots the documents were restored from. |
 | `snapshots_deleted` | Snapshots deleted because no document references them any more. |
+| `documents` | The documents restored, as `RestoredDocument(path, version, is_folder, recreated)`; `recreated` is `True` when the `:Document` no longer existed. |
+| `deleted_snapshots` | The deleted snapshots, as `DeletedSnapshot(frozen_blob_id, size_bytes)`; the size is read before deleting, and is `None` when the repository does not report it. |
+| `snapshots_not_deleted` | Ids of the snapshots whose deletion failed; the documents are restored. See [Deleting orphan snapshots](#deleting-orphan-snapshots). |
 | `nodes_created` / `nodes_reused` | Snapshot nodes created, or found and reused (kept nodes, shared entities). Catalog nodes are not counted. |
 | `relationships_created` | Relationships recreated (existing identical ones are not duplicated). |
 | `gc_*` | Counters of the tenant sweep of step 6; 0 when it was skipped. |
@@ -346,8 +387,9 @@ As with `delete_document()`, who may freeze or restore public documents (`tenant
 ## Caveats
 
 - **Ingestion does not check `frozen`.** `run_pipeline(update_mode=True)` re-ingests the `latest` version in place: if that version is frozen, it recreates the structure tree under the stub, which stays marked `frozen`, and a later restore merges the snapshot on top of it. Guard against it in your API layer by checking the `frozen` property of the `:Document`. Annotation and entity extraction skip frozen documents naturally, because they have no InfoUnits. See also [Changes made while frozen](#changes-made-while-frozen-the-snapshot-wins).
-- **`delete_document()` on a frozen document** leaves the snapshot and, with `keep_structure_nodes=False`, the kept annotations and extraction results behind. Restore first, then delete (see [Document Deletion — Frozen Documents](document-deletion.md#frozen-documents)).
-- **Indexes.** The restore looks nodes up by `uid` and creates the indexes it needs if they are missing (step 1). Creating an index on a large graph takes a while the first time, and needs schema privileges; without them the restore still works, but each lookup scans the label.
+- **`delete_document()` on a frozen document** removes the stub and everything the freeze kept in the graph, but leaves the snapshot, so the document can still be restored. Pass `delete_snapshots=True` to delete it too (see [Document Deletion — Frozen Documents](document-deletion.md#frozen-documents)).
+- **Which documents are frozen** is reported by the navigator (`DocumentRef.frozen`, and the `frozen=` filter): see [Graph Navigation](graph-navigation.md#documents-and-folders).
+- **Indexes.** The restore looks nodes up by `uid` and snapshot references by `:Document` property, and creates the indexes it needs if they are missing (step 1). Creating an index on a large graph takes a while the first time, and needs schema privileges; without them the restore still works, but each lookup scans the label.
 - On Neo4j, until the first freeze in a database, the driver may log a notification that the property `frozen` does not exist. It is harmless.
 
 ---

@@ -192,6 +192,28 @@ def subtree_steps(
     return steps
 
 
+def document_link_steps() -> list[tuple[str | None, str]]:
+    """Ordered ``(counter, query)`` steps removing what hangs from the Document itself.
+
+    A freeze that keeps annotations or extraction results but not the
+    StructureNodes leaves them linked to the :Document
+    (``HAS_MODEL_DECISION`` / ``HAS_EXTRACTION``), where :func:`subtree_steps`
+    does not reach. Only the full delete runs these: a freeze must keep them.
+    Children before parents, as in :func:`subtree_steps`.
+    """
+    return [
+        (counter, DOCS_BY_KEY + f"MATCH (d){pattern}\n" + delete_in_batches("x"))
+        for counter, pattern in (
+            ("proposed_fields_deleted", PROPOSED_FIELD_PATTERN),
+            ("proposed_models_deleted", PROPOSED_MODEL_PATTERN),
+            (None, COMPLEMENTARY_MATCH_PATTERN),
+            (None, SUPPLEMENTARY_FIELD_PATTERN),
+            ("model_decisions_deleted", MODEL_DECISION_PATTERN),
+            ("extraction_results_deleted", EXTRACTION_RESULT_PATTERN),
+        )
+    ]
+
+
 def run_subtree_steps(
     driver,
     database: str,
@@ -332,6 +354,7 @@ WITH DISTINCT doc, seeds
 RETURN doc.path AS path, doc.version AS version, doc.tenant_id AS tenant_id,
        coalesce(doc.is_folder, false) AS is_folder,
        doc IN seeds AS is_seed,
+       coalesce(doc.frozen, false) AS frozen, doc.frozen_blob_id AS frozen_blob_id,
        coalesce(doc.deletion_pending, doc.frozen_cleanup_pending, false) AS interrupted
 """
 
@@ -400,7 +423,11 @@ class Neo4jDeletionOps(DeletionOps):
         keys = [{"path": row["path"], "version": row["version"]} for row in addressable]
         documents = [
             DeletedDocument(
-                path=row["path"], version=row["version"], is_folder=bool(row["is_folder"])
+                path=row["path"],
+                version=row["version"],
+                is_folder=bool(row["is_folder"]),
+                frozen=bool(row.get("frozen")),
+                frozen_blob_id=row.get("frozen_blob_id"),
             )
             for row in addressable
         ]
@@ -499,6 +526,7 @@ class Neo4jDeletionOps(DeletionOps):
     ) -> dict[str, int]:
         """Delete the whole subtree of the documents at *keys* (the Documents
         themselves stay), in bounded transactions, and return the summed counters.
+        What a frozen Document keeps linked to itself goes too.
 
         Not atomic: every step only deletes what is still there, so the call can
         be repeated after a failure. *collector* (from ``store.gc.collector``)
@@ -521,7 +549,7 @@ class Neo4jDeletionOps(DeletionOps):
                 database,
                 tenant,
                 keys,
-                subtree_steps(),
+                subtree_steps() + document_link_steps(),
                 caller=caller,
                 orphans=collector,
             )

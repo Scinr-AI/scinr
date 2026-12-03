@@ -243,6 +243,31 @@ section of the architecture.
   All take the usual scope arguments (`tenant_id`, `include_public`, `created_by_user_id`,
   `job_id`).
 
+- **Frozen state in navigation.** `DocumentRef` (and so `DocumentTree`) has `frozen`,
+  `frozen_at` and `frozen_cleanup_pending`; `list_root_documents`, `count_root_documents` and
+  `get_documents` take `frozen: bool | None = None` (`False` includes documents without the
+  property).
+- **What freeze and restore touched.** `FreezeResult.documents` (`FrozenDocument`: `path`,
+  `version`, `is_folder`), `RestoreResult.documents` (`RestoredDocument`, also `recreated`) and
+  `DeletedDocument.frozen` / `frozen_blob_id`.
+- **Snapshot sizes.** `FreezeResult.snapshot_bytes`; `SnapshotRecord.size_bytes` and
+  `stored_at`, filled by the MongoDB and SQL repositories; `RestoreResult.deleted_snapshots`
+  (`DeletedSnapshot`: `frozen_blob_id`, `size_bytes`). A custom repository may return
+  `StoredSnapshot(frozen_blob_id, size_bytes)` from `store_snapshot`, or keep returning the id,
+  and may override the new `FreezeRepository.get_snapshot`.
+- **`delete_document(delete_snapshots=True)`** also deletes the freeze snapshots of the deleted
+  frozen documents that no `:Document` references any more (`DeletionResult.deleted_snapshots`,
+  `snapshots_not_deleted`). Default `False`: the snapshot is kept, as before. A snapshot whose
+  metadata cannot be read is kept and listed in `snapshots_not_deleted`.
+- **Snapshot reference indexes (Neo4j).** `:Document(tenant_id, frozen_blob_id)` and
+  `:Document(tenant_id, restore_pending_blob_id)`, created with the other indexes and, for graphs
+  ingested earlier, by `restore_document()` and `collect_orphan_snapshots()`.
+- **`collect_orphan_snapshots()`** (with `OrphanSnapshotsResult`) deletes the freeze snapshots
+  of a tenant that no `:Document` references and that are older than `min_age` (24 hours by
+  default); `dry_run=True` only lists them. It removes the possibility of restoring a document
+  deleted without `delete_snapshots=True`. See
+  [Document Freezing](docs/user-guides/document-freezing.md#deleting-orphan-snapshots).
+
 ### Changed
 
 - **Behaviour change: `run_pipeline()` now defaults to `info_units_mode="auto"`** (before, it
@@ -274,6 +299,22 @@ section of the architecture.
   ~20k-node corpus). Variable-length walks (`neighbors`, `subgraph`) search an index per edge
   table and direction instead of scanning the relationships (SQLite `neighbors` at depth 4
   from ~17 s to ~50 ms on a 20k-node graph). Results are unchanged.
+
+### Fixed
+
+- **A restore that stops half-way no longer leaves its snapshot looking orphaned.** A
+  `:Document` that `restore_document()` recreates carries `restore_pending_blob_id` until the
+  restore finishes; it counts as a reference to the snapshot, so neither
+  `collect_orphan_snapshots()` nor `delete_document(delete_snapshots=True)` deletes the only
+  complete copy. It is never exported into a snapshot.
+- **Deleting a frozen document leaves nothing in the graph.** `delete_document()` on a stub
+  frozen with `keep_structure_nodes=False` left the kept annotations and extraction results,
+  linked to the deleted `:Document`, and their entities. They are now deleted and the orphans
+  collected.
+- **`restore_document()` no longer fails when only the deletion of the snapshot fails.** The
+  documents were already restored, and calling it again answered that there was nothing to
+  restore. The failure is logged and the snapshot listed in
+  `RestoreResult.snapshots_not_deleted`.
 
 ### Security
 

@@ -32,6 +32,14 @@ def _doc_path(key: str) -> str:
     return decode_key("Document", key)["path"]
 
 
+def _frozen_condition(frozen: bool) -> sa.ColumnElement[bool]:
+    """``frozen=False`` includes the documents that never had the property (NULL)."""
+    column = T.documents.c.frozen
+    if frozen:
+        return column == sa.true()
+    return sa.or_(column.is_(None), column == sa.false())
+
+
 class _DocumentsMixin(_SqlRuntime):
     def _document_refs(self, rows: list[dict[str, Any]]) -> list[DocumentRef]:
         return [_map.document_ref(self._node("documents", r)) for r in rows]
@@ -50,6 +58,7 @@ class _DocumentsMixin(_SqlRuntime):
         latest_only: bool,
         only_folders: bool,
         only_leaves: bool,
+        frozen: bool | None,
         scope: Any,
     ) -> list[sa.ColumnElement[bool]]:
         if only_folders and only_leaves:
@@ -62,6 +71,8 @@ class _DocumentsMixin(_SqlRuntime):
             conditions.append(doc.c.is_folder == sa.true())
         if only_leaves:
             conditions.append(doc.c.is_folder == sa.false())
+        if frozen is not None:
+            conditions.append(_frozen_condition(frozen))
         conditions.extend(self._scope(doc, scope))
         return conditions
 
@@ -79,6 +90,7 @@ class _DocumentsMixin(_SqlRuntime):
         latest_only: bool = True,
         only_folders: bool = False,
         only_leaves: bool = False,
+        frozen: bool | None = None,
         limit: int | None = None,
         skip: int = 0,
         tenant_id: str | None = None,
@@ -88,7 +100,7 @@ class _DocumentsMixin(_SqlRuntime):
     ) -> list[DocumentRef]:
         """Documents no ``IS_COMPOSED_OF`` points at, by path and version."""
         sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
-        conditions = self._root_conditions(latest_only, only_folders, only_leaves, sc)
+        conditions = self._root_conditions(latest_only, only_folders, only_leaves, frozen, sc)
         stmt = self._order_documents(sa.select(T.documents).where(*conditions))
         return self._document_refs(await self._read(self._limit(stmt, limit, skip)))
 
@@ -98,6 +110,7 @@ class _DocumentsMixin(_SqlRuntime):
         latest_only: bool = True,
         only_folders: bool = False,
         only_leaves: bool = False,
+        frozen: bool | None = None,
         tenant_id: str | None = None,
         include_public: bool = False,
         created_by_user_id: str | Sequence[str] | None = None,
@@ -105,7 +118,7 @@ class _DocumentsMixin(_SqlRuntime):
     ) -> int:
         """Number of documents ``list_root_documents`` would return."""
         sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
-        conditions = self._root_conditions(latest_only, only_folders, only_leaves, sc)
+        conditions = self._root_conditions(latest_only, only_folders, only_leaves, frozen, sc)
         rec = await self._read_one(sa.select(sa.func.count().label("c")).where(*conditions))
         return int(rec["c"]) if rec else 0
 
@@ -138,6 +151,7 @@ class _DocumentsMixin(_SqlRuntime):
         version: int | None = None,
         latest_only: bool = True,
         is_folder: bool | None = None,
+        frozen: bool | None = None,
         path_prefix: str | None = None,
         where: Mapping[str, Any] | None = None,
         limit: int | None = None,
@@ -147,7 +161,8 @@ class _DocumentsMixin(_SqlRuntime):
         created_by_user_id: str | Sequence[str] | None = None,
         job_id: str | Sequence[str] | None = None,
     ) -> list[DocumentRef]:
-        """Documents filtered by path, name, version, folder flag, prefix and ``where``."""
+        """Documents filtered by path, name, version, folder and frozen flags, prefix and
+        ``where``."""
         sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
         doc = T.documents
         conditions: list[sa.ColumnElement[bool]] = []
@@ -161,6 +176,8 @@ class _DocumentsMixin(_SqlRuntime):
             conditions.append(doc.c.latest == sa.true())
         if is_folder is not None:
             conditions.append(doc.c.is_folder == bool(is_folder))
+        if frozen is not None:
+            conditions.append(_frozen_condition(frozen))
         if path_prefix is not None:
             conditions.append(starts_with(doc.c.path, path_prefix))
         conditions.extend(translate_where(where, doc, self._dl))

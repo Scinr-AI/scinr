@@ -21,7 +21,12 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from scinr.newton.freeze.base import FreezeRepository, SnapshotRecord
+from scinr.newton.freeze.base import (
+    FreezeRepository,
+    SnapshotRecord,
+    StoredSnapshot,
+    as_utc,
+)
 from scinr.newton.sql.errors import async_sql_errors
 from scinr.newton.sql.ids import new_id
 from scinr.newton.storage.sql import _common
@@ -46,6 +51,21 @@ def _as_stored(value: str | Sequence[str] | None) -> str | list[str] | None:
 
 def _as_list(value: Any) -> list[Any]:
     return value if isinstance(value, list) else [value]
+
+
+#: Columns of a :class:`SnapshotRecord`.
+_RECORD_COLUMNS = ("id", "mode", "frozen_at", "documents", "size_bytes", "stored_at")
+
+
+def _record(row: Any) -> SnapshotRecord:
+    return SnapshotRecord(
+        frozen_blob_id=row["id"],
+        mode=row["mode"],
+        frozen_at=row["frozen_at"],
+        documents=list(row["documents"] or []),
+        size_bytes=row["size_bytes"],
+        stored_at=as_utc(row["stored_at"]) if row["stored_at"] is not None else None,
+    )
 
 
 class SqlFreezeRepository(FreezeRepository):
@@ -91,7 +111,7 @@ class SqlFreezeRepository(FreezeRepository):
             size,
             row["tenant_id"],
         )
-        return row["id"]
+        return StoredSnapshot(row["id"], size)
 
     @staticmethod
     async def _find_scoped(frozen_blob_id: str, tenant_id: str) -> Any:
@@ -173,7 +193,7 @@ class SqlFreezeRepository(FreezeRepository):
         """
         table = _common.tables().frozen_snapshots
         rows = await _common.fetch_all(
-            sa.select(table.c.id, table.c.mode, table.c.frozen_at, table.c.documents)
+            sa.select(*(table.c[name] for name in _RECORD_COLUMNS))
             .where(table.c.tenant_id == tenant_key(tenant_id))
             .order_by(table.c.stored_at.desc(), table.c.id.desc())
         )
@@ -198,12 +218,12 @@ class SqlFreezeRepository(FreezeRepository):
 
         no_filter = not wanted and not in_filters
         return [
-            SnapshotRecord(
-                frozen_blob_id=row["id"],
-                mode=row["mode"],
-                frozen_at=row["frozen_at"],
-                documents=list(row["documents"] or []),
-            )
+            _record(row)
             for row in rows
             if no_filter or any(entry_matches(entry) for entry in row["documents"] or [])
         ]
+
+    async def get_snapshot(self, frozen_blob_id: str, *, tenant_id: str) -> SnapshotRecord | None:
+        """The record of one snapshot of *tenant_id*, by id."""
+        row = await self._find_scoped(frozen_blob_id, tenant_id)
+        return None if row is None else _record(row)

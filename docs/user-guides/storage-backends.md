@@ -1052,11 +1052,11 @@ db.frozen_documents.create_index(
 
 Every read and delete looks the metadata document up by `_id` **and** tenant first, and only then touches GridFS. A snapshot of another tenant behaves as one that does not exist.
 
-`delete_document()` does not delete snapshots. A freeze snapshot is deleted by `restore_document()` once no `:Document` references it; backups and exports stay until you delete them.
+A freeze snapshot is deleted by `restore_document()` once no `:Document` references it, by `delete_document(delete_snapshots=True)` under the same condition (by default `delete_document()` keeps it), and by [`collect_orphan_snapshots()`](document-freezing.md#deleting-orphan-snapshots). Backups and exports stay until you delete them.
 
 ### PostgreSQL and SQLite
 
-With `freeze_backend="postgres"` or `"sqlite"` (or inherited from `storage_backend`), each snapshot is one row of `frozen_snapshots` plus its bytes: chunks in `frozen_snapshot_chunks` in Postgres, a file under `snapshots/` of the files folder in SQLite (see [PostgreSQL and SQLite Backends](#postgresql-and-sqlite-backends)). The row id is the `frozen_blob_id` written on the frozen `:Document`, and the row carries `tenant_id`, `mode` (`freeze`, `backup` or `export`), `frozen_at`, `size_bytes` and the list of `documents` it holds. Reads and deletes look the row up by id **and** tenant first, as in MongoDB. The snapshot format is the same as everywhere (`SNAPSHOT_SCHEMA_VERSION = 1`), so a snapshot made on Neo4j and MongoDB can be restored on Postgres or SQLite, and the other way round.
+With `freeze_backend="postgres"` or `"sqlite"` (or inherited from `storage_backend`), each snapshot is one row of `frozen_snapshots` plus its bytes: chunks in `frozen_snapshot_chunks` in Postgres, a file under `snapshots/` of the files folder in SQLite (see [PostgreSQL and SQLite Backends](#postgresql-and-sqlite-backends)). The row id is the `frozen_blob_id` written on the frozen `:Document`, and the row carries `tenant_id`, `mode` (`freeze`, `backup` or `export`), `frozen_at`, `size_bytes`, `stored_at` and the list of `documents` it holds. Reads and deletes look the row up by id **and** tenant first, as in MongoDB. The snapshot format is the same as everywhere (`SNAPSHOT_SCHEMA_VERSION = 1`), so a snapshot made on Neo4j and MongoDB can be restored on Postgres or SQLite, and the other way round.
 
 ### Custom
 
@@ -1064,10 +1064,11 @@ Pass an instance of `scinr.newton.freeze.base.FreezeRepository` as `custom_freez
 
 | Method | Contract |
 |---|---|
-| `store_snapshot(path, *, tenant_id, created_by_user_id=None, job_id=None, metadata) -> str` | Upload the snapshot file at `path` in streaming and return its `frozen_blob_id`. `tenant_id` comes in its API form (`None` or `"__public__"` = public). |
+| `store_snapshot(path, *, tenant_id, created_by_user_id=None, job_id=None, metadata) -> str` | Upload the snapshot file at `path` in streaming and return its `frozen_blob_id`. `tenant_id` comes in its API form (`None` or `"__public__"` = public). To report the stored size (`FreezeResult.snapshot_bytes`) return `StoredSnapshot(frozen_blob_id, size_bytes)`, a `str` subclass exported by `scinr.newton.freeze`; a plain id leaves the size `None`. |
 | `read_snapshot_to_file(frozen_blob_id, dest_path, *, tenant_id) -> bool` | Download it to `dest_path` in streaming. Return `False`, and write nothing, when it does not exist or belongs to another tenant. |
 | `delete_snapshot(frozen_blob_id, *, tenant_id) -> None` | Delete it. Idempotent: a missing snapshot, or one of another tenant, is not an error. |
-| `find_snapshots(*, tenant_id, path=None, version=None, job_id=None, created_by_user_id=None) -> list[SnapshotRecord]` | Optional. The snapshots of the tenant holding a matching document, newest first. Without it, restoring a document that is no longer in the graph needs `restore_document(frozen_blob_id=...)`. |
+| `find_snapshots(*, tenant_id, path=None, version=None, job_id=None, created_by_user_id=None) -> list[SnapshotRecord]` | Optional. The snapshots of the tenant holding a matching document, newest first (without filters, all of them). Without it, restoring a document that is no longer in the graph needs `restore_document(frozen_blob_id=...)`, and `collect_orphan_snapshots()` raises `FreezeError`. Fill `SnapshotRecord.size_bytes` and `stored_at` when you can: a snapshot without `stored_at` is never swept. |
+| `get_snapshot(frozen_blob_id, *, tenant_id) -> SnapshotRecord \| None` | Optional. The metadata of one snapshot, `None` when unknown. The default looks it up through `find_snapshots`; override it with a direct lookup. A lookup that fails must raise rather than return `None`: `delete_document(delete_snapshots=True)` keeps a snapshot whose metadata cannot be read. |
 
 Reads, lookups and deletes receive the **stored** tenant key, the `tenant_id` property of the frozen `:Document`.
 

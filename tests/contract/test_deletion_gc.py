@@ -10,6 +10,9 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
+import pytest
+
+from scinr.newton import delete_document, freeze_document
 from scinr.newton.graph.types import DocumentSelector
 from tests.golden._scenarios import TENANT_A, TENANT_B, USER
 
@@ -295,3 +298,53 @@ class TestGc:
         await in_thread(collector.chunk_done)
         await in_thread(collector.collect)
         assert same(dump(), graph)
+
+
+def of_tenant(graph: dict[str, Any], tenant: str) -> list[list[str]]:
+    """Labels of the nodes left with the tenant's ``tenant_id``."""
+    return [n["labels"] for n in graph["nodes"] if n["props"].get("tenant_id") == tenant]
+
+
+class TestDeleteFrozenDocument:
+    """What a freeze keeps without its StructureNodes hangs from the :Document itself."""
+
+    @pytest.mark.parametrize(
+        ("keep_annotations", "keep_extraction_results"),
+        [(False, False), (True, False), (False, True), (True, True)],
+    )
+    async def test_a_deleted_stub_leaves_nothing_behind(
+        self, graph_store, env, dump, keep_annotations, keep_extraction_results
+    ):
+        await env.full("frz.txt", tenant=TENANT_A)
+        await freeze_document(
+            "frz.txt",
+            tenant_id=TENANT_A,
+            keep_annotations=keep_annotations,
+            keep_extraction_results=keep_extraction_results,
+        )
+        stub = dump()
+        assert bool(labels(stub, "ModelDecision")) is keep_annotations
+        assert bool(labels(stub, "ExtractionResult")) is keep_extraction_results
+
+        result = await delete_document("frz.txt", tenant_id=TENANT_A)
+
+        assert [(d.path, d.frozen) for d in result.documents] == [("frz.txt", True)]
+        assert (result.extraction_results_deleted > 0) is keep_extraction_results
+        assert (result.model_decisions_deleted > 0) is keep_annotations
+        assert (result.gc_entity_model_instance_deleted > 0) is keep_extraction_results
+        assert of_tenant(dump(), TENANT_A) == []
+
+    async def test_what_another_document_uses_stays(self, graph_store, env, dump):
+        await env.full("frz.txt", tenant=TENANT_A)
+        await env.full("live.txt", tenant=TENANT_A)
+        await freeze_document("frz.txt", tenant_id=TENANT_A, keep_extraction_results=True)
+        live_results = len(labels(dump(), "ExtractionResult")) // 2
+
+        await delete_document("frz.txt", tenant_id=TENANT_A)
+
+        graph = dump()
+        assert len(labels(graph, "ExtractionResult")) == live_results
+        assert labels(graph, "ModelInstance")
+        left = graph_store.gc.sweep_tenant(TENANT_A, "test")
+        assert left["gc_entity_model_instance_deleted"] == 0
+        assert left["gc_labeled_entity_deleted"] == 0

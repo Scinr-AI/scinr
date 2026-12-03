@@ -258,9 +258,17 @@ RETURN count(*) AS n
 """
 )
 
+# The pending mark of a recreated Document goes here. A stub that still carries the
+# mark of *another* snapshot (frozen again after a restore that stopped half-way)
+# keeps it: that snapshot may be the only complete copy. The CASE reads
+# d.frozen_blob_id, so it must come before the REMOVE.
 _RESTORE_FINISH_QUERY = (
     DOCS_BY_KEY
-    + """SET d.frozen = false
+    + """SET d.frozen = false,
+    d.restore_pending_blob_id = CASE
+      WHEN d.frozen_blob_id IS NULL OR d.frozen_blob_id = d.restore_pending_blob_id THEN null
+      ELSE d.restore_pending_blob_id
+    END
 REMOVE d.frozen_blob_id, d.frozen_at, d.frozen_keep_structure_nodes,
        d.frozen_keep_annotations, d.frozen_keep_extraction_results,
        d.frozen_cleanup_pending
@@ -286,10 +294,15 @@ WHERE d.frozen = true AND d.frozen_blob_id = $blob_id
 RETURN properties(d) AS properties
 """
 
+# A frozen stub (frozen_blob_id) or a Document whose restore has not finished
+# (restore_pending_blob_id). One MATCH per property, so each uses its index.
 _BLOB_REFERENCES_QUERY = """
-MATCH (d:Document {tenant_id: $tenant_id})
-WHERE d.frozen_blob_id = $blob_id
-RETURN count(d) AS n
+OPTIONAL MATCH (f:Document {tenant_id: $tenant_id, frozen_blob_id: $blob_id})
+WITH collect(f) AS frozen
+OPTIONAL MATCH (p:Document {tenant_id: $tenant_id, restore_pending_blob_id: $blob_id})
+WITH frozen, collect(p) AS pending
+UNWIND frozen + pending AS d
+RETURN count(DISTINCT d) AS n
 """
 
 _STALE_EXTRACTION_RESULTS_QUERY = """

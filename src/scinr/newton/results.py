@@ -173,11 +173,62 @@ class DeletedDocument:
         path: The Document ``path`` (its ``doc_path``).
         version: The Document version.
         is_folder: True for a folder document, False for a leaf document.
+        frozen: True when it was a frozen stub (see ``freeze_document()``).
+        frozen_blob_id: The freeze snapshot of that stub, None otherwise.
     """
 
     path: str
     version: int
     is_folder: bool
+    frozen: bool = False
+    frozen_blob_id: str | None = None
+
+
+@dataclass
+class DeletedSnapshot:
+    """One freeze snapshot deleted from the freeze backend.
+
+    Attributes:
+        frozen_blob_id: Id the snapshot had.
+        size_bytes: Its stored size, read before deleting it; None when the
+            repository does not report it.
+    """
+
+    frozen_blob_id: str
+    size_bytes: int | None = None
+
+
+@dataclass
+class FrozenDocument:
+    """One :Document node left frozen by freeze_document().
+
+    Attributes:
+        path: The Document ``path``.
+        version: The Document version.
+        is_folder: True for a folder document, False for a leaf document.
+    """
+
+    path: str
+    version: int
+    is_folder: bool
+
+
+@dataclass
+class RestoredDocument:
+    """One :Document node restored by restore_document().
+
+    Attributes:
+        path: The Document ``path``.
+        version: The Document version.
+        is_folder: True for a folder document, False for a leaf document.
+        recreated: True when the :Document no longer existed and was created
+            again from the snapshot; False for a frozen stub.
+    """
+
+    path: str
+    version: int
+    is_folder: bool
+    recreated: bool
 
 
 @dataclass
@@ -232,6 +283,11 @@ class DeletionResult:
             interrupted deletion only lists what was still there. Lets a caller
             that keeps per-document counters outside the graph adjust them
             without repeating the selection.
+        deleted_snapshots: With ``delete_snapshots=True``, the freeze snapshots
+            deleted because no :Document references them any more.
+        snapshots_not_deleted: With ``delete_snapshots=True``, ids of the
+            snapshots whose deletion (or reference check) failed; the documents
+            are deleted anyway (see collect_orphan_snapshots()).
     """
 
     path: str | None
@@ -256,6 +312,8 @@ class DeletionResult:
     created_by_user_id: str | list[str] | tuple[str, ...] | None = None
     page_images_deleted: int = 0
     documents: list[DeletedDocument] = field(default_factory=list)
+    deleted_snapshots: list[DeletedSnapshot] = field(default_factory=list)
+    snapshots_not_deleted: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -317,6 +375,12 @@ class FreezeResult:
         gc_*: Garbage-collection counters, same meaning as in DeletionResult
             (the orphans this freeze caused; always 0 with
             ``keep_extraction_results=True``, which deletes no :ExtractionResult).
+        documents: The :Document nodes this call left frozen, descendants
+            included; when the call only finished an interrupted freeze, the
+            ones it finished. Empty in ``mode="backup"`` and when found is False.
+        snapshot_bytes: Size of the snapshot this call stored (both modes). None
+            when it stored none (it only finished an interrupted freeze, or found
+            nothing) or the repository does not report sizes.
 
     Every ``*_deleted`` / ``*_kept`` / ``gc_*`` counter is 0 in ``mode="backup"``.
     """
@@ -344,6 +408,8 @@ class FreezeResult:
     job_id: str | list[str] | tuple[str, ...] | None = None
     tenant_id: str | None = None
     created_by_user_id: str | list[str] | tuple[str, ...] | None = None
+    documents: list[FrozenDocument] = field(default_factory=list)
+    snapshot_bytes: int | None = None
 
 
 @dataclass
@@ -378,6 +444,12 @@ class RestoreResult:
         gc_*: Garbage-collection counters of a sweep of the whole tenant (same
             meaning as in OrphanCollectionResult); 0 when the restore deleted no
             stale :ExtractionResult (the GC is then skipped).
+        documents: The :Document nodes restored, stubs and recreated ones.
+        deleted_snapshots: The snapshots counted by ``snapshots_deleted``, with
+            their size.
+        snapshots_not_deleted: Ids of the snapshots whose deletion (or reference
+            check) failed; the documents are restored anyway (see
+            collect_orphan_snapshots()).
     """
 
     path: str | None
@@ -398,3 +470,27 @@ class RestoreResult:
     job_id: str | list[str] | tuple[str, ...] | None = None
     tenant_id: str | None = None
     created_by_user_id: str | list[str] | tuple[str, ...] | None = None
+    documents: list[RestoredDocument] = field(default_factory=list)
+    deleted_snapshots: list[DeletedSnapshot] = field(default_factory=list)
+    snapshots_not_deleted: list[str] = field(default_factory=list)
+
+
+@dataclass
+class OrphanSnapshotsResult:
+    """Result of a collect_orphan_snapshots() call.
+
+    Attributes:
+        tenant_id: The tenant that was swept (API value: None = public).
+        checked: Freeze snapshots old enough to be considered, whose references
+            were looked up in the graph.
+        deleted_snapshots: The unreferenced ones that were deleted or, with
+            ``dry_run``, that would be.
+        snapshots_not_deleted: Ids of the unreferenced ones whose deletion failed.
+        dry_run: True when nothing was deleted on purpose.
+    """
+
+    tenant_id: str | None
+    checked: int = 0
+    deleted_snapshots: list[DeletedSnapshot] = field(default_factory=list)
+    snapshots_not_deleted: list[str] = field(default_factory=list)
+    dry_run: bool = False

@@ -21,6 +21,11 @@ from scinr.newton.navigation.scope import make_scope
 #    created_by_user_id are those of the *last* run that touched them.
 
 
+def _frozen_clause(frozen: bool) -> str:
+    """``frozen=False`` includes the documents that never had the property."""
+    return "d.frozen = true" if frozen else "coalesce(d.frozen, false) = false"
+
+
 def _where(clauses: list[str]) -> str:
     return f"WHERE {' AND '.join(clauses)} " if clauses else ""
 
@@ -32,6 +37,7 @@ class _DocumentsMixin(_Neo4jRuntime):
         latest_only: bool = True,
         only_folders: bool = False,
         only_leaves: bool = False,
+        frozen: bool | None = None,
         limit: int | None = None,
         skip: int = 0,
         tenant_id: str | None = None,
@@ -50,6 +56,8 @@ class _DocumentsMixin(_Neo4jRuntime):
             where.append("d.is_folder = true")
         if only_leaves:
             where.append("d.is_folder = false")
+        if frozen is not None:
+            where.append(_frozen_clause(frozen))
         self._scope_where("d", where, params, sc)
         cy = (
             f"MATCH (d:Document) WHERE {' AND '.join(where)} "
@@ -64,6 +72,7 @@ class _DocumentsMixin(_Neo4jRuntime):
         latest_only: bool = True,
         only_folders: bool = False,
         only_leaves: bool = False,
+        frozen: bool | None = None,
         tenant_id: str | None = None,
         include_public: bool = False,
         created_by_user_id: str | Sequence[str] | None = None,
@@ -80,6 +89,8 @@ class _DocumentsMixin(_Neo4jRuntime):
             where.append("d.is_folder = true")
         if only_leaves:
             where.append("d.is_folder = false")
+        if frozen is not None:
+            where.append(_frozen_clause(frozen))
         self._scope_where("d", where, params, sc)
         rec = await self._read_one(
             f"MATCH (d:Document) WHERE {' AND '.join(where)} RETURN count(d) AS c", **params
@@ -115,6 +126,7 @@ class _DocumentsMixin(_Neo4jRuntime):
         version: int | None = None,
         latest_only: bool = True,
         is_folder: bool | None = None,
+        frozen: bool | None = None,
         path_prefix: str | None = None,
         where: Mapping[str, Any] | None = None,
         limit: int | None = None,
@@ -141,6 +153,8 @@ class _DocumentsMixin(_Neo4jRuntime):
         if is_folder is not None:
             clauses.append("d.is_folder = $is_folder")
             params["is_folder"] = bool(is_folder)
+        if frozen is not None:
+            clauses.append(_frozen_clause(frozen))
         if path_prefix is not None:
             clauses.append("d.path STARTS WITH $path_prefix")
             params["path_prefix"] = path_prefix

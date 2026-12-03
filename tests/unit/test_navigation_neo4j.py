@@ -715,3 +715,35 @@ async def test_execute_cypher_names_itself_when_it_refuses_a_write() -> None:
         await nav.execute_cypher("MATCH (n) SET n.x = 1")
     with pytest.raises(NavigationError, match="^execute_raw is read-only"):
         await nav.execute_raw("MATCH (n) SET n.x = 1")
+
+
+async def test_document_frozen_properties_are_mapped() -> None:
+    base = {"name": "n", "version": 1, "latest": True, "is_folder": False}
+    stub = {
+        **base,
+        "path": "stub",
+        "frozen": True,
+        "frozen_at": "2026-01-01T00:00:00+00:00",
+        "frozen_cleanup_pending": True,
+    }
+    live = {**base, "path": "live"}  # never frozen: no property at all
+    nav, _ = _mk(_resp({"RETURN 1 AS ok": [{"ok": 1}], "MATCH (d:Document)": [{"d": stub}, {"d": live}]}))
+    frozen, never = await nav.get_documents()
+    assert frozen.frozen is True and frozen.frozen_at == "2026-01-01T00:00:00+00:00"
+    assert frozen.frozen_cleanup_pending is True
+    assert never.frozen is False and never.frozen_at is None
+    assert never.frozen_cleanup_pending is False
+
+
+@pytest.mark.parametrize(
+    ("method", "kwargs"),
+    [("list_root_documents", {}), ("count_root_documents", {}), ("get_documents", {})],
+)
+async def test_frozen_filter_clause(method: str, kwargs: dict) -> None:
+    nav, drv = _mk(_resp({"RETURN 1 AS ok": [{"ok": 1}]}))
+    expected = {True: "d.frozen = true", False: "coalesce(d.frozen, false) = false"}
+    for value, clause in expected.items():
+        await getattr(nav, method)(frozen=value, **kwargs)
+        assert clause in drv.last_queries[-1][0]
+    await getattr(nav, method)(**kwargs)
+    assert "frozen" not in drv.last_queries[-1][0]

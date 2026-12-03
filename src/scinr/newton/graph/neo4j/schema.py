@@ -390,6 +390,17 @@ _REGULAR_INDEXES: list[tuple[str, str]] = [
         "CREATE INDEX idx_document_tenant_name IF NOT EXISTS "
         "FOR (d:Document) ON (d.tenant_id, d.name)",
     ),
+    # Which :Document references a freeze snapshot (restore, delete, orphan sweep).
+    (
+        "idx_document_tenant_frozen_blob_id",
+        "CREATE INDEX idx_document_tenant_frozen_blob_id IF NOT EXISTS "
+        "FOR (d:Document) ON (d.tenant_id, d.frozen_blob_id)",
+    ),
+    (
+        "idx_document_tenant_restore_pending_blob_id",
+        "CREATE INDEX idx_document_tenant_restore_pending_blob_id IF NOT EXISTS "
+        "FOR (d:Document) ON (d.tenant_id, d.restore_pending_blob_id)",
+    ),
     (
         "idx_structure_node_tenant_role",
         "CREATE INDEX idx_structure_node_tenant_role IF NOT EXISTS "

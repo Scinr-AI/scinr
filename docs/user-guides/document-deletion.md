@@ -146,7 +146,7 @@ These values are populated by `run_pipeline(tenant_id=..., created_by_user_id=..
 
 ## Which documents were deleted
 
-`result.documents` lists every `:Document` the call deleted — the matched ones and all their `IS_COMPOSED_OF*` descendants, descendants first — as `DeletedDocument(path, version, is_folder)`. Deleting a folder therefore lists the folder, its subfolders and its leaves. Use it to adjust anything you count per document outside the graph, instead of repeating the selection yourself:
+`result.documents` lists every `:Document` the call deleted — the matched ones and all their `IS_COMPOSED_OF*` descendants, descendants first — as `DeletedDocument(path, version, is_folder, frozen, frozen_blob_id)`; the last two say whether it was a [frozen](document-freezing.md) stub, and of which snapshot. Deleting a folder therefore lists the folder, its subfolders and its leaves. Use it to adjust anything you count per document outside the graph, instead of repeating the selection yourself:
 
 ```python
 result = await delete_document("ModuloA", tenant_id="acme")
@@ -175,6 +175,8 @@ For each deleted document, all descendants are removed:
 - `:ModelDecision` nodes (annotation results)
 - `:ProposedModel`, `:ProposedField`, `:ComplementaryMatch` and `:SupplementaryField` nodes (annotation details)
 - `:ExtractionResult` nodes (entity extraction results)
+
+For a [frozen document](#frozen-documents), also the annotations and extraction results the freeze kept linked to the `:Document` itself.
 
 ### Visual Representation
 
@@ -311,6 +313,9 @@ It returns an `OrphanCollectionResult` with `tenant_id` and the four `gc_*` coun
 | `raw_files_deleted` | `int` | Original uploads deleted from the storage backend, for the `raw_file_id`s of the deleted documents. |
 | `converted_pages_deleted` | `int` | Converted pages deleted from the storage backend for the same `raw_file_id`s. |
 | `page_images_deleted` | `int` | Stored images and video frames deleted from the storage backend for the same `raw_file_id`s (deleted before the pages). Always `0` with a backend that stores no images. |
+| `documents` | `list[DeletedDocument]` | The `:Document` nodes deleted (see [Which documents were deleted](#which-documents-were-deleted)). |
+| `deleted_snapshots` | `list[DeletedSnapshot]` | With `delete_snapshots=True`, the freeze snapshots deleted (`frozen_blob_id`, `size_bytes`). |
+| `snapshots_not_deleted` | `list[str]` | With `delete_snapshots=True`, the ids of the snapshots whose deletion failed or whose metadata could not be read. |
 
 When the call finished an interrupted delete or freeze, the `gc_*` counters are those of a sweep of the whole tenant (see [What it does not collect](#what-it-does-not-collect)).
 
@@ -366,12 +371,22 @@ The same cascade applies in `job_id` mode: `delete_document(job_id=...)` seeds t
 
 ### Frozen Documents
 
-`delete_document()` does not know about frozen documents (see [Document Freezing](document-freezing.md)). It deletes a frozen stub and whatever of its subtree is still hanging from the structure tree, but:
+A [frozen](document-freezing.md) document is deleted completely from the graph, like any other: the stub, whatever of its subtree is still in the structure tree, and the `:ModelDecision` / `:ExtractionResult` nodes that `keep_annotations` / `keep_extraction_results` left linked to the `:Document` itself. The garbage collection covers what those extraction results pointed at. No restore is needed first.
 
-- the snapshot in the freeze backend is **not** deleted (its id is the stub's `frozen_blob_id`);
-- with `keep_structure_nodes=False`, the `:ModelDecision` / `:ExtractionResult` nodes kept by `keep_annotations` / `keep_extraction_results` hang directly from the `:Document` and are **not** reached by the cascade.
+The snapshot in the freeze backend is **kept** by default, so `restore_document()` can still rebuild the deleted document. Pass `delete_snapshots=True` to delete it as well:
 
-To delete a frozen document completely, `restore_document()` it first and then delete it.
+```python
+result = await delete_document("reports/2024.pdf", tenant_id="acme", delete_snapshots=True)
+print(result.deleted_snapshots)       # [DeletedSnapshot(frozen_blob_id=..., size_bytes=...)]
+print(result.snapshots_not_deleted)   # ids whose deletion failed
+```
+
+- A snapshot is deleted only when **no `:Document` of the tenant references it any more**: deleting one document of a folder frozen at once keeps the snapshot until the last of them goes.
+- Only **freeze** snapshots of the deleted frozen documents. Backups and exports are never deleted, and neither is the snapshot of a document that is no longer frozen.
+- A snapshot whose metadata cannot be read (the lookup raises) is **kept** and listed in `snapshots_not_deleted`: it might be a backup. A custom repository without lookup support (`get_snapshot` returns `None`) is not affected.
+- A snapshot that a half-finished restore still references (`restore_pending_blob_id`) is kept.
+- The documents are deleted first. A snapshot that cannot be deleted (or a freeze backend that cannot be reached) does not fail the call: it is logged and listed in `snapshots_not_deleted`.
+- What is left over — snapshots kept by default, failed deletions, or a call interrupted between the two steps — is removed by [`collect_orphan_snapshots()`](document-freezing.md#deleting-orphan-snapshots).
 
 ### Version Isolation
 

@@ -10,8 +10,11 @@
     "delete_a": {
       "converted_pages_deleted": 0,
       "created_by_user_id": null,
+      "deleted_snapshots": [],
       "documents": [
         {
+          "frozen": false,
+          "frozen_blob_id": null,
           "is_folder": false,
           "path": "Shared/shared.txt",
           "version": 1
@@ -32,6 +35,7 @@
       "proposed_fields_deleted": 0,
       "proposed_models_deleted": 0,
       "raw_files_deleted": 1,
+      "snapshots_not_deleted": [],
       "structure_nodes_deleted": 4,
       "tenant_id": "golden-a",
       "version": null,
@@ -42,8 +46,11 @@
     "delete_public": {
       "converted_pages_deleted": 0,
       "created_by_user_id": null,
+      "deleted_snapshots": [],
       "documents": [
         {
+          "frozen": false,
+          "frozen_blob_id": null,
           "is_folder": false,
           "path": "Shared/shared.txt",
           "version": 1
@@ -64,6 +71,7 @@
       "proposed_fields_deleted": 0,
       "proposed_models_deleted": 0,
       "raw_files_deleted": 1,
+      "snapshots_not_deleted": [],
       "structure_nodes_deleted": 4,
       "tenant_id": null,
       "version": null,

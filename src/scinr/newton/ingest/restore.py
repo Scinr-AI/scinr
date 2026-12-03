@@ -55,7 +55,7 @@ from scinr.newton.config import get_config
 from scinr.newton.exceptions import FreezeError
 from scinr.newton.graph import get_graph_store
 from scinr.newton.graph.base import RestoreWriter
-from scinr.newton.graph.types import DocumentInfo, RestoreCounters
+from scinr.newton.graph.types import RESTORE_PENDING_PROPERTY, DocumentInfo, RestoreCounters
 from scinr.newton.ingest.freeze import (
     SNAPSHOT_SCHEMA_VERSION,
     fetch_document_set,
@@ -65,7 +65,12 @@ from scinr.newton.ingest.freeze import (
     selector_repr,
     validate_identifier,
 )
-from scinr.newton.results import RestoreResult
+from scinr.newton.ingest.snapshots import (
+    count_references,
+    delete_stored_snapshot,
+    snapshot_record,
+)
+from scinr.newton.results import DeletedSnapshot, RestoredDocument, RestoreResult
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +92,8 @@ _RESTORE_INDEXES = (
     "idx_complementary_match_uid",
     "idx_supplementary_field_uid",
     "idx_catalog_model_name",
+    "idx_document_tenant_frozen_blob_id",
+    "idx_document_tenant_restore_pending_blob_id",
 )
 
 # ---------------------------------------------------------------------------
@@ -467,10 +474,12 @@ async def _rebuild_snapshot(
     path: Path,
     plans: dict[int, _EntryPlan],
     *,
+    blob_id: str,
     batch_size: int,
     concurrency: int,
 ) -> dict[str, int]:
-    """Second pass: write the planned entries of the snapshot at *path*."""
+    """Second pass: write the planned entries of the snapshot at *path*, whose id
+    is *blob_id*."""
     writer = get_graph_store().restore.batch_writer(concurrency)
     rebuilder = _Rebuilder(writer, batch_size)
     try:
@@ -486,7 +495,7 @@ async def _rebuild_snapshot(
                     await rebuilder.flush()
                     current = plans.get(entry)
                     if current is not None and current.recreate:
-                        await rebuilder.add_node(_document_node(value))
+                        await rebuilder.add_node(_document_node(value, blob_id))
                 elif current is None:
                     continue
                 elif kind == "node":
@@ -511,17 +520,24 @@ async def _rebuild_snapshot(
 _DOCUMENT_KEY_FIELDS = ("tenant_id", "path", "version")
 
 
-def _document_node(props: dict[str, Any]) -> dict[str, Any]:
-    """The :Document of a snapshot entry, as a node to MERGE (recreate)."""
+def _document_node(props: dict[str, Any], blob_id: str) -> dict[str, Any]:
+    """The :Document of a snapshot entry, as a node to MERGE (recreate).
+
+    It carries :data:`RESTORE_PENDING_PROPERTY` = *blob_id* until the restore
+    finishes, so the snapshot stays referenced if the restore stops half-way.
+    """
     return {
         "labels": ["Document"],
         "key": {name: props[name] for name in _DOCUMENT_KEY_FIELDS},
         "properties": {
-            name: value
-            for name, value in props.items()
-            if name not in _DOCUMENT_KEY_FIELDS
-            and name != "frozen"
-            and not name.startswith("frozen_")
+            **{
+                name: value
+                for name, value in props.items()
+                if name not in _DOCUMENT_KEY_FIELDS
+                and name != "frozen"
+                and not name.startswith("frozen_")
+            },
+            RESTORE_PENDING_PROPERTY: blob_id,
         },
     }
 
@@ -702,7 +718,9 @@ async def restore_document(
     Either way, a selected Document that exists but is not frozen (or is
     frozen with another snapshot) raises :class:`FreezeError` before any
     write. A snapshot of a freeze is deleted from the backend once no
-    Document of the tenant references it; backups and exports are kept.
+    Document of the tenant references it; backups and exports are kept. The
+    documents are restored by then, so a failure to delete it does not raise:
+    it is logged and listed in ``snapshots_not_deleted``.
 
     Steps: ensure the lookup indexes the rebuild needs → download each
     snapshot (tenant-scoped) → validate it without writing (tenant of
@@ -902,6 +920,7 @@ async def restore_document(
                 written = await _rebuild_snapshot(
                     work.file,
                     work.plans,
+                    blob_id=work.blob_id,
                     batch_size=batch_size,
                     concurrency=concurrency,
                 )
@@ -933,7 +952,8 @@ async def restore_document(
         timings["gc"] = time.perf_counter() - started
         await _warn_missing_raw_files(recreated, tenant)
 
-        snapshots_deleted = 0
+        deleted_snapshots: list[DeletedSnapshot] = []
+        snapshots_not_deleted: list[str] = []
         for work in works:
             mode = work.scan.header.get("mode")
             if not work.from_stubs and mode != "freeze":
@@ -943,20 +963,34 @@ async def restore_document(
                     mode,
                 )
                 continue
-            remaining = await asyncio.to_thread(
-                store.restore.count_blob_references, tenant, work.blob_id
-            )
-            if remaining == 0:
-                await repository.delete_snapshot(work.blob_id, tenant_id=tenant)
-                snapshots_deleted += 1
-            else:
-                logger.info(
-                    "restore_document: snapshot %s kept — still referenced by %d frozen "
-                    "Document(s) of tenant %r.",
+            # The documents are restored by now: a failure here must not fail the
+            # call (retrying it would find nothing to restore).
+            try:
+                remaining = await count_references(store, tenant, work.blob_id)
+                if remaining == 0:
+                    record = await snapshot_record(repository, work.blob_id, tenant=tenant)
+                    deleted_snapshots.append(
+                        await delete_stored_snapshot(
+                            repository, work.blob_id, tenant=tenant, record=record
+                        )
+                    )
+                else:
+                    logger.info(
+                        "restore_document: snapshot %s kept — still referenced by %d frozen "
+                        "Document(s) of tenant %r.",
+                        work.blob_id,
+                        remaining,
+                        tenant,
+                    )
+            except Exception:  # noqa: BLE001 - reported in snapshots_not_deleted
+                logger.warning(
+                    "restore_document: the documents are restored, but snapshot %s of tenant %r "
+                    "could not be deleted; collect_orphan_snapshots() will remove it.",
                     work.blob_id,
-                    remaining,
                     tenant,
+                    exc_info=True,
                 )
+                snapshots_not_deleted.append(work.blob_id)
 
         logger.info(
             "restore_document: complete for %s. documents_restored=%d documents_recreated=%d "
@@ -968,7 +1002,7 @@ async def restore_document(
             counters["nodes_created"],
             counters["nodes_reused"],
             counters["relationships_created"],
-            snapshots_deleted,
+            len(deleted_snapshots),
             batch_size,
             concurrency,
             ", ".join(f"{phase}={seconds:.2f}s" for phase, seconds in timings.items()),
@@ -980,7 +1014,18 @@ async def restore_document(
             documents_restored=len(restored),
             documents_recreated=len(recreated),
             frozen_blob_ids=[work.blob_id for work in works],
-            snapshots_deleted=snapshots_deleted,
+            snapshots_deleted=len(deleted_snapshots),
+            documents=[
+                RestoredDocument(
+                    path=plan.doc.path,
+                    version=plan.doc.version,
+                    is_folder=bool(plan.doc.properties.get("is_folder")),
+                    recreated=plan.recreate,
+                )
+                for plan in plans
+            ],
+            deleted_snapshots=deleted_snapshots,
+            snapshots_not_deleted=snapshots_not_deleted,
             **counters,
             **gc_counts,
         )

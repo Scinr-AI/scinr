@@ -18,10 +18,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from scinr.newton.exceptions import FreezeError
+from scinr.newton.exceptions import FreezeError, StorageError
 from scinr.newton.graph.types import DocumentInfo, RawNode, RawRelationship
 from scinr.newton.ingest.freeze import export_document_snapshot, freeze_document
 from scinr.newton.ingest.restore import restore_document
+from scinr.newton.results import RestoredDocument
 
 GC_COUNTS = {
     "gc_entity_model_instance_deleted": 0,
@@ -318,3 +319,28 @@ class TestRestoreDocument:
 
         writer.abort.assert_awaited_once()
         store.restore.finish_restore.assert_not_called()
+
+    async def test_a_failing_reference_count_keeps_the_snapshot_and_finishes(self, store, writer, blob):
+        store.freeze.fetch_document_set.return_value = [_info(frozen=True, frozen_blob_id="b1")]
+        store.restore.has_stale_extraction_results.return_value = False
+        store.restore.count_blob_references.side_effect = RuntimeError("connection lost")
+
+        result = await restore_document("a.pdf", tenant_id="acme")
+
+        assert result.snapshots_not_deleted == ["b1"]
+        assert result.snapshots_deleted == 0 and result.deleted_snapshots == []
+        assert not hasattr(blob, "deleted")
+        assert result.documents == [RestoredDocument("a.pdf", 1, False, False)]
+
+    async def test_a_failing_deletion_is_reported(self, store, writer, blob, monkeypatch):
+        store.freeze.fetch_document_set.return_value = [_info(frozen=True, frozen_blob_id="b1")]
+        store.restore.has_stale_extraction_results.return_value = False
+        store.restore.count_blob_references.return_value = 0
+        monkeypatch.setattr(
+            type(blob), "delete_snapshot", AsyncMock(side_effect=StorageError("boom"))
+        )
+
+        result = await restore_document("a.pdf", tenant_id="acme")
+
+        assert result.found and result.documents_restored == 1
+        assert result.snapshots_not_deleted == ["b1"] and result.deleted_snapshots == []

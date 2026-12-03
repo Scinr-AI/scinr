@@ -57,6 +57,9 @@ def document_ref(n: dict[str, Any]) -> DocumentRef:
         created_by_user_id=n.get("created_by_user_id"),
         job_id=n.get("job_id"),
         context_instructions=n.get("context_instructions"),
+        frozen=bool(n.get("frozen", False)),
+        frozen_at=n.get("frozen_at"),
+        frozen_cleanup_pending=bool(n.get("frozen_cleanup_pending", False)),
     )
 
 
