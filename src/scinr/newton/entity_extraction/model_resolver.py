@@ -3,7 +3,8 @@ entity_extraction/model_resolver.py
 
 Builds a flat {class_name: class} registry of every Pydantic ExtractionModel
 reachable from any theme registered in models/. Discovery is fully automatic:
-  1. All SELECTABLE_MODELS from every registered theme are seeded via ThemeRegistry.
+  1. Every model class of every registered theme is seeded via ThemeRegistry
+     (``get_resolution_classes``).
   2. BFS expands all nested Pydantic sub-models transitively.
 
 No manual registry files are needed. Adding a new theme only requires creating
@@ -13,6 +14,7 @@ Usage:
     from entity_extraction.model_resolver import resolve_model_class
     cls = resolve_model_class("DrugProductComposition")
 """
+
 from __future__ import annotations
 
 import logging
@@ -27,7 +29,7 @@ _REGISTRY: dict[str, type] | None = None
 def _build_registry() -> dict[str, type]:
     """
     Discover all Pydantic BaseModel subclasses reachable from any theme:
-      1. Seed with all SELECTABLE_MODELS from every theme in ThemeRegistry
+      1. Seed with every model class of every theme in ThemeRegistry
       2. BFS-expand to include all nested Pydantic sub-models transitively
 
     Returns a flat dict {class_name: class}.
@@ -37,19 +39,19 @@ def _build_registry() -> dict[str, type]:
     registry: dict[str, type] = {}
     theme_registry = get_theme_registry()
 
-    for theme_path, theme_node in theme_registry._themes.items():
-        for cls in theme_node.models:
-            if isinstance(cls, type) and issubclass(cls, BaseModel):
-                name = cls.__name__
-                if name in registry and registry[name] is not cls:
-                    log.warning(
-                        "model_resolver: duplicate class name '%s' — "
-                        "found in theme '%s' but already registered from a different theme. "
-                        "Last definition wins.",
-                        name, theme_path,
-                    )
-                registry[name] = cls
-                log.debug("model_resolver: registered %s from theme '%s'", name, theme_path)
+    # Seed with every class of every loaded theme, including the themes the user filter
+    # removed (their classes still resolve references) and the non-selectable ones.
+    for cls in theme_registry.get_resolution_classes():
+        if isinstance(cls, type) and issubclass(cls, BaseModel):
+            name = cls.__name__
+            if name in registry and registry[name] is not cls:
+                log.warning(
+                    "model_resolver: duplicate class name '%s' — "
+                    "already registered from a different theme. Last definition wins.",
+                    name,
+                )
+            registry[name] = cls
+            log.debug("model_resolver: registered %s", name)
 
     # BFS to include all nested Pydantic models referenced from field annotations
     queue = list(registry.values())

@@ -51,7 +51,7 @@ from scinr.newton.cypher.limits import (
 from scinr.newton.exceptions import ConfigurationError
 
 if TYPE_CHECKING:
-    pass
+    from scinr.newton.spec.models import ThemeSpec
 
 log = logging.getLogger(__name__)
 
@@ -156,6 +156,10 @@ class ScinrConfig:
     enabled_base_themes: list[ThemePath | str] | None = None
     enabled_user_themes: list[str] | None = None
     extra_models_paths: list[Path] = field(default_factory=list)
+    user_theme_specs: list[ThemeSpec] = field(default_factory=list)
+    spec_namespace: str | None = None
+    spec_tenant_id: str | None = None
+    user_theme_versions: dict[str, int] = field(default_factory=dict)
     # Storage
     storage_backend: str = "none"  # "none" | "mongodb" | "postgres" | "sqlite" | "custom"
     mongodb_uri: str = "mongodb://localhost:27017"
@@ -354,6 +358,45 @@ def get_config() -> ScinrConfig:
 # ---------------------------------------------------------------------------
 
 
+def _check_spec_catalog_settings(
+    specs: list[ThemeSpec],
+    spec_tenant_id: str | None,
+    user_theme_versions: dict[str, int] | None,
+) -> None:
+    """The catalog tenant and the versions that go with ``user_theme_specs``.
+
+    Raises:
+        ConfigurationError: If specifications come without a valid ``spec_tenant_id``, or a
+            version is not an integer >= 1 or names a path that is not a specification.
+    """
+    from scinr.newton.utils.tenancy import GLOBAL_CATALOG_TENANT, PUBLIC_TENANT
+
+    if spec_tenant_id is not None and (
+        not isinstance(spec_tenant_id, str)
+        or not spec_tenant_id
+        or spec_tenant_id in (GLOBAL_CATALOG_TENANT, PUBLIC_TENANT)
+    ):
+        raise ConfigurationError(
+            "spec_tenant_id must be the non-empty id of an organization; "
+            f"{GLOBAL_CATALOG_TENANT!r} and {PUBLIC_TENANT!r} are reserved, got {spec_tenant_id!r}."
+        )
+    if specs and spec_tenant_id is None:
+        raise ConfigurationError(
+            "user_theme_specs needs spec_tenant_id (the organization the catalog of these "
+            "themes belongs to)."
+        )
+    spec_paths = {spec.theme.path for spec in specs}
+    for path, version in (user_theme_versions or {}).items():
+        if path not in spec_paths:
+            raise ConfigurationError(
+                f"user_theme_versions names '{path}', which is not a theme of user_theme_specs."
+            )
+        if isinstance(version, bool) or not isinstance(version, int) or version < 1:
+            raise ConfigurationError(
+                f"The version of theme '{path}' must be an integer >= 1, got {version!r}."
+            )
+
+
 def build_config(
     # LLM
     llm: Any | None = None,
@@ -369,6 +412,10 @@ def build_config(
     enabled_base_themes: list[ThemePath | str] | None = None,
     enabled_user_themes: list[str] | None = None,
     extra_models_paths: list[str | Path] | None = None,
+    user_theme_specs: list[ThemeSpec | dict] | None = None,
+    spec_namespace: str | None = None,
+    spec_tenant_id: str | None = None,
+    user_theme_versions: dict[str, int] | None = None,
     # Storage
     storage_backend: Literal["none", "mongodb", "postgres", "sqlite", "custom"] | None = None,
     mongodb_uri: str | None = None,
@@ -479,8 +526,26 @@ def build_config(
             `scinr.newton.navigation`): `'neo4j'` (default), `'postgres'` or `'sqlite'`.
             Env: `GRAPH_BACKEND`. The Neo4j credentials are required only for `'neo4j'`.
         enabled_base_themes: Whitelist of built-in theme paths to activate (`ThemePath` values).
-        enabled_user_themes: Whitelist of user theme paths to activate.
+        enabled_user_themes: Whitelist of user theme paths to activate. `[]` means no user themes;
+            `None` means all.
         extra_models_paths: Filesystem paths to scan for additional user-defined theme models.
+            `[]` means no extra paths (it does not read `SCINR_EXTRA_MODELS_PATHS`); `None`
+            reads that variable.
+        user_theme_specs: Theme specifications (`ThemeSpec` or `dict`) to register as user
+            themes. They are built into classes by the theme registry (see
+            `build_theme_from_spec`); `enabled_user_themes` filters them like any user theme,
+            and one that is filtered out is still loaded so the models that reference it
+            resolve. Needs `spec_namespace` and `spec_tenant_id`.
+        spec_namespace: Keeps the classes built from `user_theme_specs` apart from other
+            tenants' classes in the same process (letters, digits, `_` and `.`; for example
+            `org_<id>`).
+        spec_tenant_id: Tenant whose catalog the specification themes are written to (the
+            `tenant_id` of their `CatalogModel`, `ModelField`, `EntityLabel` and `Theme`
+            nodes). Required with `user_theme_specs`; `'__global__'` and `'__public__'` are
+            reserved. Built-in, path-loaded and entry-point themes stay in the global catalog.
+        user_theme_versions: Version of each specification theme (path -> integer >= 1),
+            recorded in the catalog. A catalog already written with a higher version of a
+            theme is not overwritten by a lower one. Only paths of `user_theme_specs`.
         storage_backend: Storage type: `'none'` (default), `'mongodb'`, `'postgres'`,
             `'sqlite'` or `'custom'`. Env: `STORAGE_BACKEND`.
         mongodb_uri: MongoDB connection URI. Env: `MONGODB_URI`.
@@ -1206,7 +1271,7 @@ def build_config(
 
     # ── Resolve extra_models_paths ────────────────────────────────────────────
     resolved_extra_models_paths: list[Path] = []
-    if extra_models_paths:
+    if extra_models_paths is not None:
         resolved_extra_models_paths = [Path(p) for p in extra_models_paths]
     else:
         env_paths = os.getenv("SCINR_EXTRA_MODELS_PATHS", "")
@@ -1214,6 +1279,17 @@ def build_config(
             resolved_extra_models_paths = [
                 Path(p.strip()) for p in env_paths.split(":") if p.strip()
             ]
+
+    # ── Resolve user_theme_specs ──────────────────────────────────────────────
+    from scinr.newton.spec.io import load_theme_spec
+    from scinr.newton.spec.models import ThemeSpec as _ThemeSpec
+
+    resolved_user_theme_specs = [
+        item if isinstance(item, _ThemeSpec) else load_theme_spec(item)
+        for item in user_theme_specs or []
+    ]
+
+    _check_spec_catalog_settings(resolved_user_theme_specs, spec_tenant_id, user_theme_versions)
 
     # ── Build config ──────────────────────────────────────────────────────────
     return ScinrConfig(
@@ -1227,6 +1303,10 @@ def build_config(
         enabled_base_themes=enabled_base_themes,
         enabled_user_themes=enabled_user_themes,
         extra_models_paths=resolved_extra_models_paths,
+        user_theme_specs=resolved_user_theme_specs,
+        spec_namespace=spec_namespace,
+        spec_tenant_id=spec_tenant_id,
+        user_theme_versions=dict(user_theme_versions or {}),
         storage_backend=resolved_storage_backend,
         mongodb_uri=mongodb_uri or os.getenv("MONGODB_URI", "mongodb://localhost:27017"),
         mongodb_database=mongodb_database or os.getenv("MONGODB_DATABASE", "scinr"),
@@ -1335,6 +1415,10 @@ def configure(
     enabled_base_themes: list[ThemePath | str] | None = None,
     enabled_user_themes: list[str] | None = None,
     extra_models_paths: list[str | Path] | None = None,
+    user_theme_specs: list[ThemeSpec | dict] | None = None,
+    spec_namespace: str | None = None,
+    spec_tenant_id: str | None = None,
+    user_theme_versions: dict[str, int] | None = None,
     # Storage
     storage_backend: Literal["none", "mongodb", "postgres", "sqlite", "custom"] | None = None,
     mongodb_uri: str | None = None,
@@ -1501,6 +1585,13 @@ def configure(
         reset_catalog_memoization()
     except Exception:
         pass  # annotation module may not be initialized yet
+
+    try:
+        from scinr.newton.graph.neo4j.schema import reset_catalog_schema_memo
+
+        reset_catalog_schema_memo()
+    except ImportError:
+        pass  # Neo4j driver not installed
 
     if cfg.llm_stage_configuration:
         stage_summaries = []

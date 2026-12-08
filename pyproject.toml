@@ -24,6 +24,7 @@ dependencies = [
     "Pillow>=10.3",
     "pypdf>=5.0",  # PDF splitting
     "tiktoken>=0.13",  # token-count estimation for consolidation batching (o200k_base approximation)
+    "regex>=2024.4",  # client regexes of theme spec normalization functions (timeout support)
     "ijson>=3.2",  # incremental JSON parsing of document snapshots (restore_document)
 ]
 
@@ -60,6 +61,9 @@ dev = [
 [project.entry-points."scinr.newton.models"]
 # Built-in default models are always included.
 # External model packages register here.
+
+[project.entry-points."scinr.newton.model_bases"]
+# Base profiles for theme specifications; packages register "name = module:Class" here.
 
 [build-system]
 requires = ["hatchling"]
