@@ -5,6 +5,8 @@ All exceptions raised by the public API inherit from ScinrError,
 allowing callers to catch the entire family with a single except clause.
 """
 
+from typing import Any
+
 
 class ScinrError(Exception):
     """Base class for all scinr-ingest exceptions."""
@@ -250,3 +252,41 @@ class ScopeError(NavigationError, StorageError):
 
 class TenantAccessError(GraphError, StorageError):
     """The database refused the operation for the tenant (Row-Level Security)."""
+
+
+class SpecError(ScinrError):
+    """
+    Raised when a theme specification (``ThemeSpec``) or one of its parts is invalid.
+
+    Examples: a normalization chain that does not fit the field it is declared on.
+    """
+
+
+class SpecFormatError(SpecError):
+    """
+    Raised when a theme specification document cannot be read.
+
+    Examples: text that is neither JSON nor YAML, a document that is not a mapping,
+    or one that does not match the ``ThemeSpec`` schema.
+
+    Attributes:
+        errors: The problems found, each a dict with ``loc`` (path inside the
+            document) and ``msg``.
+    """
+
+    def __init__(self, message: str, errors: list[dict] | None = None) -> None:
+        super().__init__(message)
+        self.errors: list[dict] = errors or []
+
+
+class SpecValidationError(SpecError):
+    """
+    Raised when a theme specification has validation errors and cannot be built.
+
+    Attributes:
+        issues: The problems found (``scinr.newton.spec.SpecIssue``), warnings included.
+    """
+
+    def __init__(self, message: str, issues: list[Any] | None = None) -> None:
+        super().__init__(message)
+        self.issues: list[Any] = issues or []

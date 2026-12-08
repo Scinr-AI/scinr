@@ -17,14 +17,21 @@ Usage:
 Custom user models:
     Pass extra_models_paths to configure() to scan additional directories:
         configure(llm=..., extra_models_paths=["/path/to/my/models"])
-    User themes override built-in themes with the same name (warning is emitted).
+    User themes override built-in themes with the same path (warning is emitted).
 """
+
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
+
+from scinr.newton.utils.tenancy import GLOBAL_CATALOG_TENANT
+
+if TYPE_CHECKING:
+    from scinr.newton.spec.models import ThemeSpec
 
 log = logging.getLogger(__name__)
 
@@ -38,15 +45,46 @@ log = logging.getLogger(__name__)
 class ThemeNode:
     """Represents one thematic domain discovered from a models/ subfolder."""
 
-    path: str                              # e.g. "pharmaceutical" or "structural_specs/nta"
-    name: str                              # folder name, e.g. "pharmaceutical"
-    description: str                       # from THEME_DESCRIPTION in catalog.py
-    models: list[type]                     # from SELECTABLE_MODELS in catalog.py
+    path: str  # e.g. "pharmaceutical" or "structural_specs/nta"
+    name: str  # folder name, e.g. "pharmaceutical"
+    description: str  # from THEME_DESCRIPTION in catalog.py
+    models: list[type]  # from SELECTABLE_MODELS in catalog.py
     children: dict[str, ThemeNode] = field(default_factory=dict)
+    all_models: list[type] = field(
+        default_factory=list
+    )  # every class of the theme, not only the selectable ones
+    source: str = "builtin"  # "builtin" | "path" | "entry_point" | "spec"
+    spec_hash: str | None = None  # hash of the specification, for themes built from one
+    package: str | None = (
+        None  # module name of the theme without ".catalog" (None for specifications)
+    )
 
     def __repr__(self) -> str:
         model_names = [m.__name__ for m in self.models]
         return f"ThemeNode(path={self.path!r}, models={model_names})"
+
+
+def collect_model_classes(models: Iterable[type]) -> list[type]:
+    """
+    Every Pydantic model class reachable from *models* through their fields.
+
+    Breadth-first over ``model_fields`` (``list``, ``Optional``, unions and ``Annotated``
+    included). The seeds come first, in order, with no repeats.
+    """
+    from scinr.newton.entity_extraction.model_resolver import _extract_model_classes
+
+    result: list[type] = []
+    seen: set[type] = set()
+    queue: list[type] = list(models)
+    while queue:
+        cls = queue.pop(0)
+        if cls in seen:
+            continue
+        seen.add(cls)
+        result.append(cls)
+        for field_info in getattr(cls, "model_fields", {}).values():
+            queue.extend(_extract_model_classes(field_info.annotation))
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -68,6 +106,10 @@ class ThemeRegistry:
         extra_models_roots: list[Path] | None = None,
         enabled_base_themes: list[str] | None = None,
         enabled_user_themes: list[str] | None = None,
+        user_theme_specs: list[ThemeSpec | dict] | None = None,
+        spec_namespace: str | None = None,
+        spec_tenant_id: str | None = None,
+        user_theme_versions: dict[str, int] | None = None,
     ) -> None:
         self.models_root = models_root
         self._extra_roots: list[Path] = list(extra_models_roots or [])
@@ -75,16 +117,27 @@ class ThemeRegistry:
         self._themes: dict[str, ThemeNode] = {}
         # Track which theme paths came from user roots (for split filtering)
         self._user_theme_paths: set[str] = set()
+        # Themes built from a specification, and the ones the user filter removed:
+        # their classes still resolve references (decision I-13) but are not offered.
+        self._spec_paths: set[str] = set()
+        self._resolution_only: dict[str, ThemeNode] = {}
+        # Catalog tenant and version of each specification theme. They live here and not in
+        # the ThemeNode because the build cache shares one node between configurations.
+        self._theme_tenants: dict[str, str] = {}
+        self._theme_versions: dict[str, int] = {}
         # Top-level theme name → ThemeNode
         self._root_themes: dict[str, ThemeNode] = self._scan(models_root, prefix="")
-
 
         if enabled_base_themes is not None:
             self._apply_enabled_filter(enabled_base_themes, scope="builtin")
 
         self._discover_external_packages()
         self._scan_extra_roots()
-        
+        # Order: base scan -> base filter -> entry points -> extra roots -> specifications
+        # -> user filter. Specifications go last so they can depend on every other theme and
+        # so the user filter can keep the removed ones for resolution only.
+        self._register_specs(user_theme_specs, spec_namespace, spec_tenant_id, user_theme_versions)
+
         if enabled_user_themes is not None:
             self._apply_enabled_filter(enabled_user_themes, scope="user")
 
@@ -93,6 +146,7 @@ class ThemeRegistry:
             len(self._themes),
             sorted(self._themes.keys()),
         )
+
     # ------------------------------------------------------------------
     # Scanning
     # ------------------------------------------------------------------
@@ -109,13 +163,12 @@ class ThemeRegistry:
         try:
             entries = sorted(directory.iterdir())
         except PermissionError:
-            log.debug(
-                "ThemeRegistry: permission denied scanning '%s' — skipping.", directory
-            )
+            log.debug("ThemeRegistry: permission denied scanning '%s' — skipping.", directory)
             return result
         except FileNotFoundError:
             if directory == self.models_root:
                 from scinr.newton.exceptions import ConfigurationError
+
                 raise ConfigurationError(
                     f"Models directory '{directory}' does not exist. "
                     f"Ensure the package is installed correctly or create the directory."
@@ -141,13 +194,16 @@ class ThemeRegistry:
 
             if catalog_file.exists():
                 # This folder IS a theme
-                models, description = self._load_catalog(theme_path)
+                models, description, package = self._load_catalog(theme_path)
                 node = ThemeNode(
                     path=theme_path,
                     name=item.name,
                     description=description,
                     models=models,
                     children=children,
+                    all_models=collect_model_classes(models),
+                    source="builtin",
+                    package=package,
                 )
                 result[item.name] = node
                 self._themes[theme_path] = node
@@ -166,30 +222,35 @@ class ThemeRegistry:
         """Discover model packages registered via Python entry points."""
         try:
             import importlib.metadata
+
             eps = importlib.metadata.entry_points(group="scinr.newton.models")
         except Exception:
             return
         for ep in eps:
             try:
                 import importlib as _importlib
+
                 module = _importlib.import_module(ep.value)
                 pkg_root = Path(module.__file__).parent
-                external_themes = self._scan(pkg_root, prefix="")
-                for name, node in external_themes.items():
-                    if name in self._themes:
+                external_themes = self._scan_external(pkg_root, prefix="", source="entry_point")
+                for theme_path, node in external_themes.items():
+                    if theme_path in self._themes:
                         log.warning(
                             "ThemeRegistry: external package '%s' defines theme '%s' "
                             "which already exists in built-in models. "
                             "Built-in theme takes precedence. "
                             "Rename the external theme to avoid conflicts.",
-                            ep.name, name,
+                            ep.name,
+                            theme_path,
                         )
                     else:
-                        self._themes[name] = node
+                        self._themes[theme_path] = node
+                        self._user_theme_paths.add(theme_path)
             except Exception as exc:
                 log.warning(
                     "ThemeRegistry: failed to load external model package '%s': %s",
-                    ep.name, exc,
+                    ep.name,
+                    exc,
                 )
 
     def _scan_extra_roots(self) -> None:
@@ -205,27 +266,143 @@ class ThemeRegistry:
                     extra_root,
                 )
                 continue
-            extra_themes = self._scan_external(extra_root, prefix="")
+            extra_themes = self._scan_external(extra_root, prefix="", source="path")
             for theme_path, node in extra_themes.items():
                 if theme_path in self._themes and theme_path not in self._user_theme_paths:
                     log.warning(
                         "ThemeRegistry: user theme '%s' from '%s' overrides a built-in theme "
                         "with the same name. To use the built-in instead, remove '%s' from "
                         "extra_models_paths or rename your theme folder.",
-                        theme_path, extra_root, theme_path,
+                        theme_path,
+                        extra_root,
+                        theme_path,
                     )
                 self._themes[theme_path] = node
                 self._user_theme_paths.add(theme_path)
                 log.debug(
                     "ThemeRegistry: registered user theme '%s' from '%s'",
-                    theme_path, extra_root,
+                    theme_path,
+                    extra_root,
                 )
 
-    def _scan_external(self, directory: Path, prefix: str) -> dict[str, ThemeNode]:
+    def _register_specs(
+        self,
+        user_theme_specs: list[ThemeSpec | dict] | None,
+        spec_namespace: str | None,
+        spec_tenant_id: str | None,
+        user_theme_versions: dict[str, int] | None,
+    ) -> None:
+        """Build the themes of the specifications, dependencies first, and register them."""
+        if not user_theme_specs:
+            return
+        from scinr.newton.exceptions import ConfigurationError
+        from scinr.newton.spec.build import build_theme_from_spec
+        from scinr.newton.spec.io import load_theme_spec
+        from scinr.newton.spec.models import ThemeSpec
+
+        if spec_namespace is None:
+            raise ConfigurationError(
+                "user_theme_specs needs spec_namespace (for example 'org_<id>'): it keeps the "
+                "classes of one organization apart from the others."
+            )
+        if spec_tenant_id is None:
+            raise ConfigurationError(
+                "user_theme_specs needs spec_tenant_id (the organization the catalog of these "
+                "themes belongs to)."
+            )
+        specs = [s if isinstance(s, ThemeSpec) else load_theme_spec(s) for s in user_theme_specs]
+        by_path: dict[str, ThemeSpec] = {}
+        for spec in specs:
+            if spec.theme.path in by_path:
+                raise ConfigurationError(
+                    f"Theme specification '{spec.theme.path}' is given more than once."
+                )
+            by_path[spec.theme.path] = spec
+
+        for spec in self._sort_specs(by_path):
+            path = spec.theme.path
+            if path in self._themes:
+                raise ConfigurationError(
+                    f"Theme specification '{path}' clashes with an existing theme "
+                    f"(source: {self._themes[path].source}). Rename one of them."
+                )
+            dependencies: dict[str, ThemeNode] = {}
+            for dep_path in spec.theme.depends_on:
+                dep = self._themes.get(dep_path)
+                if dep is None:
+                    raise ConfigurationError(
+                        f"Theme '{path}' depends on '{dep_path}', which is not loaded."
+                    )
+                dependencies[dep_path] = dep
+            self._check_name_clashes(spec)
+            node = build_theme_from_spec(spec, namespace=spec_namespace, dependencies=dependencies)
+            self._themes[path] = node
+            self._user_theme_paths.add(path)
+            self._spec_paths.add(path)
+            self._theme_tenants[path] = spec_tenant_id
+            version = (user_theme_versions or {}).get(path)
+            if version is not None:
+                self._theme_versions[path] = version
+
+    @staticmethod
+    def _sort_specs(by_path: dict[str, ThemeSpec]) -> list[ThemeSpec]:
+        """Order specifications so each one comes after the specifications it depends on."""
+        from scinr.newton.exceptions import ConfigurationError
+
+        ordered: list[ThemeSpec] = []
+        state: dict[str, int] = {}  # 1 = visiting, 2 = done
+
+        def visit(path: str, trail: list[str]) -> None:
+            if state.get(path) == 2:
+                return
+            if state.get(path) == 1:
+                cycle = " -> ".join([*trail[trail.index(path) :], path])
+                raise ConfigurationError(
+                    f"Theme specifications depend on each other in a cycle: {cycle}"
+                )
+            state[path] = 1
+            for dep in by_path[path].theme.depends_on:
+                if dep in by_path:
+                    visit(dep, [*trail, path])
+            state[path] = 2
+            ordered.append(by_path[path])
+
+        for path in by_path:
+            visit(path, [])
+        return ordered
+
+    def _check_name_clashes(self, spec: ThemeSpec) -> None:
+        """A model or enum name already used by another registered theme is an error.
+
+        The model registry is keyed by class name; without this check the last one would
+        win silently.
+        """
+        from scinr.newton.exceptions import ConfigurationError
+        from scinr.newton.spec.validation import available_themes_from_classes
+
+        taken: dict[str, str] = {}
+        for other_path, node in self._themes.items():
+            described = available_themes_from_classes(other_path, node.all_models)
+            for name in (*described.models, *described.enums):
+                taken.setdefault(name, other_path)
+        for name in (*spec.models, *spec.enums):
+            if name in taken:
+                raise ConfigurationError(
+                    f"Theme '{spec.theme.path}' defines '{name}', which is already defined by "
+                    f"theme '{taken[name]}'. Model and enum names must be unique across themes."
+                )
+
+    def _scan_external(
+        self, directory: Path, prefix: str, source: str = "path"
+    ) -> dict[str, ThemeNode]:
         """
         Recursively scan *directory* for theme folders, loading catalogs via
-        importlib.util.spec_from_file_location (works for any filesystem path,
-        not just installed packages).
+        ``_load_catalog_from_path`` (works for any filesystem path, not just
+        installed packages).
+
+        Returns every theme found in the subtree, nested ones included, keyed by
+        its full theme path. Nothing is written to ``self._themes``: callers
+        decide how to register the result.
         """
         result: dict[str, ThemeNode] = {}
 
@@ -246,25 +423,32 @@ class ThemeRegistry:
             catalog_file = item / "catalog.py"
 
             sub_prefix = f"{theme_path}/"
-            children = self._scan_external(item, sub_prefix)
+            children = self._scan_external(item, sub_prefix, source)
 
             if catalog_file.exists():
-                models, description = self._load_catalog_from_path(theme_path, catalog_file)
+                models, description, package = self._load_catalog_from_path(
+                    theme_path, catalog_file
+                )
                 node = ThemeNode(
                     path=theme_path,
                     name=item.name,
                     description=description,
                     models=models,
                     children=children,
+                    all_models=collect_model_classes(models),
+                    source=source,
+                    package=package,
                 )
-                result[item.name] = node
-                self._themes[theme_path] = node
+                result.update(children)
+                result[theme_path] = node
             else:
                 result.update(children)
 
         return result
 
-    def _load_catalog_from_path(self, theme_path: str, catalog_file: Path) -> tuple[list[type], str]:
+    def _load_catalog_from_path(
+        self, theme_path: str, catalog_file: Path
+    ) -> tuple[list[type], str, str | None]:
         """
         Load catalog.py from an arbitrary filesystem path.
 
@@ -289,6 +473,7 @@ class ThemeRegistry:
         import importlib
         import importlib.util
         import sys
+
         _log = logging.getLogger(__name__)
 
         # ------------------------------------------------------------------
@@ -329,9 +514,10 @@ class ThemeRegistry:
                     _log.warning(
                         "ThemeRegistry: cannot create module spec for '%s'. "
                         "Theme '%s' will not be available.",
-                        catalog_file, theme_path,
+                        catalog_file,
+                        theme_path,
                     )
-                    return [], theme_path
+                    return [], theme_path, None
                 module = importlib.util.module_from_spec(spec)
                 sys.modules[module_name] = module
                 sys.path.insert(0, catalog_dir)
@@ -343,11 +529,12 @@ class ThemeRegistry:
         except Exception as exc:
             sys.modules.pop(module_name, None)
             _log.warning(
-                "ThemeRegistry: failed to load catalog '%s': %s. "
-                "Theme '%s' will not be available.",
-                catalog_file, exc, theme_path,
+                "ThemeRegistry: failed to load catalog '%s': %s. Theme '%s' will not be available.",
+                catalog_file,
+                exc,
+                theme_path,
             )
-            return [], theme_path
+            return [], theme_path, None
 
         # ------------------------------------------------------------------
         # Extract SELECTABLE_MODELS
@@ -357,26 +544,30 @@ class ThemeRegistry:
             _log.warning(
                 "ThemeRegistry: '%s' has no SELECTABLE_MODELS. "
                 "Theme '%s' will be discoverable but no models can be selected for it.",
-                catalog_file, theme_path,
+                catalog_file,
+                theme_path,
             )
             raw_models = []
         elif not isinstance(raw_models, list):
             _log.warning(
                 "ThemeRegistry: SELECTABLE_MODELS in '%s' is not a list (got %s). "
                 "Treating as empty.",
-                catalog_file, type(raw_models).__name__,
+                catalog_file,
+                type(raw_models).__name__,
             )
             raw_models = []
 
         from pydantic import BaseModel as PydanticBaseModel
 
         from scinr.newton.exceptions import ConfigurationError
+
         models: list[type] = []
         for cls in raw_models:
             if not isinstance(cls, type):
                 _log.warning(
                     "ThemeRegistry: item %r in SELECTABLE_MODELS of '%s' is not a class. Skipping.",
-                    cls, catalog_file,
+                    cls,
+                    catalog_file,
                 )
                 continue
             if not issubclass(cls, PydanticBaseModel):
@@ -397,22 +588,31 @@ class ThemeRegistry:
             )
             description = theme_path
 
-        return models, description
+        return models, description, module_name.removesuffix(".catalog")
 
-    def _apply_enabled_filter(
-        self, enabled: list[str], scope: Literal["builtin", "user"]
-    ) -> None:
+    def _apply_enabled_filter(self, enabled: list[str], scope: Literal["builtin", "user"]) -> None:
         """Apply a whitelist filter to either built-in or user themes.
 
         Parameters
         ----------
         enabled:
-            Whitelist of theme paths to keep within the given scope.
+            Whitelist of theme paths to keep within the given scope. An empty list
+            removes every user theme (``scope="user"``) and is an error for
+            ``scope="builtin"``.
         scope:
             ``"builtin"`` filters only themes NOT in ``_user_theme_paths``.
             ``"user"`` filters only themes IN ``_user_theme_paths``.
         """
         from scinr.newton.exceptions import ConfigurationError
+
+        if not enabled and scope == "user":
+            for path in list(self._user_theme_paths):
+                node = self._themes.pop(path, None)
+                if node is not None and path in self._spec_paths:
+                    self._resolution_only[path] = node
+            self._user_theme_paths.clear()
+            self._spec_paths.clear()
+            return
 
         if not enabled:
             param = "enabled_base_themes" if scope == "builtin" else "enabled_user_themes"
@@ -433,17 +633,19 @@ class ThemeRegistry:
             available = sorted(scope_paths)
             param = "enabled_base_themes" if scope == "builtin" else "enabled_user_themes"
             raise ConfigurationError(
-                f"Unknown theme(s) in {param}: {unknown}.\n"
-                f"Available {scope} themes: {available}"
+                f"Unknown theme(s) in {param}: {unknown}.\nAvailable {scope} themes: {available}"
             )
 
         # Remove paths in this scope that are not whitelisted
         for path in list(self._themes.keys()):
             if path in scope_paths and path not in enabled:
-                del self._themes[path]
+                node = self._themes.pop(path)
                 self._user_theme_paths.discard(path)
+                if path in self._spec_paths:
+                    self._spec_paths.discard(path)
+                    self._resolution_only[path] = node
 
-    def _load_catalog(self, theme_path: str) -> tuple[list[type], str]:
+    def _load_catalog(self, theme_path: str) -> tuple[list[type], str, str | None]:
         """
         Import catalog.py for *theme_path* via importlib and extract SELECTABLE_MODELS
         and THEME_DESCRIPTION.
@@ -453,6 +655,7 @@ class ThemeRegistry:
             "structural_specs/nta"     → "scinr.newton.models.structural_specs.nta.catalog"
         """
         import importlib as _importlib
+
         _log = logging.getLogger(__name__)
 
         module_path = "scinr.newton.models." + theme_path.replace("/", ".") + ".catalog"
@@ -464,16 +667,20 @@ class ThemeRegistry:
                 _log.warning(
                     "ThemeRegistry: cannot import '%s' — is __init__.py missing? (%s). "
                     "Theme '%s' will not be available.",
-                    module_path, exc, theme_path,
+                    module_path,
+                    exc,
+                    theme_path,
                 )
             else:
                 _log.warning(
                     "ThemeRegistry: import error in '%s': %s. "
                     "Theme '%s' will not be available. "
                     "Check the imports in catalog.py.",
-                    module_path, exc, theme_path,
+                    module_path,
+                    exc,
+                    theme_path,
                 )
-            return [], theme_path
+            return [], theme_path, None
 
         # SELECTABLE_MODELS
         raw_models = getattr(module, "SELECTABLE_MODELS", None)
@@ -482,14 +689,16 @@ class ThemeRegistry:
                 "ThemeRegistry: '%s' has no SELECTABLE_MODELS. "
                 "Theme '%s' will be discoverable but no models can be selected for it. "
                 "Add SELECTABLE_MODELS = [YourModel, ...] to catalog.py.",
-                module_path, theme_path,
+                module_path,
+                theme_path,
             )
             raw_models = []
         elif not isinstance(raw_models, list):
             _log.warning(
                 "ThemeRegistry: SELECTABLE_MODELS in '%s' is not a list (got %s). "
                 "Treating as empty.",
-                module_path, type(raw_models).__name__,
+                module_path,
+                type(raw_models).__name__,
             )
             raw_models = []
 
@@ -497,13 +706,14 @@ class ThemeRegistry:
         from pydantic import BaseModel as PydanticBaseModel
 
         from scinr.newton.exceptions import ConfigurationError
+
         models: list[type] = []
         for cls in raw_models:
             if not isinstance(cls, type):
                 _log.warning(
-                    "ThemeRegistry: item %r in SELECTABLE_MODELS of '%s' is not a class. "
-                    "Skipping.",
-                    cls, module_path,
+                    "ThemeRegistry: item %r in SELECTABLE_MODELS of '%s' is not a class. Skipping.",
+                    cls,
+                    module_path,
                 )
                 continue
             if not issubclass(cls, PydanticBaseModel):
@@ -521,18 +731,20 @@ class ThemeRegistry:
                 "ThemeRegistry: '%s' has no THEME_DESCRIPTION. "
                 "Using theme path '%s' as description. "
                 "Add THEME_DESCRIPTION = '...' to catalog.py for better LLM classification.",
-                module_path, theme_path,
+                module_path,
+                theme_path,
             )
             description = theme_path
         elif not isinstance(description, str) or not description.strip():
             _log.warning(
                 "ThemeRegistry: THEME_DESCRIPTION in '%s' is empty or not a string. "
                 "Using theme path '%s' as description.",
-                module_path, theme_path,
+                module_path,
+                theme_path,
             )
             description = theme_path
 
-        return models, description
+        return models, description, module_path.removesuffix(".catalog")
 
     # ------------------------------------------------------------------
     # Theme lookup
@@ -611,6 +823,7 @@ class ThemeRegistry:
         and replaces the previous XML <model_catalog> format.
         """
         from scinr.newton.config import get_config
+
         full_docstring = get_config().full_docstring
 
         lines = ["Available annotation models:", ""]
@@ -656,6 +869,47 @@ class ThemeRegistry:
             lines.append(f"{indent}- {path}: {theme.description}")
         return "\n".join(lines)
 
+    def get_resolution_classes(self) -> list[type]:
+        """Every model class of every loaded theme, including the ones that are not offered.
+
+        Themes of specifications removed by ``enabled_user_themes`` stay here so the models
+        that reference them keep resolving.
+        """
+        classes: list[type] = []
+        for node in [*self._themes.values(), *self._resolution_only.values()]:
+            classes.extend(node.all_models or node.models)
+        return classes
+
+    def theme_tenant(self, path: str) -> str | None:
+        """The catalog tenant of the theme at *path*; ``None`` means the global catalog.
+
+        Only specification themes have a tenant (the ``spec_tenant_id`` they were configured
+        with): built-in, path-loaded and entry-point themes are global.
+        """
+        return self._theme_tenants.get(path)
+
+    def theme_version(self, path: str) -> int | None:
+        """The version given in ``user_theme_versions`` for the specification theme at *path*."""
+        return self._theme_versions.get(path)
+
+    def theme_for_class(self, class_name: str) -> ThemeNode | None:
+        """The theme that defines the model class named *class_name*, or ``None``.
+
+        Looks at every class of every loaded theme (sub-themes and the dependencies that are
+        loaded only for resolution included), not only the selectable ones. ``None`` (an
+        unknown name) means the global catalog.
+        """
+        for node in [*self._themes.values(), *self._resolution_only.values()]:
+            if any(cls.__name__ == class_name for cls in node.all_models or node.models):
+                return node
+        return None
+
+    def catalog_tenant_for_class(self, class_name: str) -> str:
+        """The catalog tenant a class is written under: its theme's, or ``'__global__'``."""
+        node = self.theme_for_class(class_name)
+        tenant = self.theme_tenant(node.path) if node is not None else None
+        return tenant or GLOBAL_CATALOG_TENANT
+
     def get_all_theme_paths(self) -> list[str]:
         """Returns all registered theme paths sorted alphabetically.
 
@@ -674,9 +928,7 @@ class ThemeRegistry:
         lines.append(
             "Each StructureNode must include a `theme` field that identifies its thematic domain."
         )
-        lines.append(
-            "Choose exactly one of the following values for each node:"
-        )
+        lines.append("Choose exactly one of the following values for each node:")
         lines.append("")
         for path in sorted(self._themes.keys()):
             desc = self._themes[path].description
@@ -685,7 +937,9 @@ class ThemeRegistry:
         lines.append("Classification rules:")
         lines.append("1. Use the node title, role, and content to determine the theme.")
         lines.append('2. Use "default" only when no other theme clearly applies.')
-        lines.append("3. Sibling nodes in the same structural section typically share the same theme.")
+        lines.append(
+            "3. Sibling nodes in the same structural section typically share the same theme."
+        )
         lines.append("4. The theme value MUST exactly match one of the listed values above.")
         lines.append("</theme_classification>")
         return "\n".join(lines)
@@ -715,6 +969,9 @@ class ThemeRegistry:
             name        — str, e.g. "nta"
             parent_path — str | None (parent theme path, or None if top-level)
             model_names — list[str] of selectable class names
+            tenant_id   — str, the catalog tenant (``'__global__'`` unless a specification theme)
+            theme_version — int | None, the configured version of a specification theme
+            spec_hash   — str | None, hash of the specification of a specification theme
         """
         result: list[dict[str, Any]] = []
         for path, theme in self._themes.items():
@@ -727,12 +984,17 @@ class ThemeRegistry:
             else:
                 parent_path = None
 
-            result.append({
-                "path": path,
-                "name": theme.name,
-                "parent_path": parent_path,
-                "model_names": [cls.__name__ for cls in theme.models],
-            })
+            result.append(
+                {
+                    "path": path,
+                    "name": theme.name,
+                    "parent_path": parent_path,
+                    "model_names": [cls.__name__ for cls in theme.models],
+                    "tenant_id": self.theme_tenant(path) or GLOBAL_CATALOG_TENANT,
+                    "theme_version": self.theme_version(path),
+                    "spec_hash": theme.spec_hash,
+                }
+            )
         return result
 
     # ------------------------------------------------------------------
@@ -828,6 +1090,7 @@ class ThemeRegistry:
             return f"Model for {cls.__name__}"
         if full_docstring:
             import inspect
+
             return inspect.cleandoc(doc).strip()
         for line in doc.strip().splitlines():
             line = line.strip()
@@ -839,6 +1102,7 @@ class ThemeRegistry:
     def _annotation_to_str(annotation) -> str:
         """Convert a type annotation to a compact readable string."""
         import typing
+
         if annotation is None:
             return "Any"
         origin = typing.get_origin(annotation)
@@ -891,14 +1155,31 @@ def get_theme_registry() -> ThemeRegistry:
     global _registry_instance
     if _registry_instance is None:
         from scinr.newton.config import get_config
+
         cfg = get_config()
         _registry_instance = ThemeRegistry(
             models_root=_BUILTIN_MODELS_ROOT,
             extra_models_roots=cfg.extra_models_paths if cfg.extra_models_paths else None,
             enabled_base_themes=cfg.enabled_base_themes,
             enabled_user_themes=cfg.enabled_user_themes,
+            user_theme_specs=cfg.user_theme_specs or None,
+            spec_namespace=cfg.spec_namespace,
+            spec_tenant_id=cfg.spec_tenant_id,
+            user_theme_versions=cfg.user_theme_versions or None,
         )
     return _registry_instance
+
+
+def catalog_tenants_for(class_names: Iterable[str]) -> dict[str, str]:
+    """The catalog tenant of each class (``'__global__'`` or its theme's tenant).
+
+    No class, no registry: nothing to resolve when a decision matched no model.
+    """
+    names = list(class_names)
+    if not names:
+        return {}
+    registry = get_theme_registry()
+    return {name: registry.catalog_tenant_for_class(name) for name in names}
 
 
 def reset_theme_registry() -> None:
@@ -908,12 +1189,14 @@ def reset_theme_registry() -> None:
     # Also reset model resolver
     try:
         from scinr.newton.entity_extraction.model_resolver import reset_model_resolver
+
         reset_model_resolver()
     except Exception:
         pass
     # Also reset extraction cache
     try:
         from scinr.newton.extraction.extraction import reset_extraction_cache
+
         reset_extraction_cache()
     except Exception:
         pass
