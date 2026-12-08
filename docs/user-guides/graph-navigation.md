@@ -177,8 +177,13 @@ await acme.get_documents(tenant_id="globex")     # NavigationError — outside t
 await acme.execute_raw("MATCH (n) RETURN n")     # NavigationError — cannot be scoped
 ```
 
-Catalogue methods (`list_catalog_models`, `get_catalog_graph`, `list_themes`,
-`list_relationship_types`, `list_node_labels`) are global and take no scope.
+`list_catalog_models`, `get_catalog_graph` and `list_themes` take the scope arguments (the tenant is the one that matters here;
+`created_by_user_id` and `job_id` do not filter the catalogue): with a tenant they return the
+global catalogue plus that tenant's; without one, everything. A tenant's model hides the global
+one with the same name. They also take `include_inactive` (default `False`): models, fields and
+themes that a newer version of a specification theme dropped (`active = False`) are left out
+unless it is `True`. The refs expose `tenant_id` and `active`. `list_relationship_types` and
+`list_node_labels` are global.
 `list_model_classes_present` and `get_catalog_graph_in_use` are the exception: they
 read the catalogue filtered by what is present in the scope, so they take it (see
 [Catalogue in use by a tenant](#catalogue-in-use-by-a-tenant)).
@@ -239,7 +244,7 @@ tenants, and "public" (`"__public__"`) counts as one more tenant:
 - versioning (`HAS_NEWER_VERSION`, `replaces`) and folders (`IS_COMPOSED_OF`) are
   tenant-scoped.
 
-The only nodes shared across tenants are the global catalogue ones
+The only nodes shared across tenants are the global catalogue ones (`tenant_id = "__global__"`)
 (`:CatalogModel`, `:ModelField`, `:EntityLabel`, `:Theme`). The dedicated
 methods never walk *through* them into data of another tenant, and the free
 walks (`neighbors`, `shortest_path`, `subgraph`) only accept them as the far end
@@ -671,8 +676,7 @@ hits  = await acme.search_nodes("aspirin", labels=["InfoUnit", "ModelInstance"],
   relationships between the node and the neighbours of the page, with the ends named by
   `(label, key)` and the real direction. A relationship from the node to itself is not a
   neighbour.
-- Catalogue nodes (`CatalogModel`, `ModelField`, `EntityLabel`, `Theme`) are visible under any
-  scope; their neighbours are filtered by it.
+- Catalogue nodes (`CatalogModel`, `ModelField`, `EntityLabel`, `Theme`) are visible under a scope when they are global or belong to one of its tenants; their neighbours are filtered by it.
 - `search_nodes` ignores texts shorter than 2 characters and searches fixed fields per label
   (for example `Document.name/path`, `StructureNode.title/id`). Neo4j and SQLite lowercase with
   their own rules, so non-ASCII case folding can differ between engines.

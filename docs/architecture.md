@@ -342,12 +342,16 @@ Themes organize extraction models into domain-specific groups. Each theme has:
 
 Built-in themes are registered in `utils/theme_registry.py`. User themes are loaded from `extra_models_paths` at configure time. The `enabled_base_themes` and `enabled_user_themes` configuration parameters act as whitelists.
 
+A theme can also be a **theme spec**, a YAML or JSON document instead of Python code (see [Theme Specs](user-guides/theme-specs.md)). `configure(user_theme_specs=[...])` hands the specs to the registry, which validates them, builds their classes with `build_theme_from_spec` (dependencies first, cached by namespace, theme path and `spec_hash`) and registers them as user themes with `source="spec"`. A spec theme that is filtered out of `enabled_user_themes` but needed by another one is still loaded so its models resolve, and the model resolver is seeded with every class of every loaded theme. The classes live under the logical module `_scinr_spec.<namespace>.<theme path>` and are not added to `sys.modules`.
+
 **Catalog and Theme Graph Setup:**
 
 Before annotation begins, `ensure_catalog_models_once()` and `ensure_theme_structure_once()` (`annotation/catalog.py`) are called. They memoize per process and run the traversal of the models and themes (`ensure_catalog_models()` / `ensure_theme_structure()`, in the same module) against the sink opened by `store.annotation.catalog_sink()` (idempotent) to:
 1. Create `:CatalogModel` and `:ModelField` nodes for all registered models
 2. Create `:Theme` nodes and link them to their models
 3. Create `:EntityLabel` nodes for all entity labels defined in model fields
+
+Every catalog node carries a `tenant_id`: `"__global__"` for built-in and path-loaded models, and the tenant given as `spec_tenant_id` for models built from specification themes (`user_theme_specs`). The nodes of a specification theme also record the `theme_path`, the version from `user_theme_versions`, the `spec_hash` and `active`; when a newer version of a theme drops a model, it is marked `active = false`. The same model name may exist in the global catalog and in a tenant's; a tenant that reads the catalog sees its own. An `ExtractionResult` of a specification model records the `theme_path`, `theme_version` and `spec_hash` that produced it.
 
 These operations run once per pipeline run and are memoized to avoid redundant graph queries.
 

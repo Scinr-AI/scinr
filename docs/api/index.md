@@ -19,6 +19,7 @@ Welcome to the `scinr.newton` API reference. All API documentation is auto-gener
 - [Graph Store](graph-store.md): The `GraphStore` interface the pipeline writes through, and its Neo4j and SQL implementations.
 - [SQL Administration](sql-admin.md): `setup_sql_schema()`, `grant_tenant_access()`, `revoke_tenant_access()`, `list_tenant_access()` — schema setup and per-tenant access for PostgreSQL.
 - [Navigation](navigation.md): Read-only, engine-abstracted graph traversal (Neo4j, PostgreSQL, SQLite) — documents, structure nodes, model instances, entities.
+- [Theme Specs](theme-specs.md): ``ThemeSpec``, ``validate_theme_spec()``, ``build_theme_from_spec()``, base profiles, normalization functions (``post``), translators and ``dry_run_extraction()``.
 - [Utilities](utilities.md): Theme registry, LLM factory, and utilities.
 
 ## User Guides
