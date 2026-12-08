@@ -1,4 +1,5 @@
 """tabular/models.py — Pydantic models for LLM structured outputs in the tabular pipeline."""
+
 from __future__ import annotations
 
 from typing import Literal

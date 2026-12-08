@@ -79,17 +79,21 @@ async def run_annotation(
         )
         logger.info(
             "Manual annotation complete: assigned '%s' to %d nodes in '%s'",
-            model_class, count, document_name,
+            model_class,
+            count,
+            document_name,
         )
         duration = time.monotonic() - t0
         return StageResult(
             stage="annotation",
             success=True,
-            documents=[DocumentResult(
-                document_name=document_name,
-                nodes_processed=count,
-                nodes_failed=0,
-            )],
+            documents=[
+                DocumentResult(
+                    document_name=document_name,
+                    nodes_processed=count,
+                    nodes_failed=0,
+                )
+            ],
             total_processed=count,
             total_failed=0,
             duration_seconds=duration,
@@ -113,22 +117,26 @@ async def run_annotation(
         for leaf in agent_result.get("results", []):
             nodes = leaf.get("nodes_to_annotate", [])
             errors = leaf.get("errors", [])
-            doc_results.append(DocumentResult(
-                document_name=leaf.get("document_name", document_name),
-                nodes_processed=len(nodes),
-                nodes_failed=len(errors),
-                errors=errors,
-            ))
+            doc_results.append(
+                DocumentResult(
+                    document_name=leaf.get("document_name", document_name),
+                    nodes_processed=len(nodes),
+                    nodes_failed=len(errors),
+                    errors=errors,
+                )
+            )
     else:
         # Single document case
         nodes = agent_result.get("nodes_to_annotate", [])
         errors = agent_result.get("errors", [])
-        doc_results = [DocumentResult(
-            document_name=document_name,
-            nodes_processed=len(nodes),
-            nodes_failed=len(errors),
-            errors=errors,
-        )]
+        doc_results = [
+            DocumentResult(
+                document_name=document_name,
+                nodes_processed=len(nodes),
+                nodes_failed=len(errors),
+                errors=errors,
+            )
+        ]
 
     total_processed = sum(r.nodes_processed for r in doc_results)
     total_failed = sum(r.nodes_failed for r in doc_results)

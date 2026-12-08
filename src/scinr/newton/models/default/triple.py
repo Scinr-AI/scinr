@@ -1,6 +1,7 @@
 """
 Default theme models — generic RDF-style triple for content that does not fit a specific domain.
 """
+
 from __future__ import annotations
 
 from pydantic import BaseModel, ConfigDict, Field

@@ -196,7 +196,8 @@ class _Neo4jExportReader:
 # In-transaction guard: every document still there and none frozen yet
 # (a concurrent freeze between the existence check and the mutation).
 _FREEZE_GUARD_QUERY = (
-    DOCS_BY_KEY + "RETURN count(d) AS found, count(CASE WHEN d.frozen = true THEN 1 END) AS frozen\n"
+    DOCS_BY_KEY
+    + "RETURN count(d) AS found, count(CASE WHEN d.frozen = true THEN 1 END) AS frozen\n"
 )
 
 # frozen_cleanup_pending stays until the subtree is gone (see reduce_to_stubs).
@@ -223,6 +224,7 @@ _MARK_BACKUP_QUERY = (
 RETURN count(d) AS n
 """
 )
+
 
 class Neo4jFreezeOps(FreezeOps):
     """``store.freeze`` over Neo4j. Every method opens its own sessions on the

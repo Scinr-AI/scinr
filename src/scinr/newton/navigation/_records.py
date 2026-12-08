@@ -199,7 +199,9 @@ def build_sources(
             )
         )
     out.sort(key=lambda s: s.path)
-    dated_out = sorted((s for s in out if s.added_at is not None), key=lambda s: s.added_at or "", reverse=True)
+    dated_out = sorted(
+        (s for s in out if s.added_at is not None), key=lambda s: s.added_at or "", reverse=True
+    )
     out = dated_out + [s for s in out if s.added_at is None]
     return cap(out, limit)
 

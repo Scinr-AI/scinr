@@ -9,6 +9,7 @@ the graph semaphore.
 To configure concurrency, call configure(graph_concurrency=N) followed by
 reset_graph_semaphore() before running annotation or entity extraction stages.
 """
+
 from __future__ import annotations
 
 from scinr.newton.config import get_neo4j_semaphore, reset_neo4j_semaphore

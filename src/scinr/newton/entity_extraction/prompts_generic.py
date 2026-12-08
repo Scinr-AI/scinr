@@ -5,6 +5,7 @@ Compatible with any LLM family (Kimi1.5, GLM-5, GPT-4, Claude, Mistral, etc.).
 Shared utilities (_build_schema_description, _has_complementary_fields,
 build_extraction_human_message) are in prompts.py (the dispatcher).
 """
+
 from __future__ import annotations
 
 from scinr.newton.entity_extraction.prompts import (

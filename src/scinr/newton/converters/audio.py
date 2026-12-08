@@ -117,7 +117,9 @@ class AudioConverter(BaseConverter):
                         ) from exc
                     logger.warning(
                         "Segment %s of %s failed and is skipped (best_effort): %s",
-                        label, source.name, exc,
+                        label,
+                        source.name,
+                        exc,
                     )
                     missing.append((segment.start_ms, segment.end_ms))
                     continue

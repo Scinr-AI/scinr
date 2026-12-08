@@ -40,8 +40,7 @@ class ComplementaryModel(BaseModel):
     )
     coverage_note: str = Field(
         description=(
-            "What specific content this complementary model covers "
-            "that the primary model does not."
+            "What specific content this complementary model covers that the primary model does not."
         )
     )
 

@@ -72,8 +72,7 @@ class PptxConverter(BaseConverter):
             from pptx import Presentation  # type: ignore[import-untyped]
         except ImportError as exc:
             raise ConversionError(
-                "python-pptx is required for PPTX conversion. "
-                "Install it with: uv add python-pptx"
+                "python-pptx is required for PPTX conversion. Install it with: uv add python-pptx"
             ) from exc
 
         if not source.exists():
@@ -158,17 +157,13 @@ def _extract_slide_markdown(slide) -> str:  # type: ignore[no-untyped-def]
         GFM Markdown string with the slide's textual content.
     """
     # Sort shapes top-to-bottom, left-to-right
-    sorted_shapes = sorted(
-        slide.shapes, key=lambda s: (s.top or 0, s.left or 0)
-    )
+    sorted_shapes = sorted(slide.shapes, key=lambda s: (s.top or 0, s.left or 0))
 
     parts: list[str] = []
     for shape in sorted_shapes:
         if shape.has_text_frame:
             paragraphs_text = "\n".join(
-                para.text
-                for para in shape.text_frame.paragraphs
-                if para.text.strip()
+                para.text for para in shape.text_frame.paragraphs if para.text.strip()
             )
             if not paragraphs_text.strip():
                 continue
@@ -251,9 +246,7 @@ def _extract_slide_images(slide) -> list[PageImage]:  # type: ignore[no-untyped-
         try:
             image = shape.image
         except (AttributeError, ValueError):
-            logger.debug(
-                "Shape %r has no accessible image blob — skipping.", shape.name
-            )
+            logger.debug("Shape %r has no accessible image blob — skipping.", shape.name)
             continue
 
         media_type = getattr(image, "content_type", None) or "image/png"

@@ -76,7 +76,9 @@ async def _run_chunk_extraction(
                         curr_page_ids=curr_page_ids,
                         user_context=document.context_instructions or "",
                         paragraph_index=paragraph_index,
-                        curr_positions=list(range(curr_start_idx, curr_start_idx + len(curr_pages))),
+                        curr_positions=list(
+                            range(curr_start_idx, curr_start_idx + len(curr_pages))
+                        ),
                         info_units_mode=info_units_mode,
                         paragraph_stats=stats,
                         log_context=f"document={document.document_name!r} chunk={chunk_idx + 1}/{len(chunks)}",
@@ -84,7 +86,8 @@ async def _run_chunk_extraction(
             except ExtractionMaxRetriesError:
                 logger.warning(
                     "Chunk %d/%d: all extraction attempts failed — skipping chunk.",
-                    chunk_idx + 1, len(chunks),
+                    chunk_idx + 1,
+                    len(chunks),
                 )
                 continue
 
@@ -121,7 +124,8 @@ async def _run_chunk_extraction(
             except ExtractionMaxRetriesError:
                 logger.warning(
                     "Chunk %d/%d: all extraction attempts failed — skipping chunk.",
-                    chunk_idx + 1, len(chunks),
+                    chunk_idx + 1,
+                    len(chunks),
                 )
                 return []
 
@@ -137,7 +141,9 @@ async def _run_chunk_extraction(
             chunk_first_abs_page_idx.append(page_indices[curr_start_idx])
             curr_positions = list(range(curr_start_idx, curr_start_idx + len(curr_pages)))
             tasks.append(
-                _extract_one_chunk_fast(chunk_idx, prev_page, curr_pages, curr_page_ids, curr_positions)
+                _extract_one_chunk_fast(
+                    chunk_idx, prev_page, curr_pages, curr_page_ids, curr_positions
+                )
             )
 
         all_chunks_nodes = await asyncio.gather(*tasks)
@@ -157,7 +163,8 @@ async def _run_chunk_extraction(
             delete_map_checkpoint(checkpoint_path)
 
     finalize_paragraph_references(
-        document, paragraph_index,
+        document,
+        paragraph_index,
         info_units_mode=info_units_mode,
         max_chars=get_config().verbatim_info_unit_max_chars,
         stats=stats,
@@ -241,11 +248,7 @@ async def extract_one_intermediate(
     # index. This mapping is used to translate position -> absolute index
     # before looking up page_ids_by_index below.
     page_indices: list[int] = [p.index for p in doc.pages]
-    page_ids_by_index: dict[int, str] = {
-        p.index: p.page_id
-        for p in doc.pages
-        if p.page_id
-    }
+    page_ids_by_index: dict[int, str] = {p.index: p.page_id for p in doc.pages if p.page_id}
     folder_path = doc.folder_path
     context_instructions = doc.context_instructions
     total_pages = len(pages)
@@ -295,7 +298,14 @@ async def extract_one_intermediate(
         output_file = None
 
     return await _run_chunk_extraction(
-        document, chunks, page_indices, page_ids_by_index, batch_size, output_file, llm, fast_extraction,
+        document,
+        chunks,
+        page_indices,
+        page_ids_by_index,
+        batch_size,
+        output_file,
+        llm,
+        fast_extraction,
         paragraph_index=paragraph_index,
         info_units_mode=info_units_mode,
     )
@@ -365,9 +375,7 @@ async def extract_one_file(
     # chunking left gaps in the original page indices.
     page_indices: list[int] = [page["index"] for page in raw["pages"]]
     page_ids_by_index: dict[int, str] = {
-        page["index"]: page["page_id"]
-        for page in raw["pages"]
-        if page.get("page_id")
+        page["index"]: page["page_id"] for page in raw["pages"] if page.get("page_id")
     }
     folder_path: str | None = raw.get("folder_path")
     context_instructions: str | None = raw.get("context_instructions")
@@ -423,7 +431,14 @@ async def extract_one_file(
         output_file = None
 
     return await _run_chunk_extraction(
-        document, chunks, page_indices, page_ids_by_index, batch_size, output_file, llm, fast_extraction,
+        document,
+        chunks,
+        page_indices,
+        page_ids_by_index,
+        batch_size,
+        output_file,
+        llm,
+        fast_extraction,
         paragraph_index=paragraph_index,
         info_units_mode=info_units_mode,
     )
@@ -478,9 +493,7 @@ async def run_extraction(
             "Provide one or the other, not both."
         )
     if input_folder is None and intermediate_documents is None:
-        raise ValueError(
-            "Either input_folder or intermediate_documents must be provided."
-        )
+        raise ValueError("Either input_folder or intermediate_documents must be provided.")
 
     output_path = Path(output_folder) if output_folder else None
 
@@ -508,15 +521,33 @@ async def run_extraction(
         tasks = [_process_intermediate(doc) for doc in intermediate_documents]
         results = await asyncio.gather(*tasks, return_exceptions=True)
         for i, result in enumerate(results):
-            src_name = (intermediate_documents[i].document_name or f"doc_{i}")
+            src_name = intermediate_documents[i].document_name or f"doc_{i}"
             if isinstance(result, Exception):
                 logger.error("Extraction failed for '%s': %s", src_name, result)
-                doc_results.append(DocumentResult(document_name=src_name, nodes_processed=0, nodes_failed=1, errors=[str(result)]))
+                doc_results.append(
+                    DocumentResult(
+                        document_name=src_name,
+                        nodes_processed=0,
+                        nodes_failed=1,
+                        errors=[str(result)],
+                    )
+                )
             elif result is None:
-                doc_results.append(DocumentResult(document_name=src_name, nodes_processed=0, nodes_failed=1, errors=["No pages to process"]))
+                doc_results.append(
+                    DocumentResult(
+                        document_name=src_name,
+                        nodes_processed=0,
+                        nodes_failed=1,
+                        errors=["No pages to process"],
+                    )
+                )
             else:
                 extracted_docs.append(result)
-                doc_results.append(DocumentResult(document_name=result.document_name, nodes_processed=1, nodes_failed=0))
+                doc_results.append(
+                    DocumentResult(
+                        document_name=result.document_name, nodes_processed=1, nodes_failed=0
+                    )
+                )
     else:
         input_path = Path(input_folder)
         if not input_path.exists():
@@ -530,12 +561,30 @@ async def run_extraction(
             src_name = json_files[i].stem
             if isinstance(result, Exception):
                 logger.error("Extraction failed for '%s': %s", src_name, result)
-                doc_results.append(DocumentResult(document_name=src_name, nodes_processed=0, nodes_failed=1, errors=[str(result)]))
+                doc_results.append(
+                    DocumentResult(
+                        document_name=src_name,
+                        nodes_processed=0,
+                        nodes_failed=1,
+                        errors=[str(result)],
+                    )
+                )
             elif result is None:
-                doc_results.append(DocumentResult(document_name=src_name, nodes_processed=0, nodes_failed=1, errors=["No pages to process"]))
+                doc_results.append(
+                    DocumentResult(
+                        document_name=src_name,
+                        nodes_processed=0,
+                        nodes_failed=1,
+                        errors=["No pages to process"],
+                    )
+                )
             else:
                 extracted_docs.append(result)
-                doc_results.append(DocumentResult(document_name=result.document_name, nodes_processed=1, nodes_failed=0))
+                doc_results.append(
+                    DocumentResult(
+                        document_name=result.document_name, nodes_processed=1, nodes_failed=0
+                    )
+                )
 
     total_failed = sum(1 for r in doc_results if r.nodes_failed > 0)
     duration = time.monotonic() - t0

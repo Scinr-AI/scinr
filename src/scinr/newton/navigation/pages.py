@@ -204,9 +204,7 @@ async def _source_pages_for_nodes(
     # tenant -> page ids to read in it (ordered set: a shared page is read once)
     groups: dict[str | None, dict[str, None]] = {}
     for node in with_pages:
-        groups.setdefault(node.raw.get("tenant_id"), {}).update(
-            dict.fromkeys(node.source_page_ids)
-        )
+        groups.setdefault(node.raw.get("tenant_id"), {}).update(dict.fromkeys(node.source_page_ids))
 
     found: dict[str | None, dict[str, PageText]] = {}
     if groups:

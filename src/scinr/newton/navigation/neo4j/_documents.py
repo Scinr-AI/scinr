@@ -442,7 +442,9 @@ class _DocumentsMixin(_Neo4jRuntime):
         if version is not None:
             params["version"] = int(version)
         # The anchor carries the whole scope; everything below hangs off it.
-        base = f"{self._doc_match('d', version=version)} {self._doc_where('d', params, sc, 'scalar')}"
+        base = (
+            f"{self._doc_match('d', version=version)} {self._doc_where('d', params, sc, 'scalar')}"
+        )
         core = await self._read_one(
             f"""
             MATCH {base}

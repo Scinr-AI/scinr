@@ -76,6 +76,7 @@ def reset_client() -> None:
     with _clients_lock:
         _clients.clear()
     from scinr.newton.storage.factory import reset_mongodb_readiness
+
     reset_mongodb_readiness()
 
 
@@ -88,6 +89,7 @@ def get_db():
         The Motor database identified by ``cfg.mongodb_database``.
     """
     from scinr.newton.config import get_config
+
     cfg = get_config()
     return get_client()[cfg.mongodb_database]
 
@@ -108,6 +110,7 @@ def get_gridfs_bucket(bucket_name: str | None = None) -> AsyncIOMotorGridFSBucke
     """
     if bucket_name is None:
         from scinr.newton.config import get_config
+
         bucket_name = get_config().mongodb_gridfs_bucket
     return AsyncIOMotorGridFSBucket(get_db(), bucket_name=bucket_name)
 
@@ -215,6 +218,7 @@ async def ensure_indexes() -> None:
     explicitly from async code.
     """
     from scinr.newton.config import get_config
+
     cfg = get_config()
 
     db = get_db()

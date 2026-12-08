@@ -256,9 +256,7 @@ def split_pdf(
         # Intencional — no envolver de nuevo.
         raise
     except Exception as exc:
-        raise ConversionError(
-            f"Cannot split PDF {source_name}: {exc}"
-        ) from exc
+        raise ConversionError(f"Cannot split PDF {source_name}: {exc}") from exc
     return chunks
 
 

@@ -111,7 +111,9 @@ def transcript_cues(segment: Segment, segments: list[TranscriptSegment]) -> list
             continue
         if seg.end_ms <= seg.start_ms:  # no timestamps: the whole segment range
             cues.append(
-                TranscriptCue(start_ms=segment.start_ms, end_ms=segment.end_ms, text=seg.text.strip())
+                TranscriptCue(
+                    start_ms=segment.start_ms, end_ms=segment.end_ms, text=seg.text.strip()
+                )
             )
             continue
         start = max(segment.start_ms, segment.start_ms + seg.start_ms)

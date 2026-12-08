@@ -153,43 +153,33 @@ class ApiJsonConverter:
         try:
             raw_text = config_path.read_text(encoding="utf-8")
         except OSError as exc:
-            raise ConversionError(
-                f"Cannot read config file {config_path}: {exc}"
-            ) from exc
+            raise ConversionError(f"Cannot read config file {config_path}: {exc}") from exc
 
         if suffix in {".yaml", ".yml"}:
             try:
                 import yaml  # type: ignore[import-untyped]
             except ImportError as exc:
                 raise ConversionError(
-                    "PyYAML is required to load YAML config files. "
-                    "Install it with: uv add pyyaml"
+                    "PyYAML is required to load YAML config files. Install it with: uv add pyyaml"
                 ) from exc
             try:
                 data = yaml.safe_load(raw_text)
             except yaml.YAMLError as exc:
-                raise ConversionError(
-                    f"YAML parse error in {config_path}: {exc}"
-                ) from exc
+                raise ConversionError(f"YAML parse error in {config_path}: {exc}") from exc
         elif suffix == ".json":
             try:
                 data = json.loads(raw_text)
             except json.JSONDecodeError as exc:
-                raise ConversionError(
-                    f"JSON parse error in {config_path}: {exc}"
-                ) from exc
+                raise ConversionError(f"JSON parse error in {config_path}: {exc}") from exc
         else:
             raise ConversionError(
-                f"Unsupported config file extension '{suffix}'. "
-                "Use .yaml, .yml, or .json."
+                f"Unsupported config file extension '{suffix}'. Use .yaml, .yml, or .json."
             )
 
         try:
             config = ApiMappingConfig.model_validate(data)
         except Exception as exc:
-            raise ConversionError(
-                f"Invalid config in {config_path}: {exc}"
-            ) from exc
+            raise ConversionError(f"Invalid config in {config_path}: {exc}") from exc
 
         return cls(config=config, headers=headers)
 
@@ -216,13 +206,9 @@ class ApiJsonConverter:
         ConversionError
             If the HTTP request fails or the response cannot be parsed.
         """
-        logger.info(
-            "Fetching JSON API '%s' from %s", self._config.document_name, redact_uri(url)
-        )
+        logger.info("Fetching JSON API '%s' from %s", self._config.document_name, redact_uri(url))
         items = self._fetch_all_items(url)
-        logger.info(
-            "Fetched %d item(s) from '%s'", len(items), self._config.document_name
-        )
+        logger.info("Fetched %d item(s) from '%s'", len(items), self._config.document_name)
         pages = [self._item_to_page(item, idx) for idx, item in enumerate(items)]
         return IntermediateDocument(pages=pages)
 
@@ -247,8 +233,7 @@ class ApiJsonConverter:
             import httpx
         except ImportError as exc:
             raise ConversionError(
-                "httpx is required for JSON API conversion. "
-                "Install it with: uv add httpx"
+                "httpx is required for JSON API conversion. Install it with: uv add httpx"
             ) from exc
 
         pagination = self._config.pagination
@@ -394,9 +379,7 @@ class ApiJsonConverter:
                 timeout=httpx.Timeout(30.0),
             )
         except httpx.RequestError as exc:
-            raise ConversionError(
-                f"Network error fetching {redact_uri(url)}: {exc}"
-            ) from exc
+            raise ConversionError(f"Network error fetching {redact_uri(url)}: {exc}") from exc
 
         if response.is_error:
             raise ConversionError(
@@ -436,8 +419,7 @@ class ApiJsonConverter:
 
         if isinstance(result, dict):
             logger.warning(
-                "items_path '%s' resolved to a dict (expected list) for '%s'; "
-                "wrapping in list",
+                "items_path '%s' resolved to a dict (expected list) for '%s'; wrapping in list",
                 self._config.items_path,
                 self._config.document_name,
             )
@@ -562,9 +544,7 @@ class ApiJsonConverter:
             return None
         return matches[0].value
 
-    def _metadata_to_markdown_table(
-        self, item: dict, fields: list[str]
-    ) -> str:
+    def _metadata_to_markdown_table(self, item: dict, fields: list[str]) -> str:
         """Build a two-column Markdown table from a list of JSONPath fields.
 
         The left column shows the last path segment as a label; the right

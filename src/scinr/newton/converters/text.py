@@ -55,10 +55,7 @@ class TextConverter(BaseConverter):
         if not lines:
             return IntermediateDocument(pages=[self._make_page(index=0, markdown="")])
 
-        chunks = [
-            lines[i : i + _LINES_PER_PAGE]
-            for i in range(0, len(lines), _LINES_PER_PAGE)
-        ]
+        chunks = [lines[i : i + _LINES_PER_PAGE] for i in range(0, len(lines), _LINES_PER_PAGE)]
 
         if len(chunks) > 1:
             logger.info(
@@ -69,7 +66,6 @@ class TextConverter(BaseConverter):
             )
 
         pages = [
-            self._make_page(index=i, markdown="\n".join(chunk))
-            for i, chunk in enumerate(chunks)
+            self._make_page(index=i, markdown="\n".join(chunk)) for i, chunk in enumerate(chunks)
         ]
         return IntermediateDocument(pages=pages)

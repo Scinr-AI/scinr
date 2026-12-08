@@ -60,8 +60,7 @@ async def _create_navigator() -> GraphNavigator:
             await nav.connect()
         except ImportError as exc:  # pragma: no cover - depends on installed extras
             raise GraphConnectionError(
-                "graph_backend='neo4j' requires the optional dependency: "
-                "pip install 'scinr[neo4j]'"
+                "graph_backend='neo4j' requires the optional dependency: pip install 'scinr[neo4j]'"
             ) from exc
         return nav
 

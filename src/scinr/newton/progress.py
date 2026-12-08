@@ -565,9 +565,7 @@ class ProgressTracker:
                 for stage in doc.completed_stages:
                     completed_by_stage[stage] = completed_by_stage.get(stage, 0) + 1
                 if doc.failed_stage is not None:
-                    failed_by_stage[doc.failed_stage] = (
-                        failed_by_stage.get(doc.failed_stage, 0) + 1
-                    )
+                    failed_by_stage[doc.failed_stage] = failed_by_stage.get(doc.failed_stage, 0) + 1
 
             if self._total is None or self._total == 0:
                 percent = 100.0 if terminal else 0.0
@@ -731,8 +729,7 @@ class _ProgressDispatcher:
                 await asyncio.wait_for(self._task, timeout)
             except TimeoutError:
                 logger.warning(
-                    "Progress callbacks did not finish within %.1fs; %d queued event(s) "
-                    "dropped.",
+                    "Progress callbacks did not finish within %.1fs; %d queued event(s) dropped.",
                     timeout,
                     max(0, self._queue.qsize() - 1),
                 )

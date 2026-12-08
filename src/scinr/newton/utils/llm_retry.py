@@ -39,6 +39,7 @@ def _is_retryable(exc: Exception) -> bool:
     # 1. botocore ClientError (Bedrock)
     try:
         from botocore.exceptions import ClientError
+
         if isinstance(exc, ClientError):
             code = exc.response.get("Error", {}).get("Code", "")
             return code in (
@@ -53,6 +54,7 @@ def _is_retryable(exc: Exception) -> bool:
     # 2. openai.RateLimitError
     try:
         import openai
+
         if isinstance(exc, openai.RateLimitError):
             return True
     except ImportError:
@@ -61,6 +63,7 @@ def _is_retryable(exc: Exception) -> bool:
     # 3. anthropic.OverloadedError
     try:
         import anthropic
+
         if isinstance(exc, anthropic.OverloadedError):
             return True
     except ImportError:
@@ -104,10 +107,13 @@ async def with_llm_retry(
             last_exc = exc
             if attempt == max_retries:
                 break
-            delay = min(_BASE_DELAY * (2 ** attempt) + random.uniform(0, _BASE_DELAY), _MAX_DELAY)
+            delay = min(_BASE_DELAY * (2**attempt) + random.uniform(0, _BASE_DELAY), _MAX_DELAY)
             log.warning(
                 "LLM call failed (attempt %d/%d): %s. Retrying in %.1fs.",
-                attempt + 1, max_retries, exc, delay,
+                attempt + 1,
+                max_retries,
+                exc,
+                delay,
             )
             await asyncio.sleep(delay)
 

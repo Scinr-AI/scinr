@@ -117,8 +117,14 @@ async def probe(ffprobe: str, path: Path) -> MediaInfo:
     """Duration, streams and codecs of *path* (``ffprobe -show_format -show_streams``)."""
     raw = await _run(
         [
-            ffprobe, "-v", "error", "-print_format", "json",
-            "-show_format", "-show_streams", str(path.resolve()),
+            ffprobe,
+            "-v",
+            "error",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+            str(path.resolve()),
         ],
         capture_stdout=True,
     )
@@ -131,7 +137,8 @@ async def probe(ffprobe: str, path: Path) -> MediaInfo:
     audio = next((s for s in streams if s.get("codec_type") == "audio"), None)
     video = next(
         (
-            s for s in streams
+            s
+            for s in streams
             if s.get("codec_type") == "video"
             and not (s.get("disposition") or {}).get("attached_pic")  # cover art
         ),
@@ -153,7 +160,9 @@ async def probe(ffprobe: str, path: Path) -> MediaInfo:
         video_codec=video.get("codec_name") if video else None,
         width=video.get("width") if video else None,
         height=video.get("height") if video else None,
-        frame_rate=_fps(video.get("avg_frame_rate") or video.get("r_frame_rate")) if video else None,
+        frame_rate=_fps(video.get("avg_frame_rate") or video.get("r_frame_rate"))
+        if video
+        else None,
     )
 
 
@@ -163,11 +172,26 @@ async def extract_audio_segment(
     """Write ``[start_s, start_s + duration_s)`` of *src* to *dst* as FLAC, mono, 16 kHz."""
     await _run(
         [
-            ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
-            "-ss", f"{start_s:.3f}", "-t", f"{duration_s:.3f}",
-            "-i", str(src.resolve()),
-            "-vn", "-ac", "1", "-ar", "16000", "-c:a", "flac",
-            "-y", str(dst.resolve()),
+            ffmpeg,
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{start_s:.3f}",
+            "-t",
+            f"{duration_s:.3f}",
+            "-i",
+            str(src.resolve()),
+            "-vn",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-c:a",
+            "flac",
+            "-y",
+            str(dst.resolve()),
         ]
     )
 
@@ -192,17 +216,30 @@ async def extract_frames(
     out_dir.mkdir(parents=True, exist_ok=True)
     pattern = out_dir.resolve() / "frame_%04d.jpg"
     scale = (
-        f"scale=w='min(iw,{max_side})':h='min(ih,{max_side})'"
-        f":force_original_aspect_ratio=decrease"
+        f"scale=w='min(iw,{max_side})':h='min(ih,{max_side})':force_original_aspect_ratio=decrease"
     )
     await _run(
         [
-            ffmpeg, "-nostdin", "-hide_banner", "-loglevel", "error",
-            "-ss", f"{start_s:.3f}", "-t", f"{duration_s:.3f}",
-            "-i", str(src.resolve()),
-            "-an", "-vf", f"fps={rate:.6f},{scale}",
-            "-frames:v", str(count), "-q:v", "3",
-            "-y", str(pattern),
+            ffmpeg,
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-ss",
+            f"{start_s:.3f}",
+            "-t",
+            f"{duration_s:.3f}",
+            "-i",
+            str(src.resolve()),
+            "-an",
+            "-vf",
+            f"fps={rate:.6f},{scale}",
+            "-frames:v",
+            str(count),
+            "-q:v",
+            "3",
+            "-y",
+            str(pattern),
         ]
     )
     return sorted(out_dir.glob("frame_*.jpg"))

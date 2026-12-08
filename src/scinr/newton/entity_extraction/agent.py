@@ -17,6 +17,7 @@ public): by ``doc_path`` when given, otherwise by ``document_name``. Each leaf
 is then processed by its ``(tenant_id, path)`` — a name never selects nodes of
 another document, or of another tenant.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -55,7 +56,9 @@ async def _run_entity_extraction_for_single_document(
     """
     logger.info(
         "Starting entity extraction agent for document: %r (path=%r, tenant=%r)",
-        document_name, doc_path, tenant_id,
+        document_name,
+        doc_path,
+        tenant_id,
     )
     final_state = await _run_entity_extraction_parallel(
         document_name, only_unextracted=only_unextracted, tenant_id=tenant_id, doc_path=doc_path
@@ -65,7 +68,9 @@ async def _run_entity_extraction_for_single_document(
     n_errors = len(final_state.get("errors", []))
     logger.info(
         "Entity extraction complete: %d nodes processed, %d errors for document: %r",
-        n_targets, n_errors, document_name,
+        n_targets,
+        n_errors,
+        document_name,
     )
     if final_state.get("errors"):
         for err in final_state["errors"]:
@@ -111,11 +116,17 @@ async def _run_entity_extraction_parallel(
 
     logger.info(
         "_run_entity_extraction_parallel: %d targets for document %r",
-        len(targets), document_name,
+        len(targets),
+        document_name,
     )
 
     if not targets:
-        return {"document_name": document_name, "doc_path": doc_path, "targets": targets, "errors": []}
+        return {
+            "document_name": document_name,
+            "doc_path": doc_path,
+            "targets": targets,
+            "errors": [],
+        }
 
     semaphore = get_llm_semaphore()
     raw_results = await asyncio.gather(
@@ -136,7 +147,9 @@ async def _run_entity_extraction_parallel(
 
     logger.info(
         "_run_entity_extraction_parallel: complete for %r — %d targets, %d errors",
-        document_name, len(targets), len(errors),
+        document_name,
+        len(targets),
+        len(errors),
     )
     return {
         "document_name": document_name,
@@ -248,7 +261,9 @@ async def run_entity_extraction_agent(
         async with semaphore:
             logger.info(
                 "Processing leaf document %r (path=%r, parent: %r)",
-                leaf.name, leaf.path, doc_path or document_name,
+                leaf.name,
+                leaf.path,
+                doc_path or document_name,
             )
             return await _run_entity_extraction_for_single_document(
                 leaf.name,

@@ -195,7 +195,9 @@ async def enrich_pages(
                     raise result  # CancelledError, KeyboardInterrupt…
                 logger.warning(
                     "Embedded image %d of page %d could not be described: %s",
-                    image.index, page.index, result,
+                    image.index,
+                    page.index,
+                    result,
                 )
                 first_error = first_error or result
                 markdown = _remove_ref(markdown, image.ref)
@@ -207,9 +209,7 @@ async def enrich_pages(
                 continue
             block = render_image_block(image.index, result)
             if image.ref and _ref_pattern(image.ref).search(markdown):
-                markdown = _ref_pattern(image.ref).sub(
-                    lambda _m, b=block: b, markdown, count=1
-                )
+                markdown = _ref_pattern(image.ref).sub(lambda _m, b=block: b, markdown, count=1)
             else:
                 trailing.append(block)
         if trailing:

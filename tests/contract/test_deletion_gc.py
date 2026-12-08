@@ -152,7 +152,9 @@ _SUBTREE_PATHS: tuple[tuple[str, ...], ...] = (
 )
 
 #: Every relationship type of those paths (what ``reachable`` may walk in the SQL check).
-_OWNERSHIP_TYPES = frozenset({"HAS_STRUCTURE", "HAS_CHILD"} | {t for p in _SUBTREE_PATHS for t in p})
+_OWNERSHIP_TYPES = frozenset(
+    {"HAS_STRUCTURE", "HAS_CHILD"} | {t for p in _SUBTREE_PATHS for t in p}
+)
 
 
 def cypher_subtree(graph: dict[str, Any], document_key: str) -> set[str]:

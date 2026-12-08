@@ -68,9 +68,7 @@ def get_active_hierarchy(document: Document) -> str:
     current: StructureNode = document.document_structure[-1]
     while True:
         lines.append(
-            f'- node_id="{current.node_id}" '
-            f'role="{current.role}" '
-            f'title="{current.title or ""}"'
+            f'- node_id="{current.node_id}" role="{current.role}" title="{current.title or ""}"'
         )
         if current.children:
             current = current.children[-1]
@@ -124,9 +122,7 @@ def compact_extraction(
 # ── Private helpers ───────────────────────────────────────────────────────────
 
 
-def _find_node_by_id(
-    nodes: list[StructureNode], node_id: str
-) -> StructureNode | None:
+def _find_node_by_id(nodes: list[StructureNode], node_id: str) -> StructureNode | None:
     """BFS search for a node by node_id anywhere in the subtree."""
     queue: deque[StructureNode] = deque(nodes)
     while queue:
@@ -146,7 +142,7 @@ def _dedup_siblings(nodes: list[StructureNode]) -> None:
     deduplication; SHA-256 ids handle dedup at ingestion time).
     Recurse into children after deduplication.
     """
-    seen: dict[str, int] = {}       # node_id → index of first occurrence
+    seen: dict[str, int] = {}  # node_id → index of first occurrence
     to_remove: list[int] = []
 
     for idx, node in enumerate(nodes):
@@ -195,9 +191,7 @@ def _renumber_nodes(nodes: list[StructureNode]) -> None:
             _renumber_nodes(node.children)
 
 
-def _prefix_match_parent(
-    nodes: list[StructureNode], node_id: str
-) -> StructureNode | None:
+def _prefix_match_parent(nodes: list[StructureNode], node_id: str) -> StructureNode | None:
     """
     Find the deepest node whose node_id is a proper underscore-prefix of node_id.
 

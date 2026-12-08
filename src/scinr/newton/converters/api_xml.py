@@ -174,43 +174,33 @@ class ApiXmlConverter:
         try:
             raw_text = config_path.read_text(encoding="utf-8")
         except OSError as exc:
-            raise ConversionError(
-                f"Cannot read config file {config_path}: {exc}"
-            ) from exc
+            raise ConversionError(f"Cannot read config file {config_path}: {exc}") from exc
 
         if suffix in {".yaml", ".yml"}:
             try:
                 import yaml  # type: ignore[import-untyped]
             except ImportError as exc:
                 raise ConversionError(
-                    "PyYAML is required to load YAML config files. "
-                    "Install it with: uv add pyyaml"
+                    "PyYAML is required to load YAML config files. Install it with: uv add pyyaml"
                 ) from exc
             try:
                 data = yaml.safe_load(raw_text)
             except yaml.YAMLError as exc:
-                raise ConversionError(
-                    f"YAML parse error in {config_path}: {exc}"
-                ) from exc
+                raise ConversionError(f"YAML parse error in {config_path}: {exc}") from exc
         elif suffix == ".json":
             try:
                 data = json.loads(raw_text)
             except json.JSONDecodeError as exc:
-                raise ConversionError(
-                    f"JSON parse error in {config_path}: {exc}"
-                ) from exc
+                raise ConversionError(f"JSON parse error in {config_path}: {exc}") from exc
         else:
             raise ConversionError(
-                f"Unsupported config file extension '{suffix}'. "
-                "Use .yaml, .yml, or .json."
+                f"Unsupported config file extension '{suffix}'. Use .yaml, .yml, or .json."
             )
 
         try:
             config = ApiXmlMappingConfig.model_validate(data)
         except Exception as exc:
-            raise ConversionError(
-                f"Invalid config in {config_path}: {exc}"
-            ) from exc
+            raise ConversionError(f"Invalid config in {config_path}: {exc}") from exc
 
         return cls(config=config, headers=headers)
 
@@ -246,19 +236,14 @@ class ApiXmlConverter:
         ConversionError
             If the HTTP request fails or the XML cannot be parsed.
         """
-        logger.info(
-            "Fetching XML API '%s' from %s", self._config.document_name, redact_uri(url)
-        )
+        logger.info("Fetching XML API '%s' from %s", self._config.document_name, redact_uri(url))
         elements = self._fetch_all_items(url, soap_body)
         logger.info(
             "Fetched %d element(s) from '%s'",
             len(elements),
             self._config.document_name,
         )
-        pages = [
-            self._element_to_page(element, idx)
-            for idx, element in enumerate(elements)
-        ]
+        pages = [self._element_to_page(element, idx) for idx, element in enumerate(elements)]
         return IntermediateDocument(pages=pages)
 
     # ------------------------------------------------------------------
@@ -293,19 +278,13 @@ class ApiXmlConverter:
             import httpx
         except ImportError as exc:
             raise ConversionError(
-                "httpx is required for XML API conversion. "
-                "Install it with: uv add httpx"
+                "httpx is required for XML API conversion. Install it with: uv add httpx"
             ) from exc
 
-        is_soap = bool(
-            self._config.soap_action or self._config.soap_envelope_template
-        )
+        is_soap = bool(self._config.soap_action or self._config.soap_envelope_template)
 
         if is_soap:
-            template = (
-                self._config.soap_envelope_template
-                or _DEFAULT_SOAP_ENVELOPE_TEMPLATE
-            )
+            template = self._config.soap_envelope_template or _DEFAULT_SOAP_ENVELOPE_TEMPLATE
             body_content = soap_body or ""
             request_body = template.format(body=body_content)
 
@@ -324,9 +303,7 @@ class ApiXmlConverter:
                     timeout=httpx.Timeout(30.0),
                 )
             except httpx.RequestError as exc:
-                raise ConversionError(
-                    f"Network error POSTing to {redact_uri(url)}: {exc}"
-                ) from exc
+                raise ConversionError(f"Network error POSTing to {redact_uri(url)}: {exc}") from exc
         else:
             request_headers = {
                 **self._headers,
@@ -339,9 +316,7 @@ class ApiXmlConverter:
                     timeout=httpx.Timeout(30.0),
                 )
             except httpx.RequestError as exc:
-                raise ConversionError(
-                    f"Network error fetching {redact_uri(url)}: {exc}"
-                ) from exc
+                raise ConversionError(f"Network error fetching {redact_uri(url)}: {exc}") from exc
 
         if response.is_error:
             raise ConversionError(
@@ -372,8 +347,7 @@ class ApiXmlConverter:
             from lxml import etree  # type: ignore[import-untyped]
         except ImportError as exc:
             raise ConversionError(
-                "lxml is required for XML API conversion. "
-                "Install it with: uv add lxml"
+                "lxml is required for XML API conversion. Install it with: uv add lxml"
             ) from exc
 
         try:
@@ -381,9 +355,7 @@ class ApiXmlConverter:
         except etree.XMLSyntaxError as exc:
             raise ConversionError(f"XML parse error: {exc}") from exc
 
-    def _fetch_all_items(
-        self, url: str, soap_body: str | None = None
-    ) -> list:
+    def _fetch_all_items(self, url: str, soap_body: str | None = None) -> list:
         """Fetch all XML elements, following pagination if configured.
 
         Parameters
@@ -443,9 +415,7 @@ class ApiXmlConverter:
             all_elements.extend(self._extract_elements(root))
             pages_fetched += 1
 
-            next_val = self._resolve_xpath(
-                root, pagination.next_url_xpath, self._config.namespaces
-            )
+            next_val = self._resolve_xpath(root, pagination.next_url_xpath, self._config.namespaces)
             current_url = next_val.strip() if next_val else None
 
         if pages_fetched >= pagination.max_pages:
@@ -498,9 +468,7 @@ class ApiXmlConverter:
             if not batch:
                 break
 
-            total_str = self._resolve_xpath(
-                root, pagination.total_xpath, self._config.namespaces
-            )
+            total_str = self._resolve_xpath(root, pagination.total_xpath, self._config.namespaces)
             if total_str is not None:
                 try:
                     total = int(total_str.strip())
@@ -543,8 +511,7 @@ class ApiXmlConverter:
             )
         except Exception as exc:
             raise ConversionError(
-                f"XPath error evaluating items_xpath "
-                f"'{self._config.items_xpath}': {exc}"
+                f"XPath error evaluating items_xpath '{self._config.items_xpath}': {exc}"
             ) from exc
 
         if not isinstance(results, list):
@@ -665,9 +632,7 @@ class ApiXmlConverter:
             return first.text
         return str(first)
 
-    def _metadata_to_markdown_table(
-        self, element: Any, fields: list[str]
-    ) -> str:
+    def _metadata_to_markdown_table(self, element: Any, fields: list[str]) -> str:
         """Build a two-column Markdown table from a list of XPath fields.
 
         The left column shows the last path segment as a label; the right

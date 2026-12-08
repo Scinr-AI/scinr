@@ -11,4 +11,11 @@ from scinr.newton.navigation._safe import (
     safe_keys,
 )
 
-__all__ = ["safe_ident", "safe_idents", "safe_keys", "resolve_depth", "assert_read_only", "check_raw_limits"]
+__all__ = [
+    "safe_ident",
+    "safe_idents",
+    "safe_keys",
+    "resolve_depth",
+    "assert_read_only",
+    "check_raw_limits",
+]

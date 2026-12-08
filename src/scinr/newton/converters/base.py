@@ -159,10 +159,16 @@ class IntermediateDocument(BaseModel):
     """
 
     pages: list[IntermediatePage]
-    folder_path: str | None = None  # relative path of parent folder from input root (None for root files)
+    folder_path: str | None = (
+        None  # relative path of parent folder from input root (None for root files)
+    )
     raw_file_id: str | None = None  # ObjectId of the RawFileRecord stored by Stage 0
-    context_instructions: str | None = None  # Free-text user-provided ingestion context. Set via ``context_instructions=``.
-    document_name: str | None = None  # Name of the original source file, extension included (``informe.pdf``). Injected by convert_folder() / convert_single_file().
+    context_instructions: str | None = (
+        None  # Free-text user-provided ingestion context. Set via ``context_instructions=``.
+    )
+    document_name: str | None = (
+        None  # Name of the original source file, extension included (``informe.pdf``). Injected by convert_folder() / convert_single_file().
+    )
     # Owner of the upload, stamped by convert_one() / convert_single_file() and
     # written on the stored raw file and pages. Public-API form: None = public.
     tenant_id: str | None = None
@@ -375,8 +381,6 @@ class BaseConverter(ABC):
         while True:
             candidate = output_dir / f"{source.name}_{counter}.json"
             if not candidate.exists():
-                logger.warning(
-                    "Output collision: renamed to %s", candidate.name
-                )
+                logger.warning("Output collision: renamed to %s", candidate.name)
                 return candidate
             counter += 1

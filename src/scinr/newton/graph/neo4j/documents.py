@@ -59,9 +59,9 @@ from scinr.newton.utils.tenancy import tenant_key
 
 # ``d.file_<key> = $file_<key>`` for every FileMetadata key, built from the
 # constant (never from data).
-_FILE_METADATA_SET = ",\n".join(
-    f"            d.file_{key} = $file_{key}" for key in FILE_METADATA_KEYS
-) + "\n"
+_FILE_METADATA_SET = (
+    ",\n".join(f"            d.file_{key} = $file_{key}" for key in FILE_METADATA_KEYS) + "\n"
+)
 
 logger = logging.getLogger(__name__)
 
@@ -140,17 +140,32 @@ def delete_document_content(tx, doc_path: str, version: int, tenant_id: str) -> 
     # 1. InfoUnits
     tx.run(f"{_base}-[:HAS_INFO_UNIT]->(iu:InfoUnit) DETACH DELETE iu", **params)
     # 2a. ProposedFields
-    tx.run(f"{_base}-[:HAS_MODEL_DECISION]->(:ModelDecision)-[:HAS_PROPOSED_MODEL]->(:ProposedModel)-[:HAS_PROPOSED_FIELD]->(pf) DETACH DELETE pf", **params)
+    tx.run(
+        f"{_base}-[:HAS_MODEL_DECISION]->(:ModelDecision)-[:HAS_PROPOSED_MODEL]->(:ProposedModel)-[:HAS_PROPOSED_FIELD]->(pf) DETACH DELETE pf",
+        **params,
+    )
     # 2b. ProposedModels
-    tx.run(f"{_base}-[:HAS_MODEL_DECISION]->(:ModelDecision)-[:HAS_PROPOSED_MODEL]->(pm:ProposedModel) DETACH DELETE pm", **params)
+    tx.run(
+        f"{_base}-[:HAS_MODEL_DECISION]->(:ModelDecision)-[:HAS_PROPOSED_MODEL]->(pm:ProposedModel) DETACH DELETE pm",
+        **params,
+    )
     # 2c. SupplementaryFields
-    tx.run(f"{_base}-[:HAS_MODEL_DECISION]->(:ModelDecision)-[:HAS_SUPPLEMENTARY_FIELD]->(sf) DETACH DELETE sf", **params)
+    tx.run(
+        f"{_base}-[:HAS_MODEL_DECISION]->(:ModelDecision)-[:HAS_SUPPLEMENTARY_FIELD]->(sf) DETACH DELETE sf",
+        **params,
+    )
     # 2d. ComplementaryMatches
-    tx.run(f"{_base}-[:HAS_MODEL_DECISION]->(:ModelDecision)-[:HAS_COMPLEMENTARY_MATCH]->(cm) DETACH DELETE cm", **params)
+    tx.run(
+        f"{_base}-[:HAS_MODEL_DECISION]->(:ModelDecision)-[:HAS_COMPLEMENTARY_MATCH]->(cm) DETACH DELETE cm",
+        **params,
+    )
     # 2e. ModelDecisions
     tx.run(f"{_base}-[:HAS_MODEL_DECISION]->(md:ModelDecision) DETACH DELETE md", **params)
     # 3a. LabeledEntities
-    tx.run(f"{_base}-[:HAS_EXTRACTION]->(:ExtractionResult)-[:REFERENCES]->(le:LabeledEntity) DETACH DELETE le", **params)
+    tx.run(
+        f"{_base}-[:HAS_EXTRACTION]->(:ExtractionResult)-[:REFERENCES]->(le:LabeledEntity) DETACH DELETE le",
+        **params,
+    )
     # 3b. ExtractionResults
     tx.run(f"{_base}-[:HAS_EXTRACTION]->(er:ExtractionResult) DETACH DELETE er", **params)
     # 4. StructureNodes
@@ -211,6 +226,7 @@ def insert_document(
             from the constant, never from data.
     """
     from datetime import datetime
+
     load_date = datetime.now(UTC).isoformat()
     file_values = file_metadata.model_dump() if file_metadata is not None else {}
     file_params = {f"file_{key}": file_values.get(key) for key in FILE_METADATA_KEYS}
@@ -240,9 +256,7 @@ def insert_document(
         job_id=job_id,
         **file_params,
     )
-    logger.debug(
-        "Merged Document node: tenant=%s path=%s version=%s", tenant_id, doc_path, version
-    )
+    logger.debug("Merged Document node: tenant=%s path=%s version=%s", tenant_id, doc_path, version)
 
 
 def handle_versioning(tx, doc_path: str, new_version: int, tenant_id: str) -> None:
@@ -315,6 +329,7 @@ def insert_folder_document_hierarchy(
             (stored as null when None).
     """
     from datetime import datetime
+
     load_date = datetime.now(UTC).isoformat()
 
     parts = folder_path.split("/")
@@ -588,9 +603,7 @@ def insert_structure_node(
             parent_id=parent_id,
             node_id=composite_id,
         )
-        logger.debug(
-            "Linked StructureNode %s -[:HAS_CHILD]-> %s", parent_id, composite_id
-        )
+        logger.debug("Linked StructureNode %s -[:HAS_CHILD]-> %s", parent_id, composite_id)
 
     # InfoUnits attached to this node
     for idx, info_unit in enumerate(node.info_units):

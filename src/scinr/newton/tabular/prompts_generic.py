@@ -4,6 +4,7 @@ tabular/prompts_generic.py — LLM prompts for the tabular pipeline.
 Generic/universal variant compatible with any LLM family (Kimi1.5, GLM-5, GPT-4,
 Claude, Mistral, etc.). Preserves all business logic from prompts.py (Claude variant).
 """
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -190,11 +191,13 @@ Return ONLY the JSON ColumnMapping object where every column appears at least on
 
 # ─── Builder functions ────────────────────────────────────────────────────────
 
+
 def build_tabular_decision_prompt(
     theme_node: ThemeNode, preview_markdown: str, headers: list[str]
 ) -> str:
     """Build the model decision prompt for a tabular file."""
     from scinr.newton.utils.theme_registry import get_theme_registry
+
     theme_registry = get_theme_registry()
 
     catalog_block = theme_registry.build_catalog_block(theme_node)
@@ -248,6 +251,7 @@ def build_tabular_theme_prompt(
     """
     from scinr.newton.annotation.prompts_generic import THEME_CLASSIFICATION_PROMPT_TEMPLATE
     from scinr.newton.utils.theme_registry import get_theme_registry
+
     theme_registry = get_theme_registry()
 
     themes_block = theme_registry.get_theme_list_for_prompt()

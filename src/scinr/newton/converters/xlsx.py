@@ -29,4 +29,3 @@ class XlsxConverter(BaseConverter):
             "Usa: run_tabular_pipeline(<carpeta>) o run_pipeline(input_raw=<carpeta>). "
             "No utilices el módulo converters para ficheros XLSX/XLS."
         )
-

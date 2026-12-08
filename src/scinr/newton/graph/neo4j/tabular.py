@@ -216,9 +216,7 @@ class Neo4jTabularSink:
                 created_by_user_id=created_by_user_id,
                 job_id=job_id,
             )
-        return Provenance(
-            tenant_id=tenant_id, created_by_user_id=created_by_user_id, job_id=job_id
-        )
+        return Provenance(tenant_id=tenant_id, created_by_user_id=created_by_user_id, job_id=job_id)
 
     @neo4j_errors()
     async def link_raw_column_value(
@@ -279,7 +277,9 @@ async def _delete_tabular_subgraph(
     LabeledEntity singletons are NOT deleted (global across the graph).
     """
     table_node_id = f"table_{sheet_index + 1}"
-    table_composite_id = make_structure_node_id(tenant_id, doc_path, resolved_version, table_node_id)
+    table_composite_id = make_structure_node_id(
+        tenant_id, doc_path, resolved_version, table_node_id
+    )
     cfg = get_config()
     async with driver.session(database=cfg.neo4j_database) as session:
         tx = await session.begin_transaction()

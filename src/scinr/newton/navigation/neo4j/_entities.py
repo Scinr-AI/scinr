@@ -65,7 +65,9 @@ class _EntitiesMixin(_Neo4jRuntime):
             **params,
         )
         return [
-            _map.labeled_entity_ref(r["le"], field_name=r.get("field_name"), list_index=r.get("list_index"))
+            _map.labeled_entity_ref(
+                r["le"], field_name=r.get("field_name"), list_index=r.get("list_index")
+            )
             for r in rows
         ]
 

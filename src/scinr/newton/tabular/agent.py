@@ -1,4 +1,5 @@
 """tabular/agent.py — Public API for the tabular ingestion pipeline."""
+
 from __future__ import annotations
 
 import asyncio
@@ -88,7 +89,7 @@ async def run_tabular_agent(
         "current_sheet": None,
         "current_decision": None,
         "current_mapping": None,
-        "current_theme": "default",      # reset before classify_theme runs
+        "current_theme": "default",  # reset before classify_theme runs
         "ingested_table_node_ids": [],
         "errors": [],
     }
@@ -97,9 +98,7 @@ async def run_tabular_agent(
 
     errors = final_state.get("errors", [])
     if errors:
-        logger.warning(
-            "tabular agent: completed with %d error(s): %s", len(errors), errors
-        )
+        logger.warning("tabular agent: completed with %d error(s): %s", len(errors), errors)
     else:
         logger.info(
             "tabular agent: '%s' complete — %d table(s) written",
@@ -139,6 +138,7 @@ def run_tabular_agent_sync(
             scans=scans,
         )
     )
+
 
 def decide_content_type(file_suffix: str):
     match file_suffix.lower():

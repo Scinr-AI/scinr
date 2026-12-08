@@ -449,9 +449,11 @@ async def delete_document(
         )
 
         raw_file_ids = await asyncio.to_thread(store.deletion.fetch_raw_file_ids, selector)
-        raw_files_deleted, converted_pages_deleted, page_images_deleted = (
-            await _delete_storage_for_raw_file_ids(raw_file_ids)
-        )
+        (
+            raw_files_deleted,
+            converted_pages_deleted,
+            page_images_deleted,
+        ) = await _delete_storage_for_raw_file_ids(raw_file_ids)
 
         logger.info(
             "delete_document: storage cleanup complete for %s. "

@@ -120,8 +120,20 @@ class IsNotNull(Op):
 
 # Public operator names, for re-export and validation messages.
 OPERATORS: tuple[type[Op], ...] = (
-    Eq, Ne, Gt, Gte, Lt, Lte, In, NotIn,
-    Contains, StartsWith, EndsWith, Regex, IsNull, IsNotNull,
+    Eq,
+    Ne,
+    Gt,
+    Gte,
+    Lt,
+    Lte,
+    In,
+    NotIn,
+    Contains,
+    StartsWith,
+    EndsWith,
+    Regex,
+    IsNull,
+    IsNotNull,
 )
 
 
@@ -176,7 +188,21 @@ def normalize_where(where: Mapping[str, Any] | None) -> dict[str, Op]:
 
 __all__ = [
     "Op",
-    "Eq", "Ne", "Gt", "Gte", "Lt", "Lte", "In", "NotIn",
-    "Contains", "StartsWith", "EndsWith", "Regex", "IsNull", "IsNotNull",
-    "OPERATORS", "normalize_where", "validate_key",
+    "Eq",
+    "Ne",
+    "Gt",
+    "Gte",
+    "Lt",
+    "Lte",
+    "In",
+    "NotIn",
+    "Contains",
+    "StartsWith",
+    "EndsWith",
+    "Regex",
+    "IsNull",
+    "IsNotNull",
+    "OPERATORS",
+    "normalize_where",
+    "validate_key",
 ]

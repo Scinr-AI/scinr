@@ -92,6 +92,7 @@ def _build_extraction_output_class(info_units_mode: str = "summary") -> type:
     from typing import Literal
 
     from scinr.newton.utils.theme_registry import get_theme_registry
+
     if info_units_mode == "verbatim":
         node_base: type = StructureNodeVerbatimOutput
         document_base: type = DocumentStructureVerbatimOutput
@@ -116,12 +117,14 @@ def _build_extraction_output_class(info_units_mode: str = "summary") -> type:
 
     class ExtractionStructureNode(node_base):  # type: ignore[valid-type,misc]
         """Node output subclass with theme validated as a Literal enum."""
+
         theme: ThemeLiteral = theme_paths[0]  # type: ignore[valid-type]
         children: list[ExtractionStructureNode] = []
 
     ExtractionStructureNode.model_rebuild()
 
     import typing as _typing
+
     # Verify the Literal was constructed correctly (not as Literal[tuple])
     _theme_annotation = ExtractionStructureNode.model_fields["theme"].annotation
     _actual_args = set(_typing.get_args(_theme_annotation))
@@ -135,6 +138,7 @@ def _build_extraction_output_class(info_units_mode: str = "summary") -> type:
 
     class ExtractionDocumentStructure(document_base):  # type: ignore[valid-type,misc]
         """Document output subclass using ExtractionStructureNode for theme validation."""
+
         nodes: list[ExtractionStructureNode]
 
     return ExtractionDocumentStructure
@@ -159,6 +163,7 @@ def _get_extraction_prompt(info_units_mode: str = "summary") -> str:
     key = (family.value, info_units_mode)
     if key not in _EXTRACTION_PROMPTS:
         from scinr.newton.utils.theme_registry import get_theme_registry
+
         _EXTRACTION_PROMPTS[key] = build_extraction_prompt(
             get_theme_registry().build_theme_section_for_extraction_prompt(),
             family=family,
@@ -248,8 +253,7 @@ def _build_human_message(
     """
     prefix = f"<user_context>\n{user_context}\n</user_context>\n\n" if user_context else ""
     pages_xml = "\n\n".join(
-        f"<page_{i + 1}>\n{page}\n</page_{i + 1}>"
-        for i, page in enumerate(curr_pages)
+        f"<page_{i + 1}>\n{page}\n</page_{i + 1}>" for i, page in enumerate(curr_pages)
     )
     hierarchy_content = _DEFERRED_HIERARCHY_NOTE if defer_hierarchy else active_hierarchy
     extraction_mode_block = f"{_FAST_EXTRACTION_MODE_NOTE}\n\n" if defer_hierarchy else ""
@@ -333,7 +337,11 @@ def _postprocess_nodes(
                 continue
             logger.warning(
                 "Discarded paragraph range %d-%d of node %r (%s): %s",
-                r.start, r.end, node.node_id, log_context, reason,
+                r.start,
+                r.end,
+                node.node_id,
+                log_context,
+                reason,
             )
             if paragraph_stats is not None:
                 paragraph_stats.discarded_ranges += 1
@@ -419,9 +427,7 @@ async def extract_chunk(
             f"info_units_mode={info_units_mode!r} requires paragraph_index (the anchors)"
         )
 
-    allowed = (
-        paragraph_index.number_range(curr_positions) if paragraph_index is not None else None
-    )
+    allowed = paragraph_index.number_range(curr_positions) if paragraph_index is not None else None
     pages_for_prompt = (
         [paragraph_index.marked_page(p) for p in curr_positions]
         if paragraph_index is not None
@@ -441,6 +447,7 @@ async def extract_chunk(
 
     if llm is None:
         from scinr.newton.config import get_llm
+
         llm = get_llm(stage="extraction")
     structured_llm = llm.with_structured_output(output_class, include_raw=True)
 
@@ -475,8 +482,7 @@ async def extract_chunk(
 
     # ── Phase 2: without previous page ────────────────────────────────────────
     logger.warning(
-        "All Phase 1 repair attempts failed. "
-        "Falling back to Phase 2 (no previous page context)."
+        "All Phase 1 repair attempts failed. Falling back to Phase 2 (no previous page context)."
     )
 
     structured_llm_p2 = llm.with_structured_output(output_class, include_raw=True)
@@ -510,10 +516,8 @@ async def extract_chunk(
         return postprocess(repaired_p2.nodes)
 
     logger.error(
-        "All Phase 1 and Phase 2 repair attempts exhausted. "
-        "Raising ExtractionMaxRetriesError."
+        "All Phase 1 and Phase 2 repair attempts exhausted. Raising ExtractionMaxRetriesError."
     )
     raise ExtractionMaxRetriesError(
-        f"Extraction failed in both phases after {MAX_REPAIR_RETRIES} repair "
-        "attempts each."
+        f"Extraction failed in both phases after {MAX_REPAIR_RETRIES} repair attempts each."
     )

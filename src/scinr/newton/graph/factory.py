@@ -32,8 +32,7 @@ def create_graph_store() -> GraphStore:
             from scinr.newton.graph.neo4j.store import Neo4jGraphStore
         except ImportError as exc:  # pragma: no cover - depends on installed extras
             raise GraphConnectionError(
-                "graph_backend='neo4j' requires the optional dependency: "
-                "pip install 'scinr[neo4j]'"
+                "graph_backend='neo4j' requires the optional dependency: pip install 'scinr[neo4j]'"
             ) from exc
 
         return Neo4jGraphStore()

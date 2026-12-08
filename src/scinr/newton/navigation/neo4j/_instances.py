@@ -477,9 +477,15 @@ class _ModelInstancesMixin(_Neo4jRuntime):
         job_id: str | Sequence[str] | None = None,
     ) -> list[ModelInstanceRef]:
         return await self._directional(
-            uid, "in", rel_type=rel_type, depth=depth, limit=limit,
-            tenant_id=tenant_id, include_public=include_public,
-            created_by_user_id=created_by_user_id, job_id=job_id,
+            uid,
+            "in",
+            rel_type=rel_type,
+            depth=depth,
+            limit=limit,
+            tenant_id=tenant_id,
+            include_public=include_public,
+            created_by_user_id=created_by_user_id,
+            job_id=job_id,
         )
 
     async def get_outgoing_model_instances(
@@ -495,9 +501,15 @@ class _ModelInstancesMixin(_Neo4jRuntime):
         job_id: str | Sequence[str] | None = None,
     ) -> list[ModelInstanceRef]:
         return await self._directional(
-            uid, "out", rel_type=rel_type, depth=depth, limit=limit,
-            tenant_id=tenant_id, include_public=include_public,
-            created_by_user_id=created_by_user_id, job_id=job_id,
+            uid,
+            "out",
+            rel_type=rel_type,
+            depth=depth,
+            limit=limit,
+            tenant_id=tenant_id,
+            include_public=include_public,
+            created_by_user_id=created_by_user_id,
+            job_id=job_id,
         )
 
     async def _directional(
@@ -562,7 +574,9 @@ class _ModelInstancesMixin(_Neo4jRuntime):
         if not rows:
             return None
         root = ModelInstanceTree(
-            **_map.model_instance_ref(rows[0]["root"], is_shell=await self._is_shell(rows[0]["root"])).model_dump(),
+            **_map.model_instance_ref(
+                rows[0]["root"], is_shell=await self._is_shell(rows[0]["root"])
+            ).model_dump(),
             depth=0,
         )
         by_uid: dict[str, ModelInstanceTree] = {root.uid: root}

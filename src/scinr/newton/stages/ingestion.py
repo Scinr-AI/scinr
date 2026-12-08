@@ -72,9 +72,7 @@ async def run_ingestion(
     t0 = time.monotonic()
 
     if documents is None and files is None and output_folder is None:
-        raise ValueError(
-            "At least one of documents, files, or output_folder must be provided."
-        )
+        raise ValueError("At least one of documents, files, or output_folder must be provided.")
 
     from scinr.newton.ingest.raw_file_check import verify_document, verify_json_file
 
@@ -93,8 +91,7 @@ async def run_ingestion(
             output_path = Path(output_folder)
             if not output_path.exists():
                 raise FileNotFoundError(
-                    f"Output folder not found: '{output_folder}'. "
-                    f"Run run_extraction() first."
+                    f"Output folder not found: '{output_folder}'. Run run_extraction() first."
                 )
             files_to_check = sorted(output_path.rglob("extract-*.json"))
             if not files_to_check:
@@ -128,14 +125,16 @@ async def run_ingestion(
             )
             for i, doc in enumerate(documents):
                 success = i not in rejected and doc.document_name in doc_names
-                doc_results.append(DocumentResult(
-                    document_name=doc.document_name,
-                    nodes_processed=1 if success else 0,
-                    nodes_failed=0 if success else 1,
-                    errors=[] if success else [
-                        rejected.get(i, f"Failed to ingest '{doc.document_name}'")
-                    ],
-                ))
+                doc_results.append(
+                    DocumentResult(
+                        document_name=doc.document_name,
+                        nodes_processed=1 if success else 0,
+                        nodes_failed=0 if success else 1,
+                        errors=[]
+                        if success
+                        else [rejected.get(i, f"Failed to ingest '{doc.document_name}'")],
+                    )
+                )
         else:
             # From disk: an explicit file list, or every extract-*.json under
             # output_folder (the same files load_folder() would pick up).
@@ -150,14 +149,16 @@ async def run_ingestion(
             for i, path in enumerate(files_to_check):
                 doc_name = path.stem.removeprefix("extract-")
                 success = i not in rejected and doc_name in doc_names
-                doc_results.append(DocumentResult(
-                    document_name=doc_name,
-                    nodes_processed=1 if success else 0,
-                    nodes_failed=0 if success else 1,
-                    errors=[] if success else [
-                        rejected.get(i, f"Failed to ingest '{path.name}'")
-                    ],
-                ))
+                doc_results.append(
+                    DocumentResult(
+                        document_name=doc_name,
+                        nodes_processed=1 if success else 0,
+                        nodes_failed=0 if success else 1,
+                        errors=[]
+                        if success
+                        else [rejected.get(i, f"Failed to ingest '{path.name}'")],
+                    )
+                )
 
     total_failed = sum(1 for r in doc_results if r.nodes_failed > 0)
     duration = time.monotonic() - t0
@@ -213,9 +214,7 @@ def preflight_check_replaces(replaces_name: str, *, tenant_id: str | None = None
             f"name={replaces_name!r} and latest=true exists. Check the document name."
         )
     if len(rows) > 1:
-        paths_str = "\n".join(
-            f"  - path={r['path']!r}, version={r['version']!r}" for r in rows
-        )
+        paths_str = "\n".join(f"  - path={r['path']!r}, version={r['version']!r}" for r in rows)
         raise PreconditionError(
             f"replaces={replaces_name!r} is ambiguous: several documents with "
             f"name={replaces_name!r} and latest=true were found:\n"

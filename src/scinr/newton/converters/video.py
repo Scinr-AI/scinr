@@ -129,7 +129,8 @@ class VideoConverter(BaseConverter):
         if with_frames and cfg.vision_llm is None:
             logger.warning(
                 "No vision_llm configured: the frames of %s are skipped and only the "
-                "transcription is kept.", source.name,
+                "transcription is kept.",
+                source.name,
             )
             with_frames = False
         if transcriber is None and not with_frames:
@@ -157,8 +158,12 @@ class VideoConverter(BaseConverter):
                 if transcriber is not None:
                     try:
                         cues = await transcribe_segment(
-                            binaries=binaries, transcriber=transcriber, source=source,
-                            segment=segment, workdir=workdir, language=cfg.media_language,
+                            binaries=binaries,
+                            transcriber=transcriber,
+                            source=source,
+                            segment=segment,
+                            workdir=workdir,
+                            language=cfg.media_language,
                         )
                         text = transcript_text(cues)
                     except Exception as exc:
@@ -169,7 +174,9 @@ class VideoConverter(BaseConverter):
                             ) from exc
                         logger.warning(
                             "Transcription of segment %s of %s failed (best_effort): %s",
-                            time_header(segment.start_ms, segment.end_ms), source.name, exc,
+                            time_header(segment.start_ms, segment.end_ms),
+                            source.name,
+                            exc,
                         )
                         missing_segments.append((segment.start_ms, segment.end_ms))
                         cues = None
@@ -178,7 +185,13 @@ class VideoConverter(BaseConverter):
                         parts.append(text)
                 if with_frames:
                     blocks, failed, last_digest = await self._frames(
-                        binaries, source, segment, workdir, cfg, last_digest, fail_fast,
+                        binaries,
+                        source,
+                        segment,
+                        workdir,
+                        cfg,
+                        last_digest,
+                        fail_fast,
                         transcript=text or None,
                     )
                     parts.extend(blocks)
@@ -213,8 +226,15 @@ class VideoConverter(BaseConverter):
         )
 
     async def _frames(
-        self, binaries, source: Path, segment: Segment, workdir: Path, cfg,
-        last_digest: str | None, fail_fast: bool, transcript: str | None = None,
+        self,
+        binaries,
+        source: Path,
+        segment: Segment,
+        workdir: Path,
+        cfg,
+        last_digest: str | None,
+        fail_fast: bool,
+        transcript: str | None = None,
     ) -> tuple[list[str], list[int], str | None]:
         """Describe the sampled frames of *segment* and store the described ones.
 
@@ -240,8 +260,13 @@ class VideoConverter(BaseConverter):
         try:
             try:
                 files = await ffmpeg.extract_frames(
-                    binaries.ffmpeg, source, segment.start_s, segment.duration_s,
-                    count, cfg.image_max_side_px, frames_dir,
+                    binaries.ffmpeg,
+                    source,
+                    segment.start_s,
+                    segment.duration_s,
+                    count,
+                    cfg.image_max_side_px,
+                    frames_dir,
                 )
             except Exception as exc:
                 # Same strategy as a failed frame: every frame planned for the
@@ -249,12 +274,13 @@ class VideoConverter(BaseConverter):
                 label = time_header(segment.start_ms, segment.end_ms)
                 if fail_fast:
                     raise ConversionError(
-                        f"Frames of segment {label} of {source.name} could not be "
-                        f"extracted: {exc}"
+                        f"Frames of segment {label} of {source.name} could not be extracted: {exc}"
                     ) from exc
                 logger.warning(
                     "Frames of segment %s of %s could not be extracted (best_effort): %s",
-                    label, source.name, exc,
+                    label,
+                    source.name,
+                    exc,
                 )
                 return [], list(range(count)), last_digest
             step_ms = (segment.end_ms - segment.start_ms) / count
@@ -304,7 +330,9 @@ class VideoConverter(BaseConverter):
                     ) from result
                 logger.warning(
                     "Frame at %s of %s could not be described (best_effort): %s",
-                    format_timestamp(time_ms), source.name, result,
+                    format_timestamp(time_ms),
+                    source.name,
+                    result,
                 )
                 failed.append(k)
                 continue

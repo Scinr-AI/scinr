@@ -104,10 +104,7 @@ class HtmlConverter(BaseConverter):
                 len(sections),
             )
 
-        pages = [
-            self._make_page(index=i, markdown=section)
-            for i, section in enumerate(sections)
-        ]
+        pages = [self._make_page(index=i, markdown=section) for i, section in enumerate(sections)]
         return IntermediateDocument(pages=pages)
 
 
@@ -180,10 +177,7 @@ def _html_table_to_markdown(table_tag) -> str:  # type: ignore[no-untyped-def]
 
     rows: list[list[str]] = []
     for tr in table_tag.find_all("tr"):
-        cells = [
-            td.get_text(separator=" ", strip=True)
-            for td in tr.find_all(["th", "td"])
-        ]
+        cells = [td.get_text(separator=" ", strip=True) for td in tr.find_all(["th", "td"])]
         if cells:
             rows.append(cells)
 

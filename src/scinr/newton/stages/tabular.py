@@ -102,10 +102,13 @@ async def run_tabular_pipeline(
     )
     from scinr.newton.tabular.agent import run_tabular_agent
     from scinr.newton.utils.theme_registry import get_theme_registry
+
     theme_registry = get_theme_registry()
 
     t0 = time.monotonic()
-    _TABULAR_EXTS = tabular_extensions if tabular_extensions is not None else {".csv", ".xlsx", ".xls"}
+    _TABULAR_EXTS = (
+        tabular_extensions if tabular_extensions is not None else {".csv", ".xlsx", ".xls"}
+    )
     input_path = Path(input_raw)
 
     if not input_path.exists():
@@ -113,8 +116,7 @@ async def run_tabular_pipeline(
 
     if files is None:
         discovered = sorted(
-            f for f in input_path.rglob("*")
-            if f.is_file() and f.suffix.lower() in _TABULAR_EXTS
+            f for f in input_path.rglob("*") if f.is_file() and f.suffix.lower() in _TABULAR_EXTS
         )
         files = [(f, i) for i, f in enumerate(discovered)]
     tabular_files = [f for f, _ in files]
@@ -132,7 +134,8 @@ async def run_tabular_pipeline(
 
     logger.info(
         "run_tabular_pipeline: found %d tabular file(s) in '%s'",
-        len(tabular_files), input_raw,
+        len(tabular_files),
+        input_raw,
     )
 
     def _file_to_doc_path(f: Path) -> tuple[str, str]:
@@ -168,19 +171,27 @@ async def run_tabular_pipeline(
                 update_mode,
             )
 
-        logger.info("run_tabular_pipeline: batch version=%d (update_mode=%s)", resolved_version, update_mode)
+        logger.info(
+            "run_tabular_pipeline: batch version=%d (update_mode=%s)", resolved_version, update_mode
+        )
 
         semaphore = asyncio.Semaphore(parallel_docs)
 
         from scinr.newton.storage.factory import get_storage
+
         try:
             _raw_file_repo, _ = get_storage()
         except Exception as exc:
-            logger.warning("Storage backend unavailable: %s. Continuing without persisting raw files.", exc)
+            logger.warning(
+                "Storage backend unavailable: %s. Continuing without persisting raw files.", exc
+            )
             from scinr.newton.storage.null import NullRawFileRepository
+
             _raw_file_repo = NullRawFileRepository()
 
-        async def _process_file(f: Path, doc_name: str, doc_path: str, index: int) -> DocumentResult:
+        async def _process_file(
+            f: Path, doc_name: str, doc_path: str, index: int
+        ) -> DocumentResult:
             def _emit(kind: str, **fields) -> None:
                 emitter.emit(
                     kind,
@@ -198,7 +209,9 @@ async def run_tabular_pipeline(
                 _emit("document_started", planned_stages=("tabular",))
                 _emit("stage_started", stage="tabular")
 
-                def _fail(error: str, nodes_processed: int = 0, nodes_failed: int = 1) -> DocumentResult:
+                def _fail(
+                    error: str, nodes_processed: int = 0, nodes_failed: int = 1
+                ) -> DocumentResult:
                     duration = time.monotonic() - file_t0
                     _emit(
                         "stage_failed",
@@ -249,7 +262,11 @@ async def run_tabular_pipeline(
                     if _raw_file_repo is not None:
                         try:
                             _content_type = decide_content_type(f.suffix.lower())
-                            folder_path_str = str(f.parent.relative_to(input_path)) if f.parent != input_path else ""
+                            folder_path_str = (
+                                str(f.parent.relative_to(input_path))
+                                if f.parent != input_path
+                                else ""
+                            )
                             raw_file_id = await _raw_file_repo.store_file(
                                 path=f,
                                 filename=f.name,
@@ -262,7 +279,8 @@ async def run_tabular_pipeline(
                         except Exception as store_exc:
                             logger.warning(
                                 "run_tabular_pipeline: failed to store raw file '%s': %s",
-                                f.name, store_exc,
+                                f.name,
+                                store_exc,
                             )
 
                     final_state = await run_tabular_agent(
@@ -279,14 +297,18 @@ async def run_tabular_pipeline(
                         scans=scans,
                     )
                 except Exception as exc:
-                    logger.exception("run_tabular_pipeline: failed to process '%s': %s", f.name, exc)
+                    logger.exception(
+                        "run_tabular_pipeline: failed to process '%s': %s", f.name, exc
+                    )
                     return _fail(str(exc))
 
                 errors = [str(e) for e in final_state.get("errors") or []]
                 tables = len(final_state.get("ingested_table_node_ids") or [])
                 if tables == 0:
                     logger.warning(
-                        "run_tabular_pipeline: '%s' wrote no table: %s", f.name, errors,
+                        "run_tabular_pipeline: '%s' wrote no table: %s",
+                        f.name,
+                        errors,
                     )
                     return _fail(
                         "; ".join(errors) or "no table was written",
@@ -303,7 +325,9 @@ async def run_tabular_pipeline(
                 )
                 if errors:
                     logger.warning(
-                        "run_tabular_pipeline: '%s' completed with errors: %s", f.name, errors,
+                        "run_tabular_pipeline: '%s' completed with errors: %s",
+                        f.name,
+                        errors,
                     )
                     _emit(
                         "document_finished",
@@ -328,15 +352,21 @@ async def run_tabular_pipeline(
 
         for i, result in enumerate(results):
             if isinstance(result, BaseException):
-                doc_results.append(DocumentResult(
-                    document_name=file_infos[i][0], nodes_processed=0, nodes_failed=1,
-                    errors=[str(result) or type(result).__name__],
-                ))
+                doc_results.append(
+                    DocumentResult(
+                        document_name=file_infos[i][0],
+                        nodes_processed=0,
+                        nodes_failed=1,
+                        errors=[str(result) or type(result).__name__],
+                    )
+                )
             else:
                 doc_results.append(result)
 
         written = sum(1 for r in doc_results if r.nodes_processed > 0)
-        logger.info("run_tabular_pipeline: complete. %d/%d file(s) written.", written, len(tabular_files))
+        logger.info(
+            "run_tabular_pipeline: complete. %d/%d file(s) written.", written, len(tabular_files)
+        )
 
     total_failed = sum(r.nodes_failed for r in doc_results)
     duration = time.monotonic() - t0
