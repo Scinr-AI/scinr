@@ -142,6 +142,3 @@ def build_extraction_prompt(
 # For family-specific constants import directly from system_prompt_claude.py
 # or system_prompt_generic.py.
 # New code should call build_extraction_prompt(theme_section) after configure().
-from scinr.newton.prompts.system_prompt_generic import (  # noqa: E402
-    DOCUMENT_STRUCTURE_EXTRACTION_PROMPT,
-)

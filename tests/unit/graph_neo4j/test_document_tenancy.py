@@ -255,7 +255,11 @@ class TestDerivedUidsDifferPerTenant:
             driver = _AsyncDriver(respond)
             _use_async_driver(monkeypatch, driver)
             await get_graph_store().annotation.write_manual_annotation(
-                "doc", "SomeModel", tenant_id=tenant, doc_path="Folder/Sub/doc"
+                "doc",
+                "SomeModel",
+                tenant_id=tenant,
+                doc_path="Folder/Sub/doc",
+                catalog_tenant_id="__global__",
             )
             return [p["uid"] for q, p in driver.calls if "CREATE (md:ModelDecision" in q]
 

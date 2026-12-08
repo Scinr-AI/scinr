@@ -46,6 +46,8 @@ def test_tenant_values_are_checked_before_connecting() -> None:
         grant_tenant_access(POSTGRES, "role_a", "")
     with pytest.raises(ValueError, match="reserved"):
         grant_tenant_access(POSTGRES, "role_a", "*")
+    with pytest.raises(ValueError, match="global catalog"):
+        grant_tenant_access(POSTGRES, "role_a", "__global__")
 
 
 def test_enable_rls_needs_a_runtime_role() -> None:

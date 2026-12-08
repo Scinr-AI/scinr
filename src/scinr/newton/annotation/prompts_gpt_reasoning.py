@@ -82,6 +82,7 @@ Return ONLY the JSON AnnotationDecision object. Respond directly. Start your res
 
 # ─── Builder functions ────────────────────────────────────────────────────────
 
+
 def build_theme_classification_prompt(
     themes_block: str,
     document_name: str = "",
@@ -93,19 +94,17 @@ def build_theme_classification_prompt(
         lines.append(f"Document: {document_name}")
     if theme_histogram:
         lines.append(f"Recent classifications: {theme_histogram}")
-    document_context = (
-        "---\n" + "\n".join(lines) + "\n---\n"
-        if lines else ""
-    )
+    document_context = "---\n" + "\n".join(lines) + "\n---\n" if lines else ""
     return THEME_CLASSIFICATION_PROMPT_TEMPLATE.format(
         themes_block=themes_block,
         document_context=document_context,
     )
 
 
-def build_annotation_decision_prompt(theme_node: "ThemeNode") -> str:
+def build_annotation_decision_prompt(theme_node: ThemeNode) -> str:
     """Build the annotation decision prompt for OpenAI reasoning models."""
     from scinr.newton.utils.theme_registry import get_theme_registry
+
     theme_registry = get_theme_registry()
     catalog_block = theme_registry.build_catalog_block(theme_node)
     return DECISION_PROMPT_TEMPLATE.format(catalog_block=catalog_block)

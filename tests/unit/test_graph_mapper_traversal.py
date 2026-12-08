@@ -48,6 +48,15 @@ class _RecordingSink:
         return [c[0] for c in self.calls]
 
 
+@pytest.fixture(autouse=True)
+def _global_catalog(monkeypatch):
+    """Every class is global: the registry is not built (it needs a configuration)."""
+    registry = SimpleNamespace(
+        catalog_tenant_for_class=lambda name: "__global__", theme_for_class=lambda name: None
+    )
+    monkeypatch.setattr("scinr.newton.utils.theme_registry.get_theme_registry", lambda: registry)
+
+
 @pytest.fixture
 def sink_factory():
     holder: dict[str, _RecordingSink] = {}
@@ -148,8 +157,8 @@ async def test_extraction_emission_order_and_arguments(sink_factory):
     assert args[5] == _PROV
     # Primary first, then the complementary model that was actually returned.
     assert [(c[1], c[2]) for c in calls["link_catalog_model"]] == [
-        (("er", "_Root"), {"primary": True}),
-        (("er", "_Complementary"), {"primary": False}),
+        (("er", "__global__", "_Root"), {"primary": True}),
+        (("er", "__global__", "_Complementary"), {"primary": False}),
     ]
     # Keyed sub-model: deterministic uid with the stored tenant, not in a list.
     _, args, _ = calls["merge_keyed_instance"][0]
@@ -180,6 +189,40 @@ async def test_extraction_emission_order_and_arguments(sink_factory):
     # Field relationships are the last thing emitted.
     assert sink.names()[-1] == "link_field_relationship"
     assert calls["link_field_relationship"][0][1][2] == "NEXT"
+
+
+async def test_extraction_result_of_a_spec_theme_model_carries_the_trace(sink_factory, monkeypatch):
+    theme = SimpleNamespace(path="acme/t", spec_hash="h3")
+    registry = SimpleNamespace(
+        catalog_tenant_for_class=lambda name: "acme",
+        theme_for_class=lambda name: theme,
+        theme_version=lambda path: 3,
+    )
+    monkeypatch.setattr("scinr.newton.utils.theme_registry.get_theme_registry", lambda: registry)
+    sink = sink_factory(_RAW)
+
+    await write_extraction_subgraph(
+        "n", _Complementary(text="t"), "_Complementary", [], "doc", "er"
+    )
+
+    [(_, _, kwargs)] = [c for c in sink.calls if c[0] == "create_extraction_result"]
+    assert kwargs == {"theme_path": "acme/t", "theme_version": 3, "spec_hash": "h3"}
+
+
+async def test_extraction_result_of_a_built_in_model_has_no_trace(sink_factory, monkeypatch):
+    theme = SimpleNamespace(path="pharma", spec_hash=None)
+    registry = SimpleNamespace(
+        catalog_tenant_for_class=lambda name: "__global__", theme_for_class=lambda name: theme
+    )
+    monkeypatch.setattr("scinr.newton.utils.theme_registry.get_theme_registry", lambda: registry)
+    sink = sink_factory(_RAW)
+
+    await write_extraction_subgraph(
+        "n", _Complementary(text="t"), "_Complementary", [], "doc", "er"
+    )
+
+    [(_, _, kwargs)] = [c for c in sink.calls if c[0] == "create_extraction_result"]
+    assert kwargs == {}
 
 
 async def test_provenance_comes_after_the_node_check_and_before_any_write(sink_factory):

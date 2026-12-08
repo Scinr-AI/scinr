@@ -37,7 +37,7 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from scinr.newton.exceptions import ScopeError
-from scinr.newton.utils.tenancy import PUBLIC_TENANT
+from scinr.newton.utils.tenancy import GLOBAL_CATALOG_TENANT, PUBLIC_TENANT
 
 #: How the provenance of a node is stored, which decides the predicate:
 #:  * ``"scalar"``      – ``job_id`` / ``created_by_user_id`` (one value per node)
@@ -68,6 +68,32 @@ class Scope:
     #: Kept only for the single-anchor shadowing rule (a tenant's document
     #: shadows the public one at the same path).
     include_public: bool = False
+
+    @property
+    def catalog_tenants(self) -> tuple[str, ...] | None:
+        """The tenants of the catalog this scope reads: ``None`` (all of them) without a tenant
+        filter, else the global catalog and the one of each tenant (``"__public__"`` has none)."""
+        if self.tenants is None:
+            return None
+        return (GLOBAL_CATALOG_TENANT, *(t for t in self.tenants if t != PUBLIC_TENANT))
+
+    def catalog_clauses(self, alias: str, *, include_inactive: bool = True) -> list[str]:
+        """Cypher predicates on a catalog node: the tenants it may belong to and, unless
+        *include_inactive*, ``active``. ``coalesce`` reads a node written before the catalog had
+        a tenant (or an ``active``) as global (and active)."""
+        out: list[str] = []
+        if self.catalog_tenants is not None:
+            out.append(
+                f"coalesce({alias}.tenant_id, '{GLOBAL_CATALOG_TENANT}') IN $scope_catalog_tenants"
+            )
+        if not include_inactive:
+            out.append(f"coalesce({alias}.active, true)")
+        return out
+
+    def catalog_params(self) -> dict[str, Any]:
+        """Query parameters for :meth:`catalog_clauses`."""
+        tenants = self.catalog_tenants
+        return {} if tenants is None else {"scope_catalog_tenants": list(tenants)}
 
     @property
     def is_unfiltered(self) -> bool:
@@ -113,9 +139,7 @@ class Scope:
                 out.append(f"{alias}.job_id IN $scope_job_ids")
         return out
 
-    def clauses(
-        self, alias: str, kind: ScopeKind = "scalar", *, tenant: bool = True
-    ) -> list[str]:
+    def clauses(self, alias: str, kind: ScopeKind = "scalar", *, tenant: bool = True) -> list[str]:
         """``WHERE`` fragments for *alias*; parameters come from :meth:`params`."""
         out: list[str] = []
         if tenant:
@@ -153,6 +177,11 @@ def make_scope(
     elif not isinstance(tenant_id, str) or tenant_id == "":
         raise ScopeError(
             "tenant_id must be a non-empty string, '__public__' or None (None = all tenants)"
+        )
+    elif tenant_id == GLOBAL_CATALOG_TENANT:
+        raise ScopeError(
+            f"tenant_id {GLOBAL_CATALOG_TENANT!r} is reserved for the global catalog; "
+            "it cannot be a scope"
         )
     elif tenant_id == PUBLIC_TENANT:
         tenants = (PUBLIC_TENANT,)

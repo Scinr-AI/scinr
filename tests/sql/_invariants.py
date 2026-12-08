@@ -1,5 +1,5 @@
 """
-tests/sql/_invariants.py -- Invariants I1, I2, I3 and I5 (plus ``_document_key`` consistency) of the SQL data model.
+tests/sql/_invariants.py -- Invariants I1, I2, I3, I5 and I6 (plus ``_document_key`` consistency) of the SQL data model.
 
 Each function takes the URL (and the Postgres schema) of a database, reads it with an engine of
 its own and raises ``AssertionError`` with a message that names the offenders. The contract
@@ -97,6 +97,46 @@ def edge_tenants_consistent(url: str, schema: str | None = None) -> None:
         _fail("relationships with inconsistent tenant (type, edge tenant, end tenants)", offenders)
 
 
+def catalog_tenants_consistent(url: str, schema: str | None = None) -> None:
+    """I6: data points only at the global catalog or at its own tenant's, and a relationship
+    between catalog nodes never joins two tenants and carries the tenant of its non-global end."""
+    global_tenant = "__global__"
+    with reader(url, schema) as connection:
+        tenant_of: dict[tuple[str, str], str] = {}
+        for label in CATALOG_LABELS:
+            table = tables.metadata.tables[LABEL_TABLE[label]]
+            for key, tenant in connection.execute(
+                sa.select(table.c[KEY_COLUMN[label]], table.c.tenant_id)
+            ):
+                tenant_of[(label, key)] = tenant
+        offenders: list[Any] = []
+        for row in connection.execute(sa.select(tables.edges)).mappings():
+            end = (row["dst_label"], row["dst_key"])
+            if end in tenant_of and tenant_of[end] not in (global_tenant, row["tenant_id"]):
+                offenders.append(
+                    ("data -> other tenant's catalog", row["type"], row["tenant_id"], end)
+                )
+        for row in connection.execute(sa.select(tables.catalog_edges)).mappings():
+            ends = {
+                tenant_of[end]
+                for end in ((row["src_label"], row["src_key"]), (row["dst_label"], row["dst_key"]))
+                if end in tenant_of
+            }
+            expected = ends - {global_tenant}
+            if len(expected) > 1 or row["tenant_id"] != (next(iter(expected), global_tenant)):
+                offenders.append(
+                    ("catalog edge tenant", row["type"], row["tenant_id"], sorted(ends))
+                )
+            if (
+                tenant_of.get((row["src_label"], row["src_key"])) == global_tenant
+                and tenant_of.get((row["dst_label"], row["dst_key"]), global_tenant)
+                != global_tenant
+            ):
+                offenders.append(("global -> tenant", row["type"], row["src_key"], row["dst_key"]))
+    if offenders:
+        _fail("catalog tenant inconsistencies", offenders)
+
+
 def _null_paths(value: Any, path: str = "") -> list[str]:
     if value is None:
         return [path or "<root>"]
@@ -171,5 +211,6 @@ def check_all(url: str, schema: str | None = None) -> None:
     no_dangling_edges(url, schema)
     no_catalog_to_data_edges(url, schema)
     edge_tenants_consistent(url, schema)
+    catalog_tenants_consistent(url, schema)
     no_null_props(url, schema)
     document_keys_consistent(url, schema)

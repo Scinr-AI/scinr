@@ -8,6 +8,7 @@ from typing import Any
 import sqlalchemy as sa
 
 from scinr.newton.exceptions import NavigationError
+from scinr.newton.graph.identity import decode_key, encode_key
 from scinr.newton.ingest.nodes import ROLE_TO_LABEL
 from scinr.newton.navigation import _map
 from scinr.newton.navigation.models import (
@@ -21,10 +22,16 @@ from scinr.newton.navigation.models import (
     RoleStat,
     ThemeRef,
 )
-from scinr.newton.navigation.scope import Scope, make_scope, resolve_selector
+from scinr.newton.navigation.scope import (
+    Scope,
+    hide_shadowed_globals,
+    make_scope,
+    resolve_selector,
+)
 from scinr.newton.navigation.sql._common import _SqlRuntime
 from scinr.newton.sql import tables as T
 from scinr.newton.sql.names import LABEL_TABLE
+from scinr.newton.utils.tenancy import GLOBAL_CATALOG_TENANT
 
 #: Labels that carry ``tenant_id`` (and how they store their provenance) — the ones a scoped
 #: :meth:`get_graph_summary` counts.
@@ -40,7 +47,7 @@ _SCOPED_LABELS: tuple[tuple[str, str], ...] = (
     ("LabeledEntity", "array"),
     ("Entity", "array"),
 )
-#: Global catalogue labels (no tenant): reported unfiltered.
+#: Catalogue labels: counted by the tenants of the scope plus the global catalogue.
 _CATALOG_LABELS: tuple[str, ...] = ("CatalogModel", "ModelField", "EntityLabel", "Theme")
 
 #: Relationship types of the catalogue that ``_catalog_relations`` does not report.
@@ -51,33 +58,59 @@ _SAMPLE_SIZE = 500
 _STRUCTURE_EDGES = ("HAS_STRUCTURE", "HAS_CHILD")
 
 
+def _catalog_name(label: str, key: str) -> str:
+    """The name of a catalogue node from its ``_key`` (a model's name, an entity label)."""
+    return decode_key(label, key)["name" if label == "CatalogModel" else "label"]
+
+
+def _model_keys_of(models: Sequence[CatalogModelRef]) -> set[str]:
+    return {encode_key("CatalogModel", {"tenant_id": m.tenant_id, "name": m.name}) for m in models}
+
+
 class _IntrospectionMixin(_SqlRuntime):
     async def _catalog_model_refs(
-        self, include_fields: bool, conditions: Sequence[Any] = ()
+        self,
+        include_fields: bool,
+        conditions: Sequence[Any] = (),
+        *,
+        sc: Scope,
+        include_inactive: bool = True,
     ) -> list[CatalogModelRef]:
-        """``catalog_models`` rows (optionally filtered by *conditions* on that table)."""
+        """``catalog_models`` rows (optionally filtered by *conditions* on that table).
+
+        Within a tenant filter, a tenant's model hides the global one with the same name (after
+        the ``active`` filter).
+        """
         cm = T.catalog_models
         rows = await self._read(
-            sa.select(cm).where(*conditions).order_by(self._dl.order_text(cm.c.name))
+            sa.select(cm)
+            .where(
+                *self._catalog_conditions(cm, sc, include_inactive=include_inactive), *conditions
+            )
+            .order_by(self._dl.order_text(cm.c.name), cm.c.tenant_id)
         )
         if not include_fields:
-            return [_map.catalog_model_ref(self._node("catalog_models", r)) for r in rows]
-        names = [r["name"] for r in rows]
-        fields = await self._fields_by_model(names)
-        themes = await self._themes_by_model(names)
-        return [
+            refs = [_map.catalog_model_ref(self._node("catalog_models", r)) for r in rows]
+            return hide_shadowed_globals(refs, sc)
+        keys = [r["_key"] for r in rows]
+        fields = await self._fields_by_model(keys, sc, include_inactive)
+        themes = await self._themes_by_model(keys, sc, include_inactive)
+        refs = [
             _map.catalog_model_ref(
                 self._node("catalog_models", r),
-                fields=fields.get(r["name"], []),
-                themes=themes.get(r["name"], []),
+                fields=fields.get(r["_key"], []),
+                themes=themes.get(r["_key"], []),
             )
             for r in rows
         ]
+        return hide_shadowed_globals(refs, sc)
 
-    async def _fields_by_model(self, names: list[str]) -> dict[str, list[dict[str, Any]]]:
-        """The ``HAS_FIELD`` fields of each model: the field's properties plus the ``required``
-        and ``description`` of the relationship, in creation order."""
-        if not names:
+    async def _fields_by_model(
+        self, keys: list[str], sc: Scope, include_inactive: bool
+    ) -> dict[str, list[dict[str, Any]]]:
+        """The ``HAS_FIELD`` fields of each model (by its ``_key``): the field's properties plus
+        the ``required`` and ``description`` of the relationship, in creation order."""
+        if not keys:
             return {}
         link, mf = T.catalog_edges, T.model_fields
         stmt = (
@@ -86,8 +119,9 @@ class _IntrospectionMixin(_SqlRuntime):
             .where(
                 link.c.type == "HAS_FIELD",
                 link.c.src_label == "CatalogModel",
-                link.c.src_key.in_(names),
+                link.c.src_key.in_(keys),
                 link.c.dst_label == "ModelField",
+                *self._catalog_conditions(mf, sc, include_inactive=include_inactive),
             )
             .order_by(link.c.id)
         )
@@ -103,23 +137,28 @@ class _IntrospectionMixin(_SqlRuntime):
                     "is_instance_key": field.get("is_instance_key"),
                     "required": edge.get("required"),
                     "description": edge.get("description"),
+                    "tenant_id": field.get("tenant_id"),
+                    "active": field.get("active"),
                 }
             )
         return out
 
-    async def _themes_by_model(self, names: list[str]) -> dict[str, list[str]]:
-        if not names:
+    async def _themes_by_model(
+        self, keys: list[str], sc: Scope, include_inactive: bool
+    ) -> dict[str, list[str]]:
+        if not keys:
             return {}
         link, th = T.catalog_edges, T.themes
         name = self._dl.json_text(th.c.props, "name")
         stmt = (
             sa.select(link.c.src_key.label("_model"), name.label("name"))
-            .select_from(link.join(th, th.c.path == link.c.dst_key))
+            .select_from(link.join(th, th.c._key == link.c.dst_key))
             .where(
                 link.c.type == "BELONGS_TO_THEME",
                 link.c.src_label == "CatalogModel",
-                link.c.src_key.in_(names),
+                link.c.src_key.in_(keys),
                 link.c.dst_label == "Theme",
+                *self._catalog_conditions(th, sc, include_inactive=include_inactive),
             )
             .order_by(link.c.id)
         )
@@ -130,31 +169,56 @@ class _IntrospectionMixin(_SqlRuntime):
                 themes.append(row["name"])
         return out
 
-    async def _catalog_relations(self) -> list[CatalogRelation]:
-        """The declared relationships between ``CatalogModel`` / ``EntityLabel`` nodes."""
+    async def _model_keys(self, model_class: str, sc: Scope) -> list[str]:
+        """The ``_key`` of the catalogue model called *model_class* that the scope reads: the
+        tenant's own when it has one, else the global one (every one without a tenant filter)."""
+        cm = T.catalog_models
+        rows = await self._read(
+            sa.select(cm.c._key, cm.c.tenant_id).where(
+                cm.c.name == model_class, *self._catalog_conditions(cm, sc)
+            )
+        )
+        if sc.catalog_tenants is not None:
+            own = [r for r in rows if r["tenant_id"] != GLOBAL_CATALOG_TENANT]
+            rows = own or rows
+        return [r["_key"] for r in rows]
+
+    async def _catalog_relations(
+        self, sc: Scope, visible_models: set[str] | None = None
+    ) -> list[CatalogRelation]:
+        """The declared relationships between ``CatalogModel`` / ``EntityLabel`` nodes that the
+        scope reads. With *visible_models* (the ``_key`` of the models the caller shows), a
+        relationship with another model at one end is left out."""
         link = T.catalog_edges
         kinds = ("CatalogModel", "EntityLabel")
+        tenants = sc.catalog_tenants
         rows = await self._read(
             sa.select(link)
             .where(
                 link.c.src_label.in_(kinds),
                 link.c.dst_label.in_(kinds),
                 link.c.type.not_in(_CATALOG_STRUCTURE_TYPES),
+                *([link.c.tenant_id.in_(tenants)] if tenants is not None else []),
             )
             .order_by(link.c.id)
         )
+
+        def shown(label: str, key: str) -> bool:
+            return visible_models is None or label != "CatalogModel" or key in visible_models
+
         return [
             _map.catalog_relation(
                 {
                     "source_kind": r["src_label"],
-                    "source": r["src_key"],
+                    "source": _catalog_name(r["src_label"], r["src_key"]),
                     "rel_type": r["type"],
                     "props": r["props"] or {},
                     "target_kind": r["dst_label"],
-                    "target": r["dst_key"],
+                    "target": _catalog_name(r["dst_label"], r["dst_key"]),
                 }
             )
             for r in rows
+            if shown(r["src_label"], r["src_key"]) and shown(r["dst_label"], r["dst_key"])
         ]
 
     def _present_in_scope(
@@ -185,7 +249,7 @@ class _IntrospectionMixin(_SqlRuntime):
             matched.c.src_label == "ModelDecision",
             matched.c.src_key == md.c.uid,
             matched.c.dst_label == "CatalogModel",
-            matched.c.dst_key == cm.c.name,
+            matched.c.dst_key == cm.c._key,
             *self._scope(md, sc, "scalar"),
         )
         complementary = sa.exists().where(
@@ -197,7 +261,7 @@ class _IntrospectionMixin(_SqlRuntime):
             refers.c.src_label == "ComplementaryMatch",
             refers.c.src_key == has_match.c.dst_key,
             refers.c.dst_label == "CatalogModel",
-            refers.c.dst_key == cm.c.name,
+            refers.c.dst_key == cm.c._key,
             *self._scope(md, sc, "scalar"),
         )
         return sa.or_(primary, complementary)
@@ -214,24 +278,54 @@ class _IntrospectionMixin(_SqlRuntime):
             return sa.or_(self._model_extracted_in_scope(sc), self._model_annotated_in_scope(sc))
         raise NavigationError(f"unknown presence: {presence!r}")
 
-    async def _entity_labels(self, conditions: Sequence[Any] = ()) -> list[str]:
+    async def _entity_labels(self, sc: Scope, conditions: Sequence[Any] = ()) -> list[str]:
+        """The entity labels the scope reads, by name (a label of two tenants is listed once)."""
         el = T.entity_labels
         rows = await self._read(
-            sa.select(el.c.label).where(*conditions).order_by(self._dl.order_text(el.c.label))
+            sa.select(el.c.label)
+            .where(*self._catalog_conditions(el, sc), *conditions)
+            .order_by(self._dl.order_text(el.c.label))
         )
-        return [r["label"] for r in rows if r["label"]]
+        return list(dict.fromkeys(r["label"] for r in rows if r["label"]))
 
-    async def list_catalog_models(self, *, include_fields: bool = False) -> list[CatalogModelRef]:
+    async def list_catalog_models(
+        self,
+        *,
+        include_fields: bool = False,
+        include_inactive: bool = False,
+        tenant_id: str | None = None,
+        include_public: bool = False,
+        created_by_user_id: str | Sequence[str] | None = None,
+        job_id: str | Sequence[str] | None = None,
+    ) -> list[CatalogModelRef]:
         """The catalogue models, by name."""
-        return await self._catalog_model_refs(include_fields)
+        sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
+        return await self._catalog_model_refs(
+            include_fields, sc=sc, include_inactive=include_inactive
+        )
 
     async def get_catalog_graph(
-        self, *, include_fields: bool = True, include_relationships: bool = True
+        self,
+        *,
+        include_fields: bool = True,
+        include_relationships: bool = True,
+        include_inactive: bool = False,
+        tenant_id: str | None = None,
+        include_public: bool = False,
+        created_by_user_id: str | Sequence[str] | None = None,
+        job_id: str | Sequence[str] | None = None,
     ) -> CatalogGraph:
         """The whole catalogue: models, entity labels and declared relationships."""
-        models = await self.list_catalog_models(include_fields=include_fields)
-        entity_labels = await self._entity_labels()
-        relationships = await self._catalog_relations() if include_relationships else []
+        sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
+        models = await self._catalog_model_refs(
+            include_fields, sc=sc, include_inactive=include_inactive
+        )
+        entity_labels = await self._entity_labels(sc)
+        relationships = (
+            await self._catalog_relations(sc, _model_keys_of(models))
+            if include_relationships
+            else []
+        )
         return CatalogGraph(
             raw={"models": len(models), "relationships": len(relationships)},
             models=models,
@@ -256,14 +350,14 @@ class _IntrospectionMixin(_SqlRuntime):
         if model_classes is not None and not model_classes:
             return []
         cm = T.catalog_models
-        conditions: list[sa.ColumnElement[bool]] = []
+        conditions: list[sa.ColumnElement[bool]] = self._catalog_conditions(cm, sc)
         if model_classes is not None:
             conditions.append(cm.c.name.in_(list(model_classes)))
         conditions.append(present)
         rows = await self._read(
             sa.select(cm.c.name).where(*conditions).order_by(self._dl.order_text(cm.c.name))
         )
-        return [r["name"] for r in rows]
+        return list(dict.fromkeys(r["name"] for r in rows))
 
     async def get_catalog_graph_in_use(
         self,
@@ -279,11 +373,11 @@ class _IntrospectionMixin(_SqlRuntime):
         """The part of the catalogue that is present in the scope."""
         sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
         models = await self._catalog_model_refs(
-            include_fields, [self._model_present_in_scope(sc, presence)]
+            include_fields, [self._model_present_in_scope(sc, presence)], sc=sc
         )
         el, le = T.entity_labels, T.labeled_entities
         entity_labels = await self._entity_labels(
-            [self._present_in_scope(le, le.c.label, el.c.label, "array", sc)]
+            sc, [self._present_in_scope(le, le.c.label, el.c.label, "array", sc)]
         )
         relationships: list[CatalogRelation] = []
         if include_relationships:
@@ -295,7 +389,7 @@ class _IntrospectionMixin(_SqlRuntime):
 
             relationships = [
                 r
-                for r in await self._catalog_relations()
+                for r in await self._catalog_relations(sc, _model_keys_of(models))
                 if kept(r.source, r.source_kind) and kept(r.target, r.target_kind)
             ]
         return CatalogGraph(
@@ -369,18 +463,19 @@ class _IntrospectionMixin(_SqlRuntime):
     ) -> dict[str, list[str]]:
         """Declared fields of a model and the properties observed on its instances.
 
-        ``declared`` comes from the (global) catalogue; ``observed`` is sampled only from
+        ``declared`` comes from the catalogue the scope reads (the tenant's model, else the global one); ``observed`` is sampled only from
         (up to 500 of) the instances inside the scope.
         """
         sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
         link, mf, mi = T.catalog_edges, T.model_fields, T.model_instances
+        model_keys = await self._model_keys(model_class, sc)
         declared_rows = await self._read(
             sa.select(mf.c.name)
             .select_from(link.join(mf, mf.c._key == link.c.dst_key))
             .where(
                 link.c.type == "HAS_FIELD",
                 link.c.src_label == "CatalogModel",
-                link.c.src_key == model_class,
+                link.c.src_key.in_(model_keys),
                 link.c.dst_label == "ModelField",
             )
         )
@@ -425,10 +520,23 @@ class _IntrospectionMixin(_SqlRuntime):
         )
         return [_map.role_stat(r) for r in rows if r["role"]]
 
-    async def list_themes(self) -> list[ThemeRef]:
+    async def list_themes(
+        self,
+        *,
+        include_inactive: bool = False,
+        tenant_id: str | None = None,
+        include_public: bool = False,
+        created_by_user_id: str | Sequence[str] | None = None,
+        job_id: str | Sequence[str] | None = None,
+    ) -> list[ThemeRef]:
         """The catalogue themes (or, without any, the distinct themes of the nodes)."""
+        sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
         th, sn = T.themes, T.structure_nodes
-        rows = await self._read(sa.select(th).order_by(self._dl.order_text(th.c.path)))
+        rows = await self._read(
+            sa.select(th)
+            .where(*self._catalog_conditions(th, sc, include_inactive=include_inactive))
+            .order_by(self._dl.order_text(th.c.path), th.c.tenant_id)
+        )
         if rows:
             return [_map.theme_ref(self._node("themes", r)) for r in rows]
         # Fallback: distinct StructureNode.theme values.
@@ -565,10 +673,11 @@ class _IntrospectionMixin(_SqlRuntime):
             for r in rows:
                 rel_counts[r["type"]] = rel_counts.get(r["type"], 0) + int(r["c"])
         for label in _CATALOG_LABELS:
+            table = T.metadata.tables[LABEL_TABLE[label]]
             rec = await self._read_one(
-                sa.select(sa.func.count().label("c")).select_from(
-                    T.metadata.tables[LABEL_TABLE[label]]
-                )
+                sa.select(sa.func.count().label("c"))
+                .select_from(table)
+                .where(*self._catalog_conditions(table, sc))
             )
             count = int((rec or {}).get("c", 0) or 0)
             if count:

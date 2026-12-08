@@ -31,6 +31,7 @@ import sqlalchemy as sa
 from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
+from scinr.newton.graph._catalog_guard import catalog_edge_tenant, checked_data_link
 from scinr.newton.graph.base import RestoreOps, RestoreWriter
 from scinr.newton.graph.sql import _common as c
 from scinr.newton.graph.sql._shared import (
@@ -248,8 +249,8 @@ async def _merge_nodes(
 async def _tenants(
     connection: AsyncConnection, label: str, keys: Iterable[str]
 ) -> dict[str, str | None]:
-    """``{key: tenant_id}`` of the existing nodes of *label* among *keys* (``None`` for
-    catalog nodes, which have no tenant)."""
+    """``{key: tenant_id}`` of the existing nodes of *label* among *keys* (a catalog node's
+    tenant is ``'__global__'`` or its organization)."""
     target, key_column = c.table(label), c.key_column(label)
     tenant = target.c.tenant_id if "tenant_id" in target.c else sa.null()
     found: dict[str, str | None] = {}
@@ -302,7 +303,7 @@ async def _create_relationships(
                 .returning(c.key_column(to_label))
             )
             nodes_created += len((await connection.execute(statement)).all())
-        targets: dict[str, str | None] = dict.fromkeys(missing)
+        targets: dict[str, str | None] = {k: key.get("tenant_id") for k, key in missing.items()}
     else:
         targets = await _tenants(connection, to_label, (w[2] for w in wanted))
 
@@ -310,7 +311,13 @@ async def _create_relationships(
     for src_key, _, dst_key, props in wanted:
         if dst_key not in targets:
             continue
-        tenant = sources[src_key] if sources[src_key] is not None else targets[dst_key]
+        if is_catalog(from_label):
+            tenant = catalog_edge_tenant(sources[src_key], targets[dst_key])
+        elif is_catalog(to_label):
+            checked_data_link(targets[dst_key], sources[src_key])
+            tenant = sources[src_key]
+        else:
+            tenant = sources[src_key] if sources[src_key] is not None else targets[dst_key]
         table, edge = c.edge_row(
             rel_type, from_label, src_key, to_label, dst_key, tenant=tenant, props=props
         )

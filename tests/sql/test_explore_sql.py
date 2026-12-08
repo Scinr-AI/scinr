@@ -15,6 +15,7 @@ from scinr.newton.exceptions import NavigationError
 from scinr.newton.navigation.sql.navigator import SqlGraphNavigator
 from scinr.newton.sql import tables as T
 from scinr.newton.sql.engine import get_sync_engine
+from scinr.newton.sql.keys import encode_key
 
 TENANT = "t"
 
@@ -64,7 +65,12 @@ async def nav(sql_backend):
     await navigator.connect()
     with get_sync_engine().begin() as c:
         for stmt in (
-            T.catalog_models.insert().values(name="Drug", props={"selectable": True}),
+            T.catalog_models.insert().values(
+                _key=encode_key("CatalogModel", {"tenant_id": "__global__", "name": "Drug"}),
+                tenant_id="__global__",
+                name="Drug",
+                props={"selectable": True},
+            ),
             _mi("d1", "Drug", ["j1"], {"name": "Aspirin", "dose": "100 mg"}),
             _mi("d2", "Drug", ["j1"], {}),  # empty
             _mi("d3", "Drug", ["j2"], {"name": "Placebo"}),  # placeholder (not extracted)
@@ -106,7 +112,9 @@ async def test_summarize_model_classes(nav) -> None:
 
 async def test_summarize_model_instance_links(nav) -> None:
     rows = await nav.summarize_model_instance_links(**BOOK, **KW)
-    got = [(r.from_class, r.rel_type, r.to_class, r.links, r.to_empty, r.from_to_empty) for r in rows]
+    got = [
+        (r.from_class, r.rel_type, r.to_class, r.links, r.to_empty, r.from_to_empty) for r in rows
+    ]
     assert got == [
         ("Drug", "MADE_BY", "Company", 2, 0, 0),
         ("Company", "RELATED", "Drug", 1, 1, 1),
@@ -139,9 +147,9 @@ async def test_get_model_instance_links(nav) -> None:
 
 async def test_extraction_links_and_keys(nav) -> None:
     rows = await nav.get_extraction_links(**KW)
-    assert [(r.source.properties.get("uid") or r.source.uid, r.rel_type, r.target.uid) for r in rows] == [
-        ("er1", "EXTRACTED", "d1")
-    ]
+    assert [
+        (r.source.properties.get("uid") or r.source.uid, r.rel_type, r.target.uid) for r in rows
+    ] == [("er1", "EXTRACTED", "d1")]
     assert "embedding" not in rows[0].source.properties
     assert len(await nav.get_extraction_links(field_contains=[("name", "Asp")], **KW)) == 1
     assert await nav.get_extraction_links(field_contains=[("name", "zzz")], **KW) == []
@@ -162,17 +170,24 @@ async def test_get_model_instances_in_documents(nav) -> None:
 async def test_search_model_instances(nav) -> None:
     hits = await nav.search_model_instances("aspir", **BOOK, **KW)
     assert [(h.instance.uid, h.field) for h in hits] == [("d1", "name")]
-    assert [(h.instance.uid, h.field) for h in await nav.search_model_instances("c1", **BOOK, **KW)] == [
-        ("c1", "uid")
-    ]
-    assert await nav.search_model_instances("aspir", ignore_keys=["name", "tenant_id", "job_ids", "created_by_user_ids"], **KW) == []
+    assert [
+        (h.instance.uid, h.field) for h in await nav.search_model_instances("c1", **BOOK, **KW)
+    ] == [("c1", "uid")]
+    assert (
+        await nav.search_model_instances(
+            "aspir", ignore_keys=["name", "tenant_id", "job_ids", "created_by_user_ids"], **KW
+        )
+        == []
+    )
     with pytest.raises(NavigationError):
         await nav.search_model_instances("", **KW)
 
 
 async def test_list_model_instance_field_keys(nav) -> None:
     assert await nav.list_model_instance_field_keys("Drug", **BOOK, **KW) == ["dose", "name"]
-    assert await nav.list_model_instance_field_keys("Drug", ignore_keys=["dose", "tenant_id", "job_ids", "created_by_user_ids"], **KW) == ["name"]
+    assert await nav.list_model_instance_field_keys(
+        "Drug", ignore_keys=["dose", "tenant_id", "job_ids", "created_by_user_ids"], **KW
+    ) == ["name"]
     assert await nav.list_model_instance_field_keys("Drug", sample_limit=0, **KW) == []
 
 

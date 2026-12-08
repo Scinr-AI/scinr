@@ -23,10 +23,18 @@ On the write side ``None`` and ``"__public__"`` are the same thing (public):
 stored value is exposed as is (``"__public__"`` included), so that ``None`` is
 free to mean "do not filter by tenant" (see ``navigation.scope``).
 """
+
 from __future__ import annotations
 
 PUBLIC_TENANT = "__public__"
 """Stored ``tenant_id`` of a public (tenant-less) document and of everything derived from it."""
+
+GLOBAL_CATALOG_TENANT = "__global__"
+"""Stored ``tenant_id`` of the global catalog (built-in and path-loaded themes).
+
+Reserved: it is never the tenant of data, of a scope or of a permission, and a
+specification theme cannot use it. It is a value, not ``null``, because Neo4j cannot
+``MERGE`` on a null property."""
 
 
 def tenant_key(tenant_id: str | None) -> str:
@@ -37,7 +45,8 @@ def tenant_key(tenant_id: str | None) -> str:
     the same as ``None``.
 
     Raises:
-        ValueError: If *tenant_id* is empty (almost certainly a caller bug).
+        ValueError: If *tenant_id* is empty (almost certainly a caller bug) or is the
+            reserved :data:`GLOBAL_CATALOG_TENANT`.
 
     Examples:
         >>> tenant_key(None)
@@ -51,6 +60,8 @@ def tenant_key(tenant_id: str | None) -> str:
         return PUBLIC_TENANT
     if tenant_id == "":
         raise ValueError("tenant_id must be a non-empty string, or None for public documents.")
+    if tenant_id == GLOBAL_CATALOG_TENANT:
+        raise ValueError(f"tenant_id {GLOBAL_CATALOG_TENANT!r} is reserved for the global catalog.")
     return tenant_id
 
 

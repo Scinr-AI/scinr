@@ -65,13 +65,27 @@ class ExtractionSink(Protocol):
         model_class: str,
         timestamp: str,
         prov: Provenance,
+        *,
+        theme_path: str | None = None,
+        theme_version: int | None = None,
+        spec_hash: str | None = None,
     ) -> None:
-        """Create the ExtractionResult of a model extraction and link it to the node."""
+        """Create the ExtractionResult of a model extraction and link it to the node.
 
-    async def link_catalog_model(self, er_uid: str, name: str, *, primary: bool) -> None:
+        ``theme_path``, ``theme_version`` and ``spec_hash`` say which version of which
+        specification theme the model came from (``None`` for a model that is not from one).
+        """
+
+    async def link_catalog_model(
+        self, er_uid: str, catalog_tenant_id: str, name: str, *, primary: bool
+    ) -> None:
         """Link the ExtractionResult to a CatalogModel (primary or complementary).
 
-        Retried on transient errors.
+        *catalog_tenant_id* is the tenant of the catalog node (``'__global__'`` or the tenant
+        of the ExtractionResult), not the tenant of the data. Retried on transient errors.
+
+        Raises:
+            GraphError: *catalog_tenant_id* is neither global nor the ExtractionResult's tenant.
         """
 
     async def merge_keyed_instance(
@@ -227,8 +241,17 @@ class CatalogSink(Protocol):
       per annotated field, one ``ensure_instance_key_indexes``,
       ``link_produces_entity``, ``merge_field_relationship`` and
       ``merge_instance_relationship``;
+    * then ``deactivate_missing`` per specification theme;
     * themes: ``merge_theme`` per theme, ``link_subtopic`` per nested theme,
       ``link_model_to_theme`` per model of each theme.
+
+    ``read_theme_version`` is read before writing a specification theme: a catalog holding a
+    higher version is not overwritten.
+
+    ``tenant_id`` is always the tenant of the **catalog** (``'__global__'`` or a tenant), is
+    the first argument and has no default: forgetting it is a ``TypeError``, never a silent
+    global write. A relationship between two catalog nodes takes the tenant of its end that
+    is not global, never joins two tenants, and a global node never points at a tenant's.
 
     Relationship types reaching ``merge_field_relationship`` and
     ``merge_instance_relationship`` are already validated by the domain
@@ -237,21 +260,62 @@ class CatalogSink(Protocol):
     ``ensure_instance_key_indexes``, which is best effort.
     """
 
-    async def merge_catalog_model(self, name: str, description: str, selectable: bool) -> None:
-        """Create or update the ``CatalogModel`` called *name*."""
+    async def merge_catalog_model(
+        self,
+        tenant_id: str,
+        name: str,
+        description: str,
+        selectable: bool,
+        *,
+        theme_path: str | None = None,
+        theme_version: int | None = None,
+        spec_hash: str | None = None,
+    ) -> None:
+        """Create or update the ``CatalogModel`` called *name* of *tenant_id*.
+
+        With ``theme_path`` (a specification theme) the node also records the theme, its
+        version and hash, and is marked ``active``.
+        """
 
     async def merge_model_field(
-        self, model_name: str, field_name: str, field_type: str, description: str, required: bool
+        self,
+        tenant_id: str,
+        model_name: str,
+        field_name: str,
+        field_type: str,
+        description: str,
+        required: bool,
+        *,
+        theme_path: str | None = None,
+        theme_version: int | None = None,
+        spec_hash: str | None = None,
     ) -> None:
         """Create the ``ModelField`` and link it to its model (``HAS_FIELD``)."""
 
     async def merge_aggregates(
-        self, src_name: str, tgt_name: str, field_name: str, is_list: bool, required: bool
+        self,
+        src_tenant_id: str,
+        src_name: str,
+        tgt_tenant_id: str,
+        tgt_name: str,
+        field_name: str,
+        is_list: bool,
+        required: bool,
     ) -> None:
-        """Link two ``CatalogModel`` nodes where a field of *src_name* references *tgt_name*."""
+        """Link two ``CatalogModel`` nodes where a field of *src_name* references *tgt_name*.
+
+        Raises:
+            ValueError: The ends belong to two different tenants, or a global model
+                references a tenant's.
+        """
 
     async def set_field_metadata(
-        self, model_name: str, field_name: str, is_instance_key: bool, entity_label: str | None
+        self,
+        tenant_id: str,
+        model_name: str,
+        field_name: str,
+        is_instance_key: bool,
+        entity_label: str | None,
     ) -> None:
         """Record on the ``ModelField`` whether it is an instance key and its entity label."""
 
@@ -261,11 +325,14 @@ class CatalogSink(Protocol):
         Best effort: a failed index is logged and does not raise.
         """
 
-    async def link_produces_entity(self, model_name: str, field_name: str, entity_label: str) -> None:
-        """Link the model to the ``EntityLabel`` its field produces."""
+    async def link_produces_entity(
+        self, tenant_id: str, model_name: str, field_name: str, entity_label: str
+    ) -> None:
+        """Link the model to the ``EntityLabel`` its field produces (of the same tenant)."""
 
     async def merge_field_relationship(
         self,
+        tenant_id: str,
         rel_type: str,
         source_label: str,
         target_label: str,
@@ -273,24 +340,53 @@ class CatalogSink(Protocol):
         from_field: str,
         to_field: str,
     ) -> None:
-        """Link two ``EntityLabel`` nodes with a relationship of type *rel_type*."""
+        """Link two ``EntityLabel`` nodes of *tenant_id* with a relationship of type *rel_type*."""
 
     async def merge_instance_relationship(
         self,
+        src_tenant_id: str,
         rel_type: str,
         src_name: str,
+        tgt_tenant_id: str,
         tgt_name: str,
         via_field: str,
         join_via_json: str,
         is_composite: bool,
     ) -> None:
-        """Link two ``CatalogModel`` nodes with a relationship of type *rel_type*."""
+        """Link two ``CatalogModel`` nodes with a relationship of type *rel_type*.
 
-    async def merge_theme(self, path: str, name: str) -> None:
-        """Create or update the ``Theme`` at *path*."""
+        Raises:
+            ValueError: As :meth:`merge_aggregates`.
+        """
 
-    async def link_subtopic(self, parent_path: str, child_path: str) -> None:
-        """Link a theme to its nested theme (``HAS_SUBTOPIC``)."""
+    async def merge_theme(
+        self,
+        tenant_id: str,
+        path: str,
+        name: str,
+        *,
+        theme_version: int | None = None,
+        spec_hash: str | None = None,
+    ) -> None:
+        """Create or update the ``Theme`` at *path* of *tenant_id*."""
 
-    async def link_model_to_theme(self, model_name: str, path: str) -> None:
-        """Link a ``CatalogModel`` to its theme (``BELONGS_TO_THEME``)."""
+    async def link_subtopic(self, tenant_id: str, parent_path: str, child_path: str) -> None:
+        """Link a theme to its nested theme (``HAS_SUBTOPIC``), both of *tenant_id*."""
+
+    async def link_model_to_theme(self, tenant_id: str, model_name: str, path: str) -> None:
+        """Link a ``CatalogModel`` to its theme (``BELONGS_TO_THEME``), both of *tenant_id*."""
+
+    async def read_theme_version(self, tenant_id: str, path: str) -> int | None:
+        """The ``theme_version`` stored on the ``Theme`` at *path* of *tenant_id*, if any."""
+
+    async def deactivate_missing(
+        self,
+        tenant_id: str,
+        theme_path: str,
+        keep_models: set[str],
+        keep_fields: set[tuple[str, str]],
+    ) -> None:
+        """Mark ``active = false`` the models and fields of the theme that are not in the keep sets.
+
+        ``keep_fields`` are ``(model_name, field_name)`` pairs. Nothing is deleted.
+        """

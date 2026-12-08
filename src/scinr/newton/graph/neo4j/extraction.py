@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from scinr.newton.config import get_config
 from scinr.newton.entity_extraction.state import ExtractionTarget
+from scinr.newton.graph._catalog_guard import checked_data_link
 from scinr.newton.graph.base import ExtractionOps
 from scinr.newton.graph.neo4j import driver as _driver
 from scinr.newton.graph.neo4j._shared import (
@@ -68,6 +69,8 @@ class Neo4jExtractionSink:
 
     def __init__(self, session) -> None:
         self._session = session
+        # Data tenant of each ExtractionResult this sink created, to check its catalog links
+        self._result_tenants: dict[str, str] = {}
 
     # ── Shared ────────────────────────────────────────────────────────────
 
@@ -104,11 +107,24 @@ class Neo4jExtractionSink:
         model_class: str,
         timestamp: str,
         prov: Provenance,
+        *,
+        theme_path: str | None = None,
+        theme_version: int | None = None,
+        spec_hash: str | None = None,
     ) -> None:
+        # The trace of a specification model: which version of which theme it came from
+        trace = {}
+        if theme_path is not None:
+            trace = {
+                "theme_path": theme_path,
+                "theme_version": theme_version,
+                "spec_hash": spec_hash,
+            }
+        trace_props = "".join(f",\n                {key}: ${key}" for key in trace)
         await self._session.run(
-            """
-            MATCH (n:StructureNode {id: $nid})
-            CREATE (er:ExtractionResult {
+            f"""
+            MATCH (n:StructureNode {{id: $nid}})
+            CREATE (er:ExtractionResult {{
                 uid:           $uid,
                 node_full_id:  $nid,
                 document_name: $doc_name,
@@ -116,8 +132,8 @@ class Neo4jExtractionSink:
                 timestamp:     $timestamp,
                 tenant_id:            $tenant_id,
                 created_by_user_id:   $created_by_user_id,
-                job_id:               $job_id
-            })
+                job_id:               $job_id{trace_props}
+            }})
             CREATE (n)-[:HAS_EXTRACTION]->(er)
             """,
             nid=node_full_id,
@@ -126,21 +142,36 @@ class Neo4jExtractionSink:
             model_class=model_class,
             timestamp=timestamp,
             **_prov_params(prov),
+            **trace,
         )
+        self._result_tenants[uid] = prov.tenant_id
 
     @neo4j_errors()
-    async def link_catalog_model(self, er_uid: str, name: str, *, primary: bool) -> None:
-        params = dict(uid=er_uid, name=name)
+    async def link_catalog_model(
+        self, er_uid: str, catalog_tenant_id: str, name: str, *, primary: bool
+    ) -> None:
+        data_tenant = self._result_tenants.get(er_uid)
+        if data_tenant is None:
+            result = await self._session.run(
+                "MATCH (er:ExtractionResult {uid: $uid}) RETURN er.tenant_id AS tenant_id",
+                uid=er_uid,
+            )
+            record = await result.single()
+            if record is None:
+                raise RuntimeError(f"link_catalog_model: ExtractionResult {er_uid!r} not found")
+            data_tenant = self._result_tenants[er_uid] = record["tenant_id"]
+        checked_data_link(catalog_tenant_id, data_tenant)
+        params = dict(uid=er_uid, name=name, catalog_tenant=catalog_tenant_id)
         if primary:
             query = """
             MATCH (er:ExtractionResult {uid: $uid})
-            MERGE (cm:CatalogModel {name: $name})
+            MERGE (cm:CatalogModel {tenant_id: $catalog_tenant, name: $name})
             MERGE (er)-[:USES_PRIMARY_MODEL]->(cm)
             """
         else:
             query = """
                 MATCH (er:ExtractionResult {uid: $uid})
-                MERGE (cm:CatalogModel {name: $name})
+                MERGE (cm:CatalogModel {tenant_id: $catalog_tenant, name: $name})
                 MERGE (er)-[:USES_COMPLEMENTARY_MODEL]->(cm)
                 """
         await with_neo4j_retry(lambda: self._session.run(query, **params))
@@ -573,8 +604,7 @@ class Neo4jExtractionOps(ExtractionOps):
                 rows = await result.data()
             except Exception:
                 log.warning(
-                    "fetch_targets: apoc.coll.sortMaps unavailable, "
-                    "falling back to unsorted query"
+                    "fetch_targets: apoc.coll.sortMaps unavailable, falling back to unsorted query"
                 )
                 result = await session.run(fallback_query, **params)
                 rows = await result.data()
@@ -583,16 +613,18 @@ class Neo4jExtractionOps(ExtractionOps):
             for row in rows:
                 # Sort info_units by order in Python as a reliable fallback
                 ius = list(row.get("info_units") or [])
-                ius.sort(key=lambda x: (x.get("order") or 0))
-                targets.append(ExtractionTarget(
-                    node_full_id=row["node_full_id"],
-                    node_id=row.get("node_id"),
-                    node_title=row.get("node_title"),
-                    model_class=row["model_class"],
-                    complementary_models=list(row.get("complementary") or []),
-                    supplementary_fields=list(row.get("supplementary") or []),
-                    info_units=ius,
-                ))
+                ius.sort(key=lambda x: x.get("order") or 0)
+                targets.append(
+                    ExtractionTarget(
+                        node_full_id=row["node_full_id"],
+                        node_id=row.get("node_id"),
+                        node_title=row.get("node_title"),
+                        model_class=row["model_class"],
+                        complementary_models=list(row.get("complementary") or []),
+                        supplementary_fields=list(row.get("supplementary") or []),
+                        info_units=ius,
+                    )
+                )
 
         log.info(
             "fetch_targets: found %d targets for document %r (tenant=%r)",
@@ -627,5 +659,6 @@ class Neo4jExtractionOps(ExtractionOps):
             updated = record["updated"] if record else 0
         log.info(
             "mark_info_units_extracted: marked %d InfoUnits as extracted for node %r",
-            updated, node_full_id,
+            updated,
+            node_full_id,
         )

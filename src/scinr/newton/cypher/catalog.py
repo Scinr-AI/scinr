@@ -42,7 +42,6 @@ __all__ = [
     "catalog_edge_table",
     "edge_endpoints",
     "edge_table",
-    "has_tenant",
     "is_primary_label",
     "key_column",
     "list_columns",
@@ -145,11 +144,6 @@ DERIVED = {
     "far_key": "far_key",
     "one": "_one",  # the column of a one-row derived table (OPTIONAL MATCH first, 4.3)
 }
-
-
-def has_tenant(label: str) -> bool:
-    """Whether the table of *label* has a ``tenant_id`` column (the catalog tables do not)."""
-    return "tenant_id" in metadata.tables[_table_of(label)].columns
 
 
 def _labels(*names: str) -> frozenset[str]:

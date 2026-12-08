@@ -55,9 +55,10 @@ from scinr.newton.config import get_config
 from scinr.newton.exceptions import FreezeError
 from scinr.newton.graph import get_graph_store
 from scinr.newton.graph.base import RestoreWriter
+from scinr.newton.graph.identity import CATALOG_KEY_FIELDS, GLOBAL_CATALOG_TENANT
 from scinr.newton.graph.types import RESTORE_PENDING_PROPERTY, DocumentInfo, RestoreCounters
 from scinr.newton.ingest.freeze import (
-    SNAPSHOT_SCHEMA_VERSION,
+    SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS,
     fetch_document_set,
     is_catalog,
     node_identity,
@@ -92,6 +93,7 @@ _RESTORE_INDEXES = (
     "idx_complementary_match_uid",
     "idx_supplementary_field_uid",
     "idx_catalog_model_name",
+    "idx_catalog_model_tenant_name",
     "idx_document_tenant_frozen_blob_id",
     "idx_document_tenant_restore_pending_blob_id",
 )
@@ -123,6 +125,23 @@ def _build_value(events: Iterator, event: str, value: Any) -> Any:
     return builder.value
 
 
+def _globalize_catalog_endpoints(relationship: Any) -> None:
+    """A catalog endpoint written before snapshots carried the tenant (version 1) is global.
+
+    Applied to every relationship read, in both passes, so the rebuild sees the same keys
+    the validation did. Anything malformed is left for the validation to report.
+    """
+    if not isinstance(relationship, dict):
+        return
+    for side in ("from", "to"):
+        endpoint = relationship.get(side)
+        if not isinstance(endpoint, dict) or not isinstance(endpoint.get("key"), dict):
+            continue
+        labels = endpoint.get("labels") or []
+        if any(label in CATALOG_KEY_FIELDS for label in labels):
+            endpoint["key"].setdefault("tenant_id", GLOBAL_CATALOG_TENANT)
+
+
 def iter_snapshot(fh: BinaryIO) -> Iterator[tuple[str, int, Any]]:
     """Yield ``(kind, entry_index, value)`` from a snapshot file, one element
     at a time: ``("header", -1, {...})`` once, then per ``documents[]`` entry
@@ -143,7 +162,10 @@ def iter_snapshot(fh: BinaryIO) -> Iterator[tuple[str, int, Any]]:
                 entry += 1
         elif prefix in _ITEM_KINDS:
             if event in ("start_map", "start_array"):
-                yield _ITEM_KINDS[prefix], entry, _build_value(events, event, value)
+                item = _build_value(events, event, value)
+                if _ITEM_KINDS[prefix] == "relationship":
+                    _globalize_catalog_endpoints(item)
+                yield _ITEM_KINDS[prefix], entry, item
         elif prefix and "." not in prefix:
             # Top-level header field.
             if event in ("start_map", "start_array"):
@@ -263,7 +285,7 @@ def scan_snapshot(
     with path.open("rb") as fh:
         for kind, entry, value in iter_snapshot(fh):
             if kind == "header":
-                if value.get("schema_version") != SNAPSHOT_SCHEMA_VERSION:
+                if value.get("schema_version") not in SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS:
                     raise FreezeError(
                         f"Unsupported snapshot schema_version {value.get('schema_version')!r}."
                     )
@@ -303,7 +325,9 @@ def scan_snapshot(
                 if primary == "StructureNode" and entry_key in structure_ids_for:
                     scan.structure_node_ids.setdefault(entry_key, []).append(key["id"])
             elif kind == "relationship":
-                (from_label, parent), (to_label, child) = _check_relationship(value, tenant, doc_key)
+                (from_label, parent), (to_label, child) = _check_relationship(
+                    value, tenant, doc_key
+                )
                 # IS_COMPOSED_OF also links StructureNodes inside the subtree;
                 # only Document → Document is a folder link.
                 if (
@@ -405,9 +429,7 @@ class _Rebuilder:
         if rows:
             rows.sort(key=lambda row: (_sort_key(row["from"]), _sort_key(row["to"])))
             lane = ("catalog",) if is_catalog(group[2]) else ("relationships", group)
-            await self.writer.create_relationships(
-                lane, group, rows, self._count_relationships
-            )
+            await self.writer.create_relationships(lane, group, rows, self._count_relationships)
 
     async def _finish_nodes(self) -> None:
         for labels in list(self.nodes):
@@ -858,6 +880,7 @@ async def restore_document(
                     )
 
         started = time.perf_counter()
+        await asyncio.to_thread(store.schema.ensure_catalog_tenant)
         await asyncio.to_thread(store.schema.ensure_indexes, _RESTORE_INDEXES)
         timings["indexes"] = time.perf_counter() - started
 

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
@@ -23,7 +23,14 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from scinr.newton.config import get_config
+from scinr.newton.graph._catalog_guard import (
+    catalog_edge_tenant,
+    checked_catalog_tenant,
+    checked_catalog_value,
+    checked_data_link,
+)
 from scinr.newton.graph.base import AnnotationOps
+from scinr.newton.graph.identity import GLOBAL_CATALOG_TENANT
 from scinr.newton.graph.sql import _common as c
 from scinr.newton.graph.sql._shared import (
     STALE_MODEL_DECISION_STEPS,
@@ -76,10 +83,32 @@ def tree_nodes(doc_condition: Any) -> sa.Select:
 # ---------------------------------------------------------------------------
 
 
+def _catalog_key(node_label: str, tenant_id: str, **fields: str) -> str:
+    """The ``_key`` of a catalog node (``["acme","Product"]``)."""
+    return encode_key(node_label, {"tenant_id": tenant_id, **fields})
+
+
+def _theme_values(
+    theme_path: str | None, theme_version: int | None, spec_hash: str | None
+) -> dict[str, Any]:
+    """The properties a node of a specification theme records (none for a global theme)."""
+    if theme_path is None:
+        return {}
+    return {
+        "theme_path": theme_path,
+        "theme_version": theme_version,
+        "spec_hash": spec_hash,
+        "active": True,
+    }
+
+
 class SqlCatalogSink:
     """:class:`~scinr.newton.graph.sinks.CatalogSink` over one async connection.
 
     Each method is its own transaction (autocommit), with the statements of the Cypher.
+    Every catalog node is keyed by ``(tenant_id, ...)``: the tenant comes from the caller,
+    goes through the guard of :mod:`scinr.newton.graph._catalog_guard`, and no statement
+    changes it afterwards (a database trigger refuses it too).
     """
 
     def __init__(self, connection: AsyncConnection) -> None:
@@ -97,38 +126,77 @@ class SqlCatalogSink:
         return row is not None
 
     @async_sql_errors()
-    async def merge_catalog_model(self, name: str, description: str, selectable: bool) -> None:
-        """MERGE (cm:CatalogModel {name}) SET description, selectable."""
-        values = {"description": description, "selectable": selectable}
+    async def merge_catalog_model(
+        self,
+        tenant_id: str,
+        name: str,
+        description: str,
+        selectable: bool,
+        *,
+        theme_path: str | None = None,
+        theme_version: int | None = None,
+        spec_hash: str | None = None,
+    ) -> None:
+        """MERGE (cm:CatalogModel {tenant_id, name}) SET description, selectable [, theme]."""
+        tenant_id = checked_catalog_tenant(tenant_id)
+        checked_catalog_value("CatalogModel", name)
+        values = {
+            "description": description,
+            "selectable": selectable,
+            **_theme_values(theme_path, theme_version, spec_hash),
+        }
         await self._run(
-            c.merge_node("CatalogModel", {"name": name}, on_create=values, on_match=values)
+            c.merge_node(
+                "CatalogModel",
+                {"tenant_id": tenant_id, "name": name},
+                on_create=values,
+                on_match=values,
+            )
         )
 
     @async_sql_errors()
     async def merge_model_field(
-        self, model_name: str, field_name: str, field_type: str, description: str, required: bool
+        self,
+        tenant_id: str,
+        model_name: str,
+        field_name: str,
+        field_type: str,
+        description: str,
+        required: bool,
+        *,
+        theme_path: str | None = None,
+        theme_version: int | None = None,
+        spec_hash: str | None = None,
     ) -> None:
-        """MERGE (mf:ModelField {name, model}) ON CREATE SET type; MATCH cm;
-        MERGE (cm)-[r:HAS_FIELD]->(mf) SET r.description, r.required."""
-        key = {"name": field_name, "model": model_name}
+        """MERGE (mf:ModelField {tenant_id, name, model}) ON CREATE SET type (a spec theme:
+        SET type and theme); MATCH cm; MERGE (cm)-[r:HAS_FIELD]->(mf) SET r.description,
+        r.required."""
+        tenant_id = checked_catalog_tenant(tenant_id)
+        checked_catalog_value("CatalogModel", model_name)
+        key = {"tenant_id": tenant_id, "name": field_name, "model": model_name}
         edge_props = {"description": description, "required": required}
-        field_key = encode_key("ModelField", key)
+        field_key = _catalog_key("ModelField", tenant_id, name=field_name, model=model_name)
+        model_key = _catalog_key("CatalogModel", tenant_id, name=model_name)
+        theme = _theme_values(theme_path, theme_version, spec_hash)
+        # A field of a specification theme follows its version: its type is rewritten.
+        # A global one keeps the type it was created with.
+        values = {"type": field_type, **theme}
         async with self._connection.begin():
             await self._connection.execute(
-                c.merge_node("ModelField", key, on_create={"type": field_type})
+                c.merge_node(
+                    "ModelField", key, on_create=values, on_match=values if theme else None
+                )
             )
             model = c.key_column("CatalogModel")
-            if (
-                await self._connection.execute(sa.select(model).where(model == model_name))
-            ).first():
+            if (await self._connection.execute(sa.select(model).where(model == model_key))).first():
                 await self._connection.execute(
                     c.merge_edge(
                         "HAS_FIELD",
                         "CatalogModel",
-                        model_name,
+                        model_key,
                         "ModelField",
                         field_key,
-                        tenant=None,
+                        tenant=tenant_id,
                         props=edge_props,
                         on_match=edge_props,
                     )
@@ -136,27 +204,37 @@ class SqlCatalogSink:
 
     @async_sql_errors()
     async def merge_aggregates(
-        self, src_name: str, tgt_name: str, field_name: str, is_list: bool, required: bool
+        self,
+        src_tenant_id: str,
+        src_name: str,
+        tgt_tenant_id: str,
+        tgt_name: str,
+        field_name: str,
+        is_list: bool,
+        required: bool,
     ) -> None:
         """MATCH src, tgt; MERGE (src)-[r:AGGREGATES {field_name}]->(tgt) SET is_list, required."""
+        edge_tenant = catalog_edge_tenant(src_tenant_id, tgt_tenant_id)
+        src_key = _catalog_key("CatalogModel", src_tenant_id, name=src_name)
+        tgt_key = _catalog_key("CatalogModel", tgt_tenant_id, name=tgt_name)
         model = c.key_column("CatalogModel")
         async with self._connection.begin():
             found = {
                 row[0]
                 for row in await self._connection.execute(
-                    sa.select(model).where(model.in_([src_name, tgt_name]))
+                    sa.select(model).where(model.in_([src_key, tgt_key]))
                 )
             }
-            if {src_name, tgt_name} <= found:
+            if {src_key, tgt_key} <= found:
                 on_match = {"is_list": is_list, "required": required}
                 await self._connection.execute(
                     c.merge_edge(
                         "AGGREGATES",
                         "CatalogModel",
-                        src_name,
+                        src_key,
                         "CatalogModel",
-                        tgt_name,
-                        tenant=None,
+                        tgt_key,
+                        tenant=edge_tenant,
                         props={"field_name": field_name, **on_match},
                         on_match=on_match,
                     )
@@ -164,11 +242,18 @@ class SqlCatalogSink:
 
     @async_sql_errors()
     async def set_field_metadata(
-        self, model_name: str, field_name: str, is_instance_key: bool, entity_label: str | None
+        self,
+        tenant_id: str,
+        model_name: str,
+        field_name: str,
+        is_instance_key: bool,
+        entity_label: str | None,
     ) -> None:
-        """MERGE (mf:ModelField {name, model}) SET is_instance_key, entity_label (null removes)."""
+        """MERGE (mf:ModelField {tenant_id, name, model}) SET is_instance_key, entity_label
+        (null removes)."""
+        tenant_id = checked_catalog_tenant(tenant_id)
         values = {"is_instance_key": is_instance_key, "entity_label": entity_label}
-        key = {"name": field_name, "model": model_name}
+        key = {"tenant_id": tenant_id, "name": field_name, "model": model_name}
         await self._run(c.merge_node("ModelField", key, on_create=values, on_match=values))
 
     async def ensure_instance_key_indexes(self, props: Collection[str]) -> None:
@@ -207,23 +292,28 @@ class SqlCatalogSink:
 
     @async_sql_errors()
     async def link_produces_entity(
-        self, model_name: str, field_name: str, entity_label: str
+        self, tenant_id: str, model_name: str, field_name: str, entity_label: str
     ) -> None:
-        """MERGE (el:EntityLabel {label}); MATCH cm; MERGE (cm)-[:PRODUCES_ENTITY {field_name}]->(el)."""
+        """MERGE (el:EntityLabel {tenant_id, label}); MATCH cm; MERGE (cm)-[:PRODUCES_ENTITY
+        {field_name}]->(el)."""
+        tenant_id = checked_catalog_tenant(tenant_id)
+        checked_catalog_value("EntityLabel", entity_label)
         model = c.key_column("CatalogModel")
+        model_key = _catalog_key("CatalogModel", tenant_id, name=model_name)
+        label_key = _catalog_key("EntityLabel", tenant_id, label=entity_label)
         async with self._connection.begin():
-            await self._connection.execute(c.merge_node("EntityLabel", {"label": entity_label}))
-            if (
-                await self._connection.execute(sa.select(model).where(model == model_name))
-            ).first():
+            await self._connection.execute(
+                c.merge_node("EntityLabel", {"tenant_id": tenant_id, "label": entity_label})
+            )
+            if (await self._connection.execute(sa.select(model).where(model == model_key))).first():
                 await self._connection.execute(
                     c.merge_edge(
                         "PRODUCES_ENTITY",
                         "CatalogModel",
-                        model_name,
+                        model_key,
                         "EntityLabel",
-                        entity_label,
-                        tenant=None,
+                        label_key,
+                        tenant=tenant_id,
                         props={"field_name": field_name},
                     )
                 )
@@ -231,6 +321,7 @@ class SqlCatalogSink:
     @async_sql_errors()
     async def merge_field_relationship(
         self,
+        tenant_id: str,
         rel_type: str,
         source_label: str,
         target_label: str,
@@ -239,17 +330,20 @@ class SqlCatalogSink:
         to_field: str,
     ) -> None:
         """MERGE both EntityLabels; MERGE (src)-[:<rel_type> {via_model, from_field, to_field}]->(tgt)."""
+        tenant_id = checked_catalog_tenant(tenant_id)
+        checked_catalog_value("EntityLabel", source_label)
+        checked_catalog_value("EntityLabel", target_label)
         props = {"via_model": via_model, "from_field": from_field, "to_field": to_field}
         await self._run(
-            c.merge_node("EntityLabel", {"label": source_label}),
-            c.merge_node("EntityLabel", {"label": target_label}),
+            c.merge_node("EntityLabel", {"tenant_id": tenant_id, "label": source_label}),
+            c.merge_node("EntityLabel", {"tenant_id": tenant_id, "label": target_label}),
             c.merge_edge(
                 rel_type,
                 "EntityLabel",
-                source_label,
+                _catalog_key("EntityLabel", tenant_id, label=source_label),
                 "EntityLabel",
-                target_label,
-                tenant=None,
+                _catalog_key("EntityLabel", tenant_id, label=target_label),
+                tenant=tenant_id,
                 props=props,
             ),
         )
@@ -257,8 +351,10 @@ class SqlCatalogSink:
     @async_sql_errors()
     async def merge_instance_relationship(
         self,
+        src_tenant_id: str,
         rel_type: str,
         src_name: str,
+        tgt_tenant_id: str,
         tgt_name: str,
         via_field: str,
         join_via_json: str,
@@ -266,56 +362,133 @@ class SqlCatalogSink:
     ) -> None:
         """MERGE both CatalogModels; MERGE (src)-[r:<rel_type> {via_field, join_via}]->(tgt)
         SET r.composite."""
+        edge_tenant = catalog_edge_tenant(src_tenant_id, tgt_tenant_id)
         identity = {"via_field": via_field, "join_via": join_via_json}
         await self._run(
-            c.merge_node("CatalogModel", {"name": src_name}),
-            c.merge_node("CatalogModel", {"name": tgt_name}),
+            c.merge_node("CatalogModel", {"tenant_id": src_tenant_id, "name": src_name}),
+            c.merge_node("CatalogModel", {"tenant_id": tgt_tenant_id, "name": tgt_name}),
             c.merge_edge(
                 rel_type,
                 "CatalogModel",
-                src_name,
+                _catalog_key("CatalogModel", src_tenant_id, name=src_name),
                 "CatalogModel",
-                tgt_name,
-                tenant=None,
+                _catalog_key("CatalogModel", tgt_tenant_id, name=tgt_name),
+                tenant=edge_tenant,
                 props={**identity, "composite": is_composite},
                 on_match={"composite": is_composite},
             ),
         )
 
     @async_sql_errors()
-    async def merge_theme(self, path: str, name: str) -> None:
-        """MERGE (t:Theme {path}) SET t.name."""
+    async def merge_theme(
+        self,
+        tenant_id: str,
+        path: str,
+        name: str,
+        *,
+        theme_version: int | None = None,
+        spec_hash: str | None = None,
+    ) -> None:
+        """MERGE (t:Theme {tenant_id, path}) SET t.name [, theme_version, spec_hash]."""
+        tenant_id = checked_catalog_tenant(tenant_id)
+        checked_catalog_value("Theme", path)
+        values: dict[str, Any] = {"name": name}
+        if spec_hash is not None:
+            values.update(theme_version=theme_version, spec_hash=spec_hash)
         await self._run(
-            c.merge_node("Theme", {"path": path}, on_create={"name": name}, on_match={"name": name})
+            c.merge_node(
+                "Theme",
+                {"tenant_id": tenant_id, "path": path},
+                on_create=values,
+                on_match=values,
+            )
         )
 
     @async_sql_errors()
-    async def link_subtopic(self, parent_path: str, child_path: str) -> None:
+    async def link_subtopic(self, tenant_id: str, parent_path: str, child_path: str) -> None:
         """MATCH parent, child; MERGE (parent)-[:HAS_SUBTOPIC]->(child)."""
+        tenant_id = checked_catalog_tenant(tenant_id)
+        parent_key = _catalog_key("Theme", tenant_id, path=parent_path)
+        child_key = _catalog_key("Theme", tenant_id, path=child_path)
         theme = c.key_column("Theme")
         async with self._connection.begin():
             found = {
                 row[0]
                 for row in await self._connection.execute(
-                    sa.select(theme).where(theme.in_([parent_path, child_path]))
+                    sa.select(theme).where(theme.in_([parent_key, child_key]))
                 )
             }
-            if {parent_path, child_path} <= found:
+            if {parent_key, child_key} <= found:
                 await self._connection.execute(
                     c.merge_edge(
-                        "HAS_SUBTOPIC", "Theme", parent_path, "Theme", child_path, tenant=None
+                        "HAS_SUBTOPIC", "Theme", parent_key, "Theme", child_key, tenant=tenant_id
                     )
                 )
 
     @async_sql_errors()
-    async def link_model_to_theme(self, model_name: str, path: str) -> None:
+    async def link_model_to_theme(self, tenant_id: str, model_name: str, path: str) -> None:
         """MERGE cm, MERGE t, MERGE (cm)-[:BELONGS_TO_THEME]->(t)."""
+        tenant_id = checked_catalog_tenant(tenant_id)
+        checked_catalog_value("CatalogModel", model_name)
+        checked_catalog_value("Theme", path)
         await self._run(
-            c.merge_node("CatalogModel", {"name": model_name}),
-            c.merge_node("Theme", {"path": path}),
+            c.merge_node("CatalogModel", {"tenant_id": tenant_id, "name": model_name}),
+            c.merge_node("Theme", {"tenant_id": tenant_id, "path": path}),
             c.merge_edge(
-                "BELONGS_TO_THEME", "CatalogModel", model_name, "Theme", path, tenant=None
+                "BELONGS_TO_THEME",
+                "CatalogModel",
+                _catalog_key("CatalogModel", tenant_id, name=model_name),
+                "Theme",
+                _catalog_key("Theme", tenant_id, path=path),
+                tenant=tenant_id,
             ),
+        )
+
+    @async_sql_errors()
+    async def read_theme_version(self, tenant_id: str, path: str) -> int | None:
+        """MATCH (t:Theme {tenant_id, path}) RETURN t.theme_version."""
+        tenant_id = checked_catalog_tenant(tenant_id)
+        themes = t.themes
+        version = c.dialect().json_number(themes.c.props, "theme_version")
+        async with self._connection.begin():
+            row = (
+                await self._connection.execute(
+                    sa.select(version).where(
+                        themes.c._key == _catalog_key("Theme", tenant_id, path=path)
+                    )
+                )
+            ).first()
+        return None if row is None or row[0] is None else int(row[0])
+
+    @async_sql_errors()
+    async def deactivate_missing(
+        self,
+        tenant_id: str,
+        theme_path: str,
+        keep_models: set[str],
+        keep_fields: set[tuple[str, str]],
+    ) -> None:
+        """SET active = false on the models and fields of the theme that are not kept."""
+        tenant_id = checked_catalog_tenant(tenant_id)
+        models, fields = t.catalog_models, t.model_fields
+        inactive = {"active": False}
+        model_condition = [
+            models.c.tenant_id == tenant_id,
+            c.json_text(models.c.props, "theme_path") == theme_path,
+        ]
+        if keep_models:
+            model_condition.append(models.c.name.not_in(sorted(keep_models)))
+        field_condition = [
+            fields.c.tenant_id == tenant_id,
+            c.json_text(fields.c.props, "theme_path") == theme_path,
+        ]
+        if keep_fields:
+            field_condition.append(
+                sa.tuple_(fields.c.model, fields.c.name).not_in(sorted(keep_fields))
+            )
+        await self._run(
+            sa.update(models).where(*model_condition).values(**c.set_columns(models, inactive)),
+            sa.update(fields).where(*field_condition).values(**c.set_columns(fields, inactive)),
         )
 
 
@@ -542,7 +715,12 @@ class SqlAnnotationOps(AnnotationOps):
         return c.node_from_row("Document", {"props": row.props})[1].get("context_instructions")
 
     async def write_annotation(
-        self, full_node_id: str, decision: AnnotationDecision, document_name: str
+        self,
+        full_node_id: str,
+        decision: AnnotationDecision,
+        document_name: str,
+        *,
+        catalog_tenants: Mapping[str, str],
     ) -> None:
         """Write one automatic annotation, statement by statement (autocommit), as Neo4j.
 
@@ -550,9 +728,12 @@ class SqlAnnotationOps(AnnotationOps):
         HAS_MODEL_DECISION, MATCHED_MODEL (retried), each ComplementaryMatch (retried),
         ProposedModel and its ProposedFields (unmatched), SupplementaryFields (matched).
 
+        *catalog_tenants* maps a class name to the tenant of its catalog node (a name that is
+        missing is global).
+
         Raises:
             RuntimeError: If the StructureNode does not exist.
-            GraphError: If the engine fails.
+            GraphError: If the engine fails, or a model belongs to the catalog of another tenant.
         """
         decision_uid = _make_uid(
             "model_decision",
@@ -570,6 +751,16 @@ class SqlAnnotationOps(AnnotationOps):
                         f"write_annotation: StructureNode not found for full_node_id={full_node_id!r}"
                     )
                 prov, document_key = found
+                # The catalog nodes it links to are global or of the node's own tenant (I6)
+                primary_tenant = catalog_tenants.get(
+                    decision.matched_model_class, GLOBAL_CATALOG_TENANT
+                )
+                complementary_tenants = {
+                    cm.model_class: catalog_tenants.get(cm.model_class, GLOBAL_CATALOG_TENANT)
+                    for cm in decision.complementary_models
+                }
+                for catalog_tenant in (primary_tenant, *complementary_tenants.values()):
+                    checked_data_link(catalog_tenant, tenant_key(prov.tenant_id))
                 for step in STALE_MODEL_DECISION_STEPS:
                     async with connection.begin():
                         await step(connection, [full_node_id])
@@ -594,7 +785,13 @@ class SqlAnnotationOps(AnnotationOps):
                     await _retried(
                         connection,
                         lambda: _link_catalog(
-                            connection, "ModelDecision", decision_uid, "MATCHED_MODEL", model, prov
+                            connection,
+                            "ModelDecision",
+                            decision_uid,
+                            "MATCHED_MODEL",
+                            primary_tenant,
+                            model,
+                            prov,
                         ),
                     )
 
@@ -621,7 +818,13 @@ class SqlAnnotationOps(AnnotationOps):
                             document_key,
                         )
                         await _link_catalog(
-                            connection, "ComplementaryMatch", cm_uid, "REFERS_TO_MODEL", model, prov
+                            connection,
+                            "ComplementaryMatch",
+                            cm_uid,
+                            "REFERS_TO_MODEL",
+                            complementary_tenants[model],
+                            model,
+                            prov,
                         )
 
                     await _retried(connection, complementary)
@@ -710,13 +913,18 @@ class SqlAnnotationOps(AnnotationOps):
         *,
         tenant_id: str | None,
         doc_path: str,
+        catalog_tenant_id: str,
     ) -> int:
         """Assign a manual ModelDecision to every StructureNode with InfoUnits (autocommit).
 
         Cypher: the DISTINCT node ids, then per node: stale ExtractionResult delete, the five
         stale-decision deletes, CREATE ModelDecision {source: 'manual', ...} + link, MERGE
         MATCHED_MODEL. Returns the number of nodes (0, with a warning, if none).
+
+        *catalog_tenant_id* is the tenant of the catalog node of *matched_model_class*: global
+        or the document's own tenant.
         """
+        catalog_tenant_id = checked_data_link(catalog_tenant_id, tenant_key(tenant_id))
         timestamp = datetime.now(UTC).isoformat()
         nodes = _nodes_with_info_units(
             _latest_doc(tenant_id, doc_path), only_unannotated=False
@@ -773,6 +981,7 @@ class SqlAnnotationOps(AnnotationOps):
                             "ModelDecision",
                             decision_uid,
                             "MATCHED_MODEL",
+                            catalog_tenant_id,
                             matched_model_class,
                             prov,
                         )
@@ -860,13 +1069,23 @@ async def _link_catalog(
     label: str,
     key: str,
     rel_type: str,
+    catalog_tenant: str,
     model_name: str,
     prov: RawProvenance,
 ) -> None:
-    """MATCH (x {uid}) MERGE (cat:CatalogModel {name}) MERGE (x)-[:<rel_type>]->(cat)."""
+    """MATCH (x {uid}) MERGE (cat:CatalogModel {tenant_id, name}) MERGE (x)-[:<rel_type>]->(cat)."""
     if not await _node_exists(connection, label, key):
         return
-    await connection.execute(c.merge_node("CatalogModel", {"name": model_name}))
     await connection.execute(
-        c.merge_edge(rel_type, label, key, "CatalogModel", model_name, tenant=prov.tenant_id)
+        c.merge_node("CatalogModel", {"tenant_id": catalog_tenant, "name": model_name})
+    )
+    await connection.execute(
+        c.merge_edge(
+            rel_type,
+            label,
+            key,
+            "CatalogModel",
+            _catalog_key("CatalogModel", catalog_tenant, name=model_name),
+            tenant=prov.tenant_id,
+        )
     )

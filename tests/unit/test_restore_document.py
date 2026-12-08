@@ -63,7 +63,7 @@ def _entry(path: str, version: int, prefix: str, tenant: str = "acme") -> dict:
     md = _n(["ModelDecision"], {"uid": f"{prefix}-md"}, tenant, confidence=0.25)
     er = _n(["ExtractionResult"], {"uid": f"{prefix}-er"}, tenant)
     mi = _n(["ModelInstance", "Product"], {"uid": "shared-mi"}, tenant, job_ids=["j1"])
-    catalog = {"labels": ["CatalogModel"], "key": {"name": "Product"}}
+    catalog = {"labels": ["CatalogModel"], "key": {"tenant_id": "__global__", "name": "Product"}}
     return {
         "document": {"path": path, "version": version, "tenant_id": tenant},
         "nodes": [root, child, iu, md, er, mi],
@@ -345,6 +345,7 @@ def env(monkeypatch):
         indexes: list[tuple] = []
         schema = create_autospec(SchemaOps, instance=True)
         schema.ensure_indexes.side_effect = lambda names: indexes.append(names) or 0
+        schema.ensure_catalog_tenant.side_effect = lambda: indexes.append("catalog_tenant")
         store = Neo4jGraphStore()
         store._schema = schema
         set_graph_store(store)
@@ -444,7 +445,7 @@ class TestRestoreDocument:
         assert all("CREATE (a)-[r:" in q for q in queries[first_rel:])
         # Catalog targets are merged, data targets matched.
         matched = next(q for q in queries if "`MATCHED_MODEL`" in q)
-        assert "MERGE (b:`CatalogModel` {name: row.to.name})" in matched
+        assert "MERGE (b:`CatalogModel` {tenant_id: row.to.tenant_id, name: row.to.name})" in matched
         has_child = next(q for q in queries if "`HAS_CHILD`" in q)
         assert "MATCH (b:`StructureNode` {id: row.to.id})" in has_child
         has_structure = next(q for q in queries if "`HAS_STRUCTURE`" in q)
@@ -624,8 +625,48 @@ class TestRestoreDocument:
     async def test_ensures_the_lookup_indexes_first(self, env):
         e = env([_stub("a.pdf", 1)], {"blob-1": ("acme", _snapshot(_entry("a.pdf", 1, "a1")))})
         await restore_document("a.pdf", tenant_id="acme")
-        [names] = e.indexes
+        assert e.indexes[0] == "catalog_tenant"  # the backfill before any catalog MERGE
+        [names] = e.indexes[1:]
         assert "idx_model_decision_uid" in names and "idx_catalog_model_name" in names
+
+    async def test_a_version_1_snapshot_restores_its_catalog_refs_as_global(self, env):
+        entry = _entry("a.pdf", 1, "a1")
+        for rel in entry["relationships"]:  # version 1: catalog keys without tenant
+            if rel["to"]["labels"] == ["CatalogModel"]:
+                rel["to"]["key"] = {"name": "Product"}
+        snap = _snapshot(entry)
+        snap["schema_version"] = 1
+        e = env([_stub("a.pdf", 1)], {"blob-1": ("acme", snap)})
+
+        result = await restore_document("a.pdf", tenant_id="acme")
+
+        assert result.relationships_created == 8
+        catalog_rows = [
+            row["to"]
+            for q, p in e.adrv.calls
+            if "`MATCHED_MODEL`" in q or "`USES_PRIMARY_MODEL`" in q
+            for row in p["rows"]
+        ]
+        assert catalog_rows and all(
+            row == {"tenant_id": "__global__", "name": "Product"} for row in catalog_rows
+        )
+
+    async def test_a_tenant_catalog_ref_keeps_its_tenant(self, env):
+        entry = _entry("a.pdf", 1, "a1")
+        for rel in entry["relationships"]:
+            if rel["to"]["labels"] == ["CatalogModel"]:
+                rel["to"]["key"] = {"tenant_id": "acme", "name": "Product"}
+        e = env([_stub("a.pdf", 1)], {"blob-1": ("acme", _snapshot(entry))})
+
+        await restore_document("a.pdf", tenant_id="acme")
+
+        tenants = {
+            row["to"]["tenant_id"]
+            for q, p in e.adrv.calls
+            if "`MATCHED_MODEL`" in q
+            for row in p["rows"]
+        }
+        assert tenants == {"acme"}
 
     @pytest.mark.parametrize("kwargs", [{"batch_size": 0}, {"concurrency": 0}])
     async def test_invalid_batch_settings(self, env, kwargs):

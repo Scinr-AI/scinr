@@ -30,6 +30,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from scinr.newton.exceptions import ConfigurationError
+from scinr.newton.graph.identity import GLOBAL_CATALOG_TENANT
 
 if TYPE_CHECKING:
     from sqlalchemy import Connection, Engine
@@ -267,6 +268,11 @@ def _tenant_value(tenant_id: str | None) -> str:
         raise ValueError("tenant_id must be a non-empty string, or None for public data.")
     if tenant_id == PUBLIC_GRANT:
         raise ValueError("'*' is reserved for public data: pass tenant_id=None.")
+    if tenant_id == GLOBAL_CATALOG_TENANT:
+        raise ValueError(
+            f"{GLOBAL_CATALOG_TENANT!r} is the global catalog, which every role reads and "
+            "writes: it is not a tenant to grant."
+        )
     return tenant_id
 
 

@@ -595,12 +595,13 @@ def build_calls(dump: dict[str, Any]) -> list[Call]:
         add("get_entity_triples", {"value_or_uid": key, "direction": "in"})
 
     # ── introspection ────────────────────────────────────────────────────────
-    add("list_catalog_models", {}, scoped=False)
-    add("list_catalog_models", {"include_fields": True}, scoped=False)
-    add("get_catalog_graph", {}, scoped=False)
-    add(
-        "get_catalog_graph", {"include_fields": False, "include_relationships": False}, scoped=False
-    )
+    # The catalogue reads take the scope (the tenant filters them) and ``include_inactive``.
+    add("list_catalog_models", {})
+    add("list_catalog_models", {"include_fields": True})
+    add("list_catalog_models", {"include_fields": True, "include_inactive": True})
+    add("get_catalog_graph", {})
+    add("get_catalog_graph", {"include_fields": False, "include_relationships": False})
+    add("get_catalog_graph", {"include_inactive": True})
     for presence in ("both", "model_instances", "annotated"):
         add("list_model_classes_present", {"presence": presence})
         add("get_catalog_graph_in_use", {"presence": presence})
@@ -615,7 +616,8 @@ def build_calls(dump: dict[str, Any]) -> list[Call]:
     add("get_model_properties", {"model_class": MISSING})
     add("list_node_roles", {})
     add("list_node_roles", {"document": doc["path"]})
-    add("list_themes", {}, scoped=False)
+    add("list_themes", {})
+    add("list_themes", {"include_inactive": True})
     add("list_relationship_types", {}, scoped=False)
     add("list_relationship_types", {"structural_only": False}, scoped=False)
     add("list_node_labels", {}, scoped=False)
@@ -691,7 +693,11 @@ def build_calls(dump: dict[str, Any]) -> list[Call]:
 
     # ── memory summaries, explore & label keys ───────────────────────────────
     bookkeeping = ["tenant_id", "job_ids", "created_by_user_ids", "embedding"]
-    for method in ("summarize_model_classes", "summarize_model_instance_links", "summarize_sources"):
+    for method in (
+        "summarize_model_classes",
+        "summarize_model_instance_links",
+        "summarize_sources",
+    ):
         add(method, {})
         add(method, {"ignore_keys": bookkeeping, "limit": 2})
     add("summarize_model_classes", {"ignore_keys": ["bad key"]}, scoped=False)
@@ -758,7 +764,10 @@ def build_calls(dump: dict[str, Any]) -> list[Call]:
         add("expand_node", {**anchor, "limit": None})
         add("expand_node", {**anchor, "direction": "out"})
         add("expand_node", {**anchor, "direction": "in", "limit": 2}, only=_one_tenant)
-        add("expand_node", {**anchor, "edge_types": ["HAS_CHILD", "HAS_STRUCTURE", "HAS_EXTRACTION"]})
+        add(
+            "expand_node",
+            {**anchor, "edge_types": ["HAS_CHILD", "HAS_STRUCTURE", "HAS_EXTRACTION"]},
+        )
         add("expand_node", {**anchor, "neighbor_labels": ["StructureNode", "ModelInstance"]})
         add("expand_node", {**anchor, "neighbor_labels": ["Section", "CatalogModel"]})
         add("expand_node", {**anchor, "skip": 1000})
@@ -767,10 +776,18 @@ def build_calls(dump: dict[str, Any]) -> list[Call]:
     add("get_node", {"label": "Nope", "key": "x"}, scoped=False)
     add("count_node_relationships", {"label": "Nope", "key": "x"}, scoped=False)
     add("expand_node", {"label": "Document", "key": "not-json"}, scoped=False)
-    add("expand_node", {**dict(zip(("label", "key"), refs[1], strict=True)), "direction": "up"}, scoped=False)
+    add(
+        "expand_node",
+        {**dict(zip(("label", "key"), refs[1], strict=True)), "direction": "up"},
+        scoped=False,
+    )
     add("expand_node", {"label": refs[1][0], "key": refs[1][1], "skip": -1}, scoped=False)
     add("expand_node", {"label": refs[1][0], "key": refs[1][1], "limit": 0}, scoped=False)
-    add("expand_node", {"label": refs[1][0], "key": refs[1][1], "edge_types": ["bad type"]}, scoped=False)
+    add(
+        "expand_node",
+        {"label": refs[1][0], "key": refs[1][1], "edge_types": ["bad type"]},
+        scoped=False,
+    )
     unit_word = str(unit.get("title") or "x").split()[0]
     doc_name = str(doc.get("name") or doc["path"])
     search_texts = [

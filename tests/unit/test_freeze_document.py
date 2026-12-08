@@ -266,7 +266,7 @@ _IU = _node(["InfoUnit"], uid="iu-1", tenant_id="acme", text="hello")
 _MD = _node(["ModelDecision"], uid="md-1", tenant_id="acme", confidence=0.5)
 _ER = _node(["ExtractionResult"], uid="er-1", tenant_id="acme")
 _MI = _node(["ModelInstance", "Product"], uid="mi-1", tenant_id="acme", job_ids=["j1"])
-_CATALOG = _node(["CatalogModel"], name="Product")
+_CATALOG = _node(["CatalogModel"], tenant_id="__global__", name="Product")
 _DOCUMENT_NODE = _node(["Document"], path="a.pdf", version=1, tenant_id="acme")
 _OUTSIDE = _node(["ModelInstance"], uid="mi-far", tenant_id="acme")  # beyond the hop bound
 
@@ -392,7 +392,10 @@ class TestExportSnapshot:
         }
         assert "MATCHED_MODEL" in types and "USES_PRIMARY_MODEL" in types
         matched = next(r for r in rels if r["type"] == "MATCHED_MODEL")
-        assert matched["to"] == {"labels": ["CatalogModel"], "key": {"name": "Product"}}
+        assert matched["to"] == {
+            "labels": ["CatalogModel"],
+            "key": {"tenant_id": "__global__", "name": "Product"},
+        }
         assert "RELATED" not in types  # target beyond the entry's nodes
         assert next(r for r in rels if r["type"] == "HAS_CHILD")["properties"] == {"order": 0}
 

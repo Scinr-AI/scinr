@@ -119,10 +119,15 @@ class _ExploreMixin(_Neo4jRuntime):
         selectable: dict[str, bool | None] = {}
         classes = sorted({node["model_class"] for node, _ in records})
         if classes:
+            params: dict[str, Any] = {"classes": classes}
+            clauses = ["cm.name IN $classes"]
+            self._catalog_where("cm", clauses, params, sc)
+            # The tenant's model, read after the global one, takes over its name.
             for r in await self._read(
-                "MATCH (cm:CatalogModel) WHERE cm.name IN $classes "
-                "RETURN cm.name AS name, cm.selectable AS selectable",
-                classes=classes,
+                f"MATCH (cm:CatalogModel) WHERE {' AND '.join(clauses)} "
+                "RETURN cm.name AS name, cm.selectable AS selectable "
+                "ORDER BY coalesce(cm.tenant_id, '__global__') <> '__global__'",
+                **params,
             ):
                 selectable[r["name"]] = None if r["selectable"] is None else bool(r["selectable"])
         return class_summaries(records, selectable, ignore, limit)
@@ -368,8 +373,7 @@ class _ExploreMixin(_Neo4jRuntime):
         info = resolve_label(label)
         params: dict[str, Any] = {}
         clauses: list[str] = []
-        if info.scope_kind is not None:
-            self._scope_where("n", clauses, params, sc, info.scope_kind)
+        self._scope_where("n", clauses, params, sc, info.scope_kind)
         rows = await self._read(
             f"MATCH (n:`{info.label}`) {_where(clauses)}"
             f"WITH n ORDER BY n.`{info.key}` LIMIT 1 RETURN keys(n) AS ks",

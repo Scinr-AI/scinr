@@ -104,11 +104,13 @@ Return ONLY the JSON ColumnMapping object where every column appears at least on
 
 # ─── Builder functions ────────────────────────────────────────────────────────
 
+
 def build_tabular_decision_prompt(
-    theme_node: "ThemeNode", preview_markdown: str, headers: list[str]
+    theme_node: ThemeNode, preview_markdown: str, headers: list[str]
 ) -> str:
     """Build the model decision prompt for a tabular file (OpenAI reasoning models variant)."""
     from scinr.newton.utils.theme_registry import get_theme_registry
+
     theme_registry = get_theme_registry()
 
     catalog_block = theme_registry.build_catalog_block(theme_node)
@@ -157,6 +159,7 @@ def build_tabular_theme_prompt(
     """
     from scinr.newton.annotation.prompts_gpt_reasoning import THEME_CLASSIFICATION_PROMPT_TEMPLATE
     from scinr.newton.utils.theme_registry import get_theme_registry
+
     theme_registry = get_theme_registry()
 
     themes_block = theme_registry.get_theme_list_for_prompt()

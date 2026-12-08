@@ -14,7 +14,13 @@ from dataclasses import dataclass
 from typing import Any
 
 from scinr.newton.exceptions import NavigationError
-from scinr.newton.graph.identity import PRIMARY_LABELS, decode_key, encode_key, node_identity
+from scinr.newton.graph.identity import (
+    CATALOG_KEY_FIELDS,
+    PRIMARY_LABELS,
+    decode_key,
+    encode_key,
+    node_identity,
+)
 from scinr.newton.navigation import _map
 from scinr.newton.navigation._safe import safe_ident
 from scinr.newton.navigation._search_fields import SPECIAL_SEARCH_LABELS
@@ -81,6 +87,8 @@ def ident_fields() -> list[str]:
 def ident_key(label: str, ident: Mapping[str, Any]) -> str | None:
     """The encoded key of a node from its key properties; ``None`` if one is missing."""
     fields = node_identity([label])[1]
+    if label in CATALOG_KEY_FIELDS:
+        fields = fields[1:]  # a catalog node with no tenant is global (encode_key reads it so)
     if any(ident.get(f) is None for f in fields):
         return None
     return encode_key(label, ident)

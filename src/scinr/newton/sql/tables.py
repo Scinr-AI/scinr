@@ -152,17 +152,39 @@ entities = _dedup("entities", _col("value"), _col("normalized_value"))
 
 # ── Global catalog ───────────────────────────────────────────────────────────
 
-catalog_models = _table("catalog_models", _col("name", primary_key=True), _props())
+catalog_models = _table(
+    "catalog_models",
+    _col("_key", primary_key=True),
+    _col("tenant_id", nullable=False),
+    _col("name", nullable=False),
+    _props(),
+    sa.UniqueConstraint("tenant_id", "name"),
+)
 model_fields = _table(
     "model_fields",
     _col("_key", primary_key=True),
+    _col("tenant_id", nullable=False),
     _col("name", nullable=False),
     _col("model", nullable=False),
     _props(),
-    sa.UniqueConstraint("model", "name"),
+    sa.UniqueConstraint("tenant_id", "model", "name"),
 )
-entity_labels = _table("entity_labels", _col("label", primary_key=True), _props())
-themes = _table("themes", _col("path", primary_key=True), _props())
+entity_labels = _table(
+    "entity_labels",
+    _col("_key", primary_key=True),
+    _col("tenant_id", nullable=False),
+    _col("label", nullable=False),
+    _props(),
+    sa.UniqueConstraint("tenant_id", "label"),
+)
+themes = _table(
+    "themes",
+    _col("_key", primary_key=True),
+    _col("tenant_id", nullable=False),
+    _col("path", nullable=False),
+    _props(),
+    sa.UniqueConstraint("tenant_id", "path"),
+)
 
 # ── Relationships ────────────────────────────────────────────────────────────
 
@@ -193,9 +215,9 @@ def _edge_table(name: str, *leading: sa.Column) -> sa.Table:
 
 
 edges = _edge_table("edges", _col("tenant_id", nullable=False))
-catalog_edges = _edge_table("catalog_edges")
+catalog_edges = _edge_table("catalog_edges", _col("tenant_id", nullable=False))
 
-#: Read-only union of both relationship tables (``tenant_id`` is ``NULL`` for catalog edges).
+#: Read-only union of both relationship tables (``tenant_id`` of a catalog edge is its tenant, ``__global__`` for the global catalog).
 all_edges = sa.Table(
     "all_edges",
     metadata,

@@ -13,6 +13,7 @@ from scinr.newton.graph import get_graph_store
 from scinr.newton.utils.graph_concurrency import get_graph_semaphore
 from scinr.newton.utils.llm_repair import extract_raw_payload, run_repair_loop
 from scinr.newton.utils.llm_retry import with_llm_retry
+from scinr.newton.utils.theme_registry import catalog_tenants_for
 
 logger = logging.getLogger(__name__)
 
@@ -21,6 +22,7 @@ load_dotenv()
 
 
 # ── Helper: build node context XML ───────────────────────────────────────────
+
 
 def _build_node_context_xml(ctx: dict, depth: int = 0) -> str:
     """
@@ -80,6 +82,7 @@ def _build_annotation_human_message(ctx: dict, user_context: str = "") -> str:
 
 # ── Private helper: fetch node context ───────────────────────────────────────
 
+
 async def _fetch_node_context(node_data: dict) -> dict | None:
     """Fetch full context (InfoUnits + qualifying children) for a node.
 
@@ -115,6 +118,7 @@ async def _fetch_node_context(node_data: dict) -> dict | None:
 
 # ── Private helper: read theme ────────────────────────────────────────────────
 
+
 def _read_theme(node_data: dict) -> str:
     """Read the theme already classified during extraction from the node data.
 
@@ -124,6 +128,7 @@ def _read_theme(node_data: dict) -> str:
 
 
 # ── Private helper: decide model ──────────────────────────────────────────────
+
 
 async def _decide_model(
     ctx: dict,
@@ -151,6 +156,7 @@ async def _decide_model(
         (decision, error) — exactly one of the two will be non-None on failure.
     """
     from scinr.newton.utils.theme_registry import get_theme_registry
+
     theme_registry = get_theme_registry()
 
     theme_node = theme_registry.find_best_theme(theme)
@@ -171,7 +177,10 @@ async def _decide_model(
     if parsed is not None:
         logger.info(
             "_decide_model: decision for node '%s' (theme=%s, class=%s, confidence=%s)",
-            node_id, theme_node.path, parsed.matched_model_class, parsed.confidence,
+            node_id,
+            theme_node.path,
+            parsed.matched_model_class,
+            parsed.confidence,
         )
         return parsed, None
 
@@ -180,9 +189,7 @@ async def _decide_model(
     current_error = (
         str(result["parsing_error"]) if result.get("parsing_error") else "Unknown parsing error"
     )
-    logger.warning(
-        "_decide_model: parse failed for node '%s', starting repair loop", node_id
-    )
+    logger.warning("_decide_model: parse failed for node '%s', starting repair loop", node_id)
 
     repaired = await run_repair_loop(
         schema=AnnotationDecision,
@@ -199,6 +206,7 @@ async def _decide_model(
 
 
 # ── Private helper: write decision ────────────────────────────────────────────
+
 
 async def _write_decision(
     full_id: str,
@@ -218,7 +226,14 @@ async def _write_decision(
         Error message on failure, None on success.
     """
     try:
-        await get_graph_store().annotation.write_annotation(full_id, decision, document_name)
+        classes = [decision.matched_model_class] if decision.matched_model_class else []
+        classes += [cm.model_class for cm in decision.complementary_models]
+        await get_graph_store().annotation.write_annotation(
+            full_id,
+            decision,
+            document_name,
+            catalog_tenants=catalog_tenants_for(classes),
+        )
         logger.info(
             "_write_decision: wrote AnnotationDecision for node '%s' (class=%s, confidence=%s)",
             node_id,
@@ -227,13 +242,12 @@ async def _write_decision(
         )
         return None
     except Exception as exc:
-        logger.error(
-            "_write_decision: graph write failed for '%s': %s", node_id, exc
-        )
+        logger.error("_write_decision: graph write failed for '%s': %s", node_id, exc)
         return f"write failed for {node_id}: {exc}"
 
 
 # ── Slim orchestrator ─────────────────────────────────────────────────────────
+
 
 async def process_single_annotation_node(
     node_data: dict,

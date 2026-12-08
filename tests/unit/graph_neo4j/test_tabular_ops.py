@@ -274,7 +274,7 @@ class TestStandardWritePathStreams:
 
         assert table_id == "acme::doc::1::table_1"
         recording_sink.store.annotation.write_annotation.assert_awaited_once_with(
-            "acme::doc::1::table_1", decision, "doc"
+            "acme::doc::1::table_1", decision, "doc", catalog_tenants={}
         )
         ((create_name, (table,)),) = recording_sink.calls
         assert create_name == "create_table"

@@ -125,3 +125,116 @@ class TestSchemaOps:
         Neo4jGraphStore().schema.ensure_indexes(iter(["idx_model_decision_uid"]))
 
         assert len(driver.queries) == 1
+
+
+class TestCatalogTenantSchema:
+    """Backfill, constraints and indexes of the catalog with tenant."""
+
+    class _Session:
+        def __init__(self, queries: list[str]) -> None:
+            self.queries = queries
+
+        def execute_write(self, fn):
+            return fn(self)
+
+        def run(self, query, **params):
+            self.queries.append(" ".join(query.split()))
+
+    def test_statements_backfill_first_then_drop_then_create(self):
+        queries: list[str] = []
+
+        schema_mod.ensure_catalog_tenant_schema(self._Session(queries))
+
+        assert queries[0] == (
+            "MATCH (n) WHERE (n:CatalogModel OR n:ModelField OR n:EntityLabel OR n:Theme) "
+            "AND n.tenant_id IS NULL SET n.tenant_id = '__global__'"
+        )
+        assert queries[1:3] == [
+            "DROP CONSTRAINT constraint_model_field_name_model IF EXISTS",
+            "DROP CONSTRAINT constraint_entity_label_label IF EXISTS",
+        ]
+        creates = queries[3:]
+        assert any(
+            "FOR (mf:ModelField) REQUIRE (mf.tenant_id, mf.name, mf.model) IS UNIQUE" in q
+            for q in creates
+        )
+        assert any(
+            "FOR (el:EntityLabel) REQUIRE (el.tenant_id, el.label) IS UNIQUE" in q for q in creates
+        )
+        # CatalogModel and Theme only get an index: they never had a uniqueness constraint
+        assert not any("CatalogModel" in q and "CONSTRAINT" in q for q in creates)
+        assert not any("Theme" in q and "CONSTRAINT" in q for q in creates)
+        assert all("IF NOT EXISTS" in q for q in creates)
+
+    def test_the_old_single_tenant_constraints_are_no_longer_created_by_setup(self):
+        names = [name for name, _ in schema_mod._UNIQUE_CONSTRAINTS]
+        assert "constraint_model_field_name_model" not in names
+        assert "constraint_entity_label_label" not in names
+
+    async def test_the_async_variant_emits_the_same_statements(self):
+        queries: list[str] = []
+
+        class _AsyncSession:
+            async def run(self, query):
+                queries.append(" ".join(query.split()))
+                return SimpleNamespace(consume=_consume)
+
+        async def _consume():
+            return None
+
+        await schema_mod.aensure_catalog_tenant_schema(_AsyncSession())
+
+        expected: list[str] = []
+        schema_mod.ensure_catalog_tenant_schema(self._Session(expected))
+        assert queries == expected
+
+    async def test_once_per_process_and_base_and_reset(self, monkeypatch):
+        cfg = SimpleNamespace(neo4j_uri="bolt://x", neo4j_database="db")
+        monkeypatch.setattr(schema_mod, "get_config", lambda: cfg)
+        monkeypatch.setattr(schema_mod, "_catalog_schema_ready", set())
+        runs: list[int] = []
+
+        async def _fake(session):
+            runs.append(1)
+
+        monkeypatch.setattr(schema_mod, "aensure_catalog_tenant_schema", _fake)
+
+        await schema_mod.aensure_catalog_tenant_schema_once(object())
+        await schema_mod.aensure_catalog_tenant_schema_once(object())
+        assert runs == [1]
+
+        cfg.neo4j_database = "other"
+        await schema_mod.aensure_catalog_tenant_schema_once(object())
+        assert runs == [1, 1]
+
+        schema_mod.reset_catalog_schema_memo()
+        await schema_mod.aensure_catalog_tenant_schema_once(object())
+        assert runs == [1, 1, 1]
+
+    def test_sync_ensure_runs_once_per_base(self, monkeypatch):
+        cfg = SimpleNamespace(neo4j_uri="bolt://x", neo4j_database="db")
+        monkeypatch.setattr(schema_mod, "get_config", lambda: cfg)
+        monkeypatch.setattr(schema_mod, "_catalog_schema_ready", set())
+        queries: list[str] = []
+
+        class _SessionCtx:
+            def __enter__(self):
+                return TestCatalogTenantSchema._Session(queries)
+
+            def __exit__(self, *exc):
+                return False
+
+        class _Driver:
+            def session(self, **kwargs):
+                return _SessionCtx()
+
+            def close(self):
+                pass
+
+        monkeypatch.setattr(driver_mod, "get_driver", lambda: _Driver())
+        store = Neo4jGraphStore()
+        with store.sync_scope():
+            store.schema.ensure_catalog_tenant()
+            first = len(queries)
+            store.schema.ensure_catalog_tenant()
+        assert first > 0 and len(queries) == first

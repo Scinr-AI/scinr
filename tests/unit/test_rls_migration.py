@@ -27,8 +27,11 @@ def generator():
     return module
 
 
-def test_the_committed_file_is_what_the_generator_produces(generator) -> None:
+def test_the_committed_files_are_what_the_generator_produces(generator) -> None:
     assert generator.TARGET.read_text(encoding="utf-8") == generator.render(), (
+        "run .venv/bin/python scripts/gen_rls_migration.py"
+    )
+    assert generator.TARGET_CATALOG.read_text(encoding="utf-8") == generator.render_catalog(), (
         "run .venv/bin/python scripts/gen_rls_migration.py"
     )
 
@@ -37,16 +40,40 @@ def test_every_tenant_table_has_its_four_policies(generator) -> None:
     text = generator.TARGET.read_text(encoding="utf-8")
     tables = generator.tenant_tables()
     assert {"documents", "edges", "raw_file_chunks", "frozen_snapshots", "pages"} <= set(tables)
-    assert not {"catalog_models", "catalog_edges", "newton_schema", "all_edges"} & set(tables)
+    assert not set(generator.catalog_tables()) & set(tables)
+    assert not {"newton_schema", "all_edges"} & set(tables)
     for table in tables:
         assert f"ALTER TABLE {{schema}}.{table} FORCE ROW LEVEL SECURITY" in text
         for policy in ("tenant_read", "tenant_ins", "tenant_upd", "tenant_del"):
             assert f"CREATE POLICY {policy} ON {{schema}}.{table} " in text
 
 
+def test_every_catalog_table_has_its_three_policies_and_no_delete(generator) -> None:
+    text = generator.TARGET_CATALOG.read_text(encoding="utf-8")
+    assert generator.catalog_tables() == [
+        "catalog_edges",
+        "catalog_models",
+        "entity_labels",
+        "model_fields",
+        "themes",
+    ]
+    for table in generator.catalog_tables():
+        assert f"ALTER TABLE {{schema}}.{table} FORCE ROW LEVEL SECURITY" in text
+        for policy in ("catalog_read", "catalog_ins", "catalog_upd"):
+            assert f"CREATE POLICY {policy} ON {{schema}}.{table} " in text
+    assert "FOR DELETE" not in text
+    assert "tenant_" not in text.replace("tenant_id", "")  # none of the data policies
+
+
+def test_the_catalog_policy_lets_everyone_use_the_global_rows(generator) -> None:
+    text = generator.TARGET_CATALOG.read_text(encoding="utf-8")
+    assert "tenant_id = '__global__' OR {schema}.newton_can_read(tenant_id)" in text
+    assert "tenant_id = '__global__' OR {schema}.newton_can_write(tenant_id)" in text
+
+
 def test_the_rls_track_follows_the_migration_naming_rules() -> None:
     directory = runner.migrations_dir("postgres") / runner.RLS_FOLDER
-    assert [n for n, _ in runner.list_migrations(directory)] == [1]
+    assert [n for n, _ in runner.list_migrations(directory)] == [1, 2]
     # The normal track does not pick the RLS folder up.
     assert runner.latest_version("postgres") >= 2
 

@@ -260,6 +260,7 @@ STEP 7 — Produce the AnnotationDecision output:
 
 # ─── Builder functions ────────────────────────────────────────────────────────
 
+
 def build_theme_classification_prompt(
     themes_block: str,
     document_name: str = "",
@@ -272,8 +273,7 @@ def build_theme_classification_prompt(
     if theme_histogram:
         lines.append(f"Recent classifications: {theme_histogram}")
     document_context = (
-        "<document_context>\n" + "\n".join(lines) + "\n</document_context>"
-        if lines else ""
+        "<document_context>\n" + "\n".join(lines) + "\n</document_context>" if lines else ""
     )
     return THEME_CLASSIFICATION_PROMPT_TEMPLATE.format(
         themes_block=themes_block,
@@ -281,9 +281,10 @@ def build_theme_classification_prompt(
     )
 
 
-def build_annotation_decision_prompt(theme_node: "ThemeNode") -> str:
+def build_annotation_decision_prompt(theme_node: ThemeNode) -> str:
     """Build the annotation decision prompt by injecting the theme-specific model catalog."""
     from scinr.newton.utils.theme_registry import get_theme_registry
+
     theme_registry = get_theme_registry()
     catalog_block = theme_registry.build_catalog_block(theme_node)
     return DECISION_PROMPT_TEMPLATE.format(catalog_block=catalog_block)

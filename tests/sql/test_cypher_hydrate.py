@@ -181,6 +181,7 @@ def _write_graph() -> dict[str, dict[str, Any]]:
             sa.insert(T.catalog_edges),
             [
                 {
+                    "tenant_id": "t",
                     "type": "HAS_FIELD",
                     "src_label": "CatalogModel",
                     "src_key": _key("CatalogModel"),

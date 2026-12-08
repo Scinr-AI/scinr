@@ -20,16 +20,19 @@ def test_document_key_is_a_json_array_that_keeps_the_integer() -> None:
 
 
 def test_model_field_key_follows_the_catalog_field_order() -> None:
-    assert CATALOG_KEY_FIELDS["ModelField"] == ("name", "model")
-    key = encode_key("ModelField", {"model": "Invoice", "name": "total"})
-    assert key == '["total","Invoice"]'
-    assert decode_key("ModelField", key) == {"name": "total", "model": "Invoice"}
+    assert CATALOG_KEY_FIELDS["ModelField"] == ("tenant_id", "name", "model")
+    key = encode_key("ModelField", {"tenant_id": "__global__", "model": "Invoice", "name": "total"})
+    assert key == '["__global__","total","Invoice"]'
+    assert decode_key("ModelField", key) == {
+        "tenant_id": "__global__",
+        "name": "total",
+        "model": "Invoice",
+    }
 
 
 @pytest.mark.parametrize(
     "label, field",
-    [("StructureNode", "id"), *[(label, "uid") for label in UID_LABELS]]
-    + [(label, fields[0]) for label, fields in CATALOG_KEY_FIELDS.items() if len(fields) == 1],
+    [("StructureNode", "id"), *[(label, "uid") for label in UID_LABELS]],
 )
 def test_single_field_keys_are_the_value_itself(label: str, field: str) -> None:
     assert encode_key(label, {field: "abc|def"}) == "abc|def"

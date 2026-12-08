@@ -12,6 +12,7 @@ To add a new prompt family:
   2. Add the new PromptFamily member to config.py
   3. Add an elif branch in each dispatcher function below
 """
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -22,9 +23,11 @@ if TYPE_CHECKING:
 
 # ── Dispatcher ─────────────────────────────────────────────────────────────────
 
+
 def _m():
     """Return the tabular prompt module for the currently configured PromptFamily."""
     from scinr.newton.config import PromptFamily, get_prompt_family
+
     family = get_prompt_family(stage="tabular")
     if family == PromptFamily.CLAUDE:
         from scinr.newton.tabular import prompts_claude as m
@@ -36,7 +39,7 @@ def _m():
 
 
 def build_tabular_decision_prompt(
-    theme_node: "ThemeNode", preview_markdown: str, headers: list[str]
+    theme_node: ThemeNode, preview_markdown: str, headers: list[str]
 ) -> str:
     """Build the model decision prompt for a tabular file."""
     return _m().build_tabular_decision_prompt(theme_node, preview_markdown, headers)
@@ -51,7 +54,11 @@ def build_tabular_mapping_prompt(
 ) -> str:
     """Build the column mapping prompt for a tabular file."""
     return _m().build_tabular_mapping_prompt(
-        matched_model_class, preview_markdown, headers, supplementary_fields, complementary_model_names
+        matched_model_class,
+        preview_markdown,
+        headers,
+        supplementary_fields,
+        complementary_model_names,
     )
 
 
@@ -66,6 +73,7 @@ def build_tabular_theme_prompt(
 
 
 # ── Shared utilities (used by both family-specific modules) ────────────────────
+
 
 def _is_scalar_field(annotation) -> bool:
     """Return True for scalar-mappable annotations: str, int, float, bool, Literal[...],
@@ -95,9 +103,9 @@ def _is_scalar_field(annotation) -> bool:
 
     # Union / Optional — scalar if ALL non-None args are scalar
     import types as _builtin_types
+
     is_union = origin is typing.Union or (
-        hasattr(_builtin_types, "UnionType")
-        and isinstance(annotation, _builtin_types.UnionType)
+        hasattr(_builtin_types, "UnionType") and isinstance(annotation, _builtin_types.UnionType)
     )
     if is_union:
         for arg in args:

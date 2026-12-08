@@ -58,8 +58,9 @@ def clean_config():
 
     # Also reset the theme registry so it doesn't bleed between tests
     try:
-        import scinr.newton.utils.theme_registry as tr_module
-        tr_module._registry_instance = None
+        from scinr.newton.utils.theme_registry import reset_theme_registry
+
+        reset_theme_registry()
     except Exception:
         pass
 

@@ -911,14 +911,11 @@ class LayerResolver:
         if binding.kind == "relationship":
             return json_property(self.dialect, binding.table.c.props, key)
         if binding.is_any_node:
-            if key == "tenant_id":  # a column of any_node: NULL in the catalog branches
+            if key == "tenant_id":  # a column of any_node
                 return Typed(binding.table.c[DERIVED["tenant_id"]], S.STRING)
             return json_property(self.dialect, self._any_node_document(binding.table), key)
         label = binding.table_label
         assert label is not None
-        if key == "tenant_id" and not catalog.has_tenant(label):
-            # Catalog nodes have no tenant (00-maestro 4.2).
-            return Typed(sa.cast(sa.null(), sa.Text), S.STRING)
         return table_property(self.dialect, binding.table, label, key)
 
     def dynamic_property(self, target: Typed, key: Typed) -> Typed:

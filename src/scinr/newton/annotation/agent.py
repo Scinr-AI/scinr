@@ -23,6 +23,7 @@ public): by ``doc_path`` when given, otherwise by ``document_name``. Each leaf
 is then processed by its ``(tenant_id, path)`` — a name never selects nodes of
 another document, or of another tenant.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -66,7 +67,9 @@ async def _run_annotation_for_single_document(
     """
     logger.info(
         "Starting annotation agent for document: %r (path=%r, tenant=%r)",
-        document_name, doc_path, tenant_id,
+        document_name,
+        doc_path,
+        tenant_id,
     )
     final_state = await _run_annotation_parallel(
         document_name,
@@ -80,7 +83,9 @@ async def _run_annotation_for_single_document(
     n_errors = len(final_state.get("errors", []))
     logger.info(
         "Annotation complete: %d nodes processed, %d errors for document: %r",
-        n_nodes, n_errors, document_name,
+        n_nodes,
+        n_errors,
+        document_name,
     )
     if final_state.get("errors"):
         for err in final_state["errors"]:
@@ -127,6 +132,7 @@ async def _run_annotation_parallel(
     from scinr.newton.annotation.nodes import process_single_annotation_node
     from scinr.newton.graph import get_graph_store
     from scinr.newton.utils.theme_registry import get_theme_registry
+
     theme_registry = get_theme_registry()
 
     store = get_graph_store()
@@ -144,7 +150,8 @@ async def _run_annotation_parallel(
 
     logger.info(
         "_run_annotation_parallel: %d nodes to annotate for document %r",
-        len(nodes), document_name,
+        len(nodes),
+        document_name,
     )
 
     if not nodes:
@@ -158,7 +165,9 @@ async def _run_annotation_parallel(
     semaphore = get_llm_semaphore()
     raw_results = await asyncio.gather(
         *[
-            process_single_annotation_node(node, document_name, semaphore, user_context=doc_context or "")
+            process_single_annotation_node(
+                node, document_name, semaphore, user_context=doc_context or ""
+            )
             for node in nodes
         ],
         return_exceptions=True,
@@ -168,14 +177,18 @@ async def _run_annotation_parallel(
     for node, result in zip(nodes, raw_results):
         if isinstance(result, Exception):
             node_id = node.get("node_id", "unknown")
-            logger.error("_run_annotation_parallel: unhandled exception for %r: %s", node_id, result)
+            logger.error(
+                "_run_annotation_parallel: unhandled exception for %r: %s", node_id, result
+            )
             errors.append(f"[{node_id}] unhandled: {result}")
         elif result.get("error"):
             errors.append(result["error"])
 
     logger.info(
         "_run_annotation_parallel: complete for %r — %d nodes, %d errors",
-        document_name, len(nodes), len(errors),
+        document_name,
+        len(nodes),
+        len(errors),
     )
     return {
         "document_name": document_name,
@@ -283,7 +296,9 @@ async def run_annotation_agent(
         async with semaphore:
             logger.info(
                 "Processing leaf document %r (path=%r, parent: %r)",
-                leaf.name, leaf.path, doc_path or document_name,
+                leaf.name,
+                leaf.path,
+                doc_path or document_name,
             )
             return await _run_annotation_for_single_document(
                 leaf.name,
@@ -389,6 +404,8 @@ async def run_manual_annotation(
     # Validate that the model exists in the registry before touching the graph database.
     # resolve_model_class raises KeyError with the full list of available classes.
     from scinr.newton.entity_extraction.model_resolver import resolve_model_class
+    from scinr.newton.utils.theme_registry import get_theme_registry
+
     resolve_model_class(model_class)
 
     from scinr.newton.graph import get_graph_store
@@ -402,7 +419,11 @@ async def run_manual_annotation(
     for leaf in leaves:
         try:
             count = await store.annotation.write_manual_annotation(
-                leaf.name, model_class, tenant_id=tenant_id, doc_path=leaf.path
+                leaf.name,
+                model_class,
+                tenant_id=tenant_id,
+                doc_path=leaf.path,
+                catalog_tenant_id=get_theme_registry().catalog_tenant_for_class(model_class),
             )
             total_count += count
             logger.info(
@@ -412,9 +433,7 @@ async def run_manual_annotation(
                 leaf.path,
             )
         except Exception as exc:  # noqa: BLE001
-            logger.error(
-                "Manual annotation failed for leaf document %r: %s", leaf.path, exc
-            )
+            logger.error("Manual annotation failed for leaf document %r: %s", leaf.path, exc)
 
     return total_count
 

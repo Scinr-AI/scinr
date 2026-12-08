@@ -41,6 +41,7 @@ from scinr.newton.navigation.sql._translate import translate_where
 from scinr.newton.navigation.sql._walk import UNBOUNDED_HOPS, reached, walk
 from scinr.newton.sql import tables as T
 from scinr.newton.sql.names import LABEL_TABLE
+from scinr.newton.utils.tenancy import GLOBAL_CATALOG_TENANT
 
 _STRUCTURE_EDGES = ("HAS_STRUCTURE", "HAS_CHILD")
 _ROLE_OF_LABEL = {label: role for role, label in ROLE_TO_LABEL.items()}
@@ -145,16 +146,16 @@ class _ExploreMixin(_SqlRuntime):
             )
         dl = self._dl
         stmt = (
-            sa.select(
-                link.c.src_key.label("s"), link.c.type.label("t"), link.c.dst_key.label("d")
-            )
+            sa.select(link.c.src_key.label("s"), link.c.type.label("t"), link.c.dst_key.label("d"))
             .select_from(
                 link.join(er, er.c.uid == link.c.src_key).join(mi, mi.c.uid == link.c.dst_key)
             )
             .where(*conditions)
             .group_by(link.c.src_key, link.c.type, link.c.dst_key)
             .order_by(
-                dl.order_text(link.c.src_key), dl.order_text(link.c.type), dl.order_text(link.c.dst_key)
+                dl.order_text(link.c.src_key),
+                dl.order_text(link.c.type),
+                dl.order_text(link.c.dst_key),
             )
         )
         return self._limit(stmt, limit).subquery("triples")
@@ -195,7 +196,13 @@ class _ExploreMixin(_SqlRuntime):
         classes = sorted({node["model_class"] for node, _ in records})
         if classes:
             cm = T.catalog_models
-            for row in await self._read(sa.select(cm).where(cm.c.name.in_(classes))):
+            # The tenant's model, read after the global one, takes over its name.
+            models = await self._read(
+                sa.select(cm)
+                .where(cm.c.name.in_(classes), *self._catalog_conditions(cm, sc))
+                .order_by(cm.c.tenant_id != GLOBAL_CATALOG_TENANT, cm.c.tenant_id)
+            )
+            for row in models:
                 value = self._node("catalog_models", row).get("selectable")
                 selectable[row["name"]] = None if value is None else bool(value)
         return class_summaries(records, selectable, ignore, limit)
@@ -476,7 +483,10 @@ class _ExploreMixin(_SqlRuntime):
         by_uid = {row["uid"]: row for row in rows}
         hits = search_hits((self._node("model_instances", r) for r in rows), text, ignore, limit)
         refs = await self._mi_refs([by_uid[node["uid"]] for node, _ in hits])
-        return [ModelInstanceMatch(instance=ref, field=field) for ref, (_, field) in zip(refs, hits, strict=True)]
+        return [
+            ModelInstanceMatch(instance=ref, field=field)
+            for ref, (_, field) in zip(refs, hits, strict=True)
+        ]
 
     async def list_model_instance_field_keys(
         self,
@@ -522,7 +532,9 @@ class _ExploreMixin(_SqlRuntime):
         conditions: list[sa.ColumnElement[bool]] = []
         if info.label != info.primary:
             conditions.append(table.c.role == _ROLE_OF_LABEL[info.label])
-        if info.scope_kind is not None:
+        if info.scope_kind == "catalog":
+            conditions.extend(self._catalog_conditions(table, sc))
+        else:
             conditions.extend(self._scope(table, sc, info.scope_kind))
         from scinr.newton.sql.names import KEY_COLUMN
 

@@ -18,7 +18,7 @@ from scinr.newton import configure
 from scinr.newton.sql.engine import reset_engines
 from tests.sql.conftest import _skip_unless_pg_wipeable, pg_schema, pg_url  # noqa: F401
 
-from ._support import RlsDb, RlsRole, provision, teardown
+from ._support import RlsDb, RlsRole, provision, provision_with_owner, teardown
 
 
 @pytest.fixture
@@ -28,6 +28,21 @@ def rls_db() -> Iterator[RlsDb]:
 
     admin_url = _skip_unless_pg_wipeable()
     db = provision(admin_url)
+    try:
+        yield db
+    finally:
+        reset_graph_store()
+        reset_engines()
+        teardown(db)
+
+
+@pytest.fixture
+def rls_db_owned() -> Iterator[RlsDb]:
+    """As ``rls_db``, with the schema owned by a role that is not a superuser (``admin_url``)."""
+    from scinr.newton.graph import reset_graph_store
+
+    superuser_url = _skip_unless_pg_wipeable()
+    db = provision_with_owner(superuser_url)
     try:
         yield db
     finally:

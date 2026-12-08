@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from typing import Any
 
 from scinr.newton.exceptions import GraphConnectionError, NavigationError
+from scinr.newton.navigation._labels import LabelScope
 from scinr.newton.navigation.base import (
     DEFAULT_MAX_DEPTH,
     INSTANCE_CONTAINMENT_DEPTH,
@@ -21,7 +22,7 @@ from scinr.newton.navigation.base import (
 from scinr.newton.navigation.neo4j._safe import resolve_depth
 from scinr.newton.navigation.scope import Scope, ScopeKind
 from scinr.newton.utils.redaction import redact_secrets
-from scinr.newton.utils.tenancy import PUBLIC_TENANT
+from scinr.newton.utils.tenancy import GLOBAL_CATALOG_TENANT, PUBLIC_TENANT
 
 logger = logging.getLogger(__name__)
 
@@ -29,14 +30,27 @@ logger = logging.getLogger(__name__)
 # one-off normalised Triple predicate). Used only as a documented reference /
 # ordering hint; ``list_relationship_types`` computes the real set from the graph.
 STRUCTURAL_REL_HINT: tuple[str, ...] = (
-    "IS_COMPOSED_OF", "HAS_NEWER_VERSION",
-    "HAS_STRUCTURE", "HAS_CHILD", "HAS_INFO_UNIT",
-    "HAS_MODEL_DECISION", "MATCHED_MODEL", "HAS_COMPLEMENTARY_MATCH",
-    "REFERS_TO_MODEL", "HAS_SUPPLEMENTARY_FIELD", "HAS_PROPOSED_MODEL",
+    "IS_COMPOSED_OF",
+    "HAS_NEWER_VERSION",
+    "HAS_STRUCTURE",
+    "HAS_CHILD",
+    "HAS_INFO_UNIT",
+    "HAS_MODEL_DECISION",
+    "MATCHED_MODEL",
+    "HAS_COMPLEMENTARY_MATCH",
+    "REFERS_TO_MODEL",
+    "HAS_SUPPLEMENTARY_FIELD",
+    "HAS_PROPOSED_MODEL",
     "HAS_PROPOSED_FIELD",
-    "HAS_EXTRACTION", "USES_PRIMARY_MODEL", "USES_COMPLEMENTARY_MODEL",
-    "REFERENCES", "HAS_ENTITY",
-    "HAS_FIELD", "AGGREGATES", "BELONGS_TO_THEME", "PRODUCES_ENTITY",
+    "HAS_EXTRACTION",
+    "USES_PRIMARY_MODEL",
+    "USES_COMPLEMENTARY_MODEL",
+    "REFERENCES",
+    "HAS_ENTITY",
+    "HAS_FIELD",
+    "AGGREGATES",
+    "BELONGS_TO_THEME",
+    "PRODUCES_ENTITY",
     "HAS_SUBTOPIC",
 )
 
@@ -54,7 +68,7 @@ class _Neo4jRuntime:
         #: always borrow the shared ``get_async_driver()`` singleton).
         self._owns_driver = False
         self._database_override = database
-        self._key_field_counts: dict[str, int | None] = {}
+        self._key_field_counts: dict[tuple[str, str], int | None] = {}
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -79,7 +93,9 @@ class _Neo4jRuntime:
         except GraphConnectionError:
             raise
         except Exception as exc:  # noqa: BLE001 — normalise any driver error
-            raise GraphConnectionError(f"Neo4j is not reachable: {redact_secrets(str(exc))}") from exc
+            raise GraphConnectionError(
+                f"Neo4j is not reachable: {redact_secrets(str(exc))}"
+            ) from exc
 
     def _database(self) -> str | None:
         if self._database_override is not None:
@@ -114,6 +130,7 @@ class _Neo4jRuntime:
 
         async def _run() -> list[dict[str, Any]]:
             async with driver.session(database=self._database()) as session:
+
                 async def _tx(tx: Any) -> list[dict[str, Any]]:
                     res = await tx.run(cypher, **params)
                     return [r.data() async for r in res]
@@ -179,7 +196,7 @@ class _Neo4jRuntime:
         clauses: list[str],
         params: dict[str, Any],
         scope: Scope,
-        kind: ScopeKind = "scalar",
+        kind: LabelScope = "scalar",
         *,
         tenant: bool = True,
     ) -> None:
@@ -188,10 +205,29 @@ class _Neo4jRuntime:
         Plain property predicates on the denormalized tenant / provenance
         properties written at ingestion — never a traversal up to ``:Document``.
         *kind* tells how the node stores its provenance (see
-        :data:`~scinr.newton.navigation.scope.ScopeKind`).
+        :data:`~scinr.newton.navigation.scope.ScopeKind`); ``"catalog"``: a catalog node, read
+        by tenant (:meth:`_catalog_where`).
         """
+        if kind == "catalog":
+            clauses.extend(scope.catalog_clauses(alias))
+            params.update(scope.catalog_params())
+            return
         clauses.extend(scope.clauses(alias, kind, tenant=tenant))
         params.update(scope.params(tenant=tenant))
+
+    @staticmethod
+    def _catalog_where(
+        alias: str,
+        clauses: list[str],
+        params: dict[str, Any],
+        scope: Scope,
+        *,
+        include_inactive: bool = True,
+    ) -> None:
+        """Append the catalog predicates of the scope on *alias* (in place): the global catalog
+        and the tenants' of the scope, without the inactive nodes unless asked."""
+        clauses.extend(scope.catalog_clauses(alias, include_inactive=include_inactive))
+        params.update(scope.catalog_params())
 
     @staticmethod
     def _doc_where(
@@ -206,9 +242,7 @@ class _Neo4jRuntime:
         params.update(scope.params())
         return f"WHERE {' AND '.join(clauses)} " if clauses else ""
 
-    async def _single_document_scope(
-        self, path: str, version: int | None, scope: Scope
-    ) -> Scope:
+    async def _single_document_scope(self, path: str, version: int | None, scope: Scope) -> Scope:
         """Pin *scope* to the one tenant a single-document method means.
 
         With a single tenant in scope nothing is queried. Otherwise the
@@ -250,23 +284,33 @@ class _Neo4jRuntime:
             out += f" LIMIT {int(limit)}"
         return out
 
-    async def _instance_key_field_count(self, model_class: str) -> int | None:
-        """Number of ``instance_key`` fields declared for *model_class* (memoised).
+    async def _instance_key_field_count(
+        self, model_class: str, tenant_id: str | None = None
+    ) -> int | None:
+        """Number of ``instance_key`` fields declared for *model_class* (memoised by tenant and
+        name). The model is the one of *tenant_id* when it has one, else the global one.
 
-        ``None`` when the model has no ``:CatalogModel`` entry at all.
+        ``None`` when no such ``:CatalogModel`` exists.
         """
-        if model_class in self._key_field_counts:
-            return self._key_field_counts[model_class]
+        if tenant_id in (None, PUBLIC_TENANT):  # public data only sees the global catalogue
+            tenant_id = GLOBAL_CATALOG_TENANT
+        memo_key = (tenant_id, model_class)
+        if memo_key in self._key_field_counts:
+            return self._key_field_counts[memo_key]
         rec = await self._read_one(
             """
             MATCH (cm:CatalogModel {name: $mc})
+            WHERE coalesce(cm.tenant_id, $global) IN [$global, $tenant]
+            WITH cm ORDER BY coalesce(cm.tenant_id, $global) = $global LIMIT 1
             OPTIONAL MATCH (cm)-[:HAS_FIELD]->(f:ModelField {is_instance_key: true})
             RETURN count(f) AS n
             """,
             mc=model_class,
+            tenant=tenant_id,
+            **{"global": GLOBAL_CATALOG_TENANT},
         )
         val: int | None = None if rec is None else int(rec.get("n", 0) or 0)
-        self._key_field_counts[model_class] = val
+        self._key_field_counts[memo_key] = val
         return val
 
     async def _is_shell(self, node_props: Mapping[str, Any]) -> bool | None:
@@ -274,7 +318,7 @@ class _Neo4jRuntime:
         mc = node_props.get("model_class")
         if not mc:
             return None
-        n_keys = await self._instance_key_field_count(str(mc))
+        n_keys = await self._instance_key_field_count(str(mc), node_props.get("tenant_id"))
         if not n_keys:
             return None
         real_props = sum(1 for k in node_props if not k.startswith("_"))

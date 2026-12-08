@@ -47,8 +47,8 @@ def _db_columns(inspector, schema, name) -> set[str]:
 def test_migration_is_the_latest_version(sql_backend) -> None:
     ensure_schema()
     dialect = get_dialect(sql_backend.url)
-    # Postgres has one more migration than SQLite: the version of the RLS track.
-    assert runner.latest_version(dialect.name) == {"postgres": 2, "sqlite": 1}[dialect.name]
+    # Postgres has one more migration than SQLite: the version column of the RLS track.
+    assert runner.latest_version(dialect.name) == {"postgres": 3, "sqlite": 2}[dialect.name]
 
 
 def test_every_table_exists_with_the_same_columns_and_the_other_way_round(inspected) -> None:
@@ -124,4 +124,4 @@ def test_typed_columns_exclude_props_and_auxiliary_columns() -> None:
         assert "props" not in columns
         assert not any(c.startswith("_") for c in columns), name
     assert "_key" not in tables.TYPED_COLUMNS["documents"]
-    assert {"name", "model"} == tables.TYPED_COLUMNS["model_fields"]
+    assert {"tenant_id", "name", "model"} == tables.TYPED_COLUMNS["model_fields"]

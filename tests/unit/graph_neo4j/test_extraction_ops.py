@@ -262,6 +262,15 @@ class _Driver:
 
 
 @pytest.fixture(autouse=True)
+def _global_catalog(monkeypatch):
+    """Every class is global: the registry is not built (it needs a configuration)."""
+    registry = SimpleNamespace(
+        catalog_tenant_for_class=lambda name: "__global__", theme_for_class=lambda name: None
+    )
+    monkeypatch.setattr("scinr.newton.utils.theme_registry.get_theme_registry", lambda: registry)
+
+
+@pytest.fixture(autouse=True)
 def _store(monkeypatch):
     monkeypatch.setattr(
         extraction_mod, "get_config", lambda: SimpleNamespace(neo4j_database="neo4j")
@@ -365,7 +374,9 @@ class TestWriteSubgraphs:
         queries = [q for q, _ in driver.calls]
         assert "RETURN count(n) AS cnt" in queries[0]
         assert any("CREATE (er:ExtractionResult" in q for q in queries)
-        assert any("USES_PRIMARY_MODEL" in q for q in queries)
+        [link] = [(q, p) for q, p in driver.calls if "USES_PRIMARY_MODEL" in q]
+        assert "MERGE (cm:CatalogModel {tenant_id: $catalog_tenant, name: $name})" in link[0]
+        assert link[1]["catalog_tenant"] == "__global__"
         assert queries[-1].endswith("SET parent.`code` = $code, parent.`note` = $note")
 
     @pytest.mark.parametrize("method", ["write_extraction_subgraph", "write_triple_subgraph"])

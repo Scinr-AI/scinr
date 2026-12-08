@@ -22,12 +22,21 @@ from __future__ import annotations
 
 import inspect
 import logging
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from scinr.newton.annotation.agent import run_manual_annotation
 from scinr.newton.utils.document_resolver import LeafDocument
+
+
+@pytest.fixture(autouse=True)
+def _global_catalog(monkeypatch):
+    """Every class is global: the registry is not built (it needs a configuration)."""
+    registry = SimpleNamespace(catalog_tenant_for_class=lambda name: "__global__")
+    monkeypatch.setattr("scinr.newton.utils.theme_registry.get_theme_registry", lambda: registry)
+
 
 # ---------------------------------------------------------------------------
 # 1. Success path, single (non-folder) document
@@ -69,7 +78,11 @@ class TestRunManualAnnotationSingleDocumentSuccess:
 
         assert result == 5
         write_mock.assert_awaited_once_with(
-            "MyDoc", "SomeModelClass", tenant_id=None, doc_path="MyDoc"
+            "MyDoc",
+            "SomeModelClass",
+            tenant_id=None,
+            doc_path="MyDoc",
+            catalog_tenant_id="__global__",
         )
 
         error_records = [
@@ -115,10 +128,18 @@ class TestRunManualAnnotationFolderMultipleLeaves:
         assert result == 10
         assert write_mock.await_count == 2
         write_mock.assert_any_await(
-            "Leaf1", "SomeModelClass", tenant_id="acme", doc_path="SomeFolder/Leaf1"
+            "Leaf1",
+            "SomeModelClass",
+            tenant_id="acme",
+            doc_path="SomeFolder/Leaf1",
+            catalog_tenant_id="__global__",
         )
         write_mock.assert_any_await(
-            "Leaf2", "SomeModelClass", tenant_id="acme", doc_path="SomeFolder/Leaf2"
+            "Leaf2",
+            "SomeModelClass",
+            tenant_id="acme",
+            doc_path="SomeFolder/Leaf2",
+            catalog_tenant_id="__global__",
         )
 
 

@@ -586,7 +586,7 @@ def _candidates(
 def any_node(ctx: Context, labels: list[str], *, fence: bool = False, document: bool = True) -> Any:
     """``UNION ALL`` of the node tables of *labels* (00-maestro 4.2).
 
-    Columns ``_label`` (bound constant), ``_key``, ``tenant_id`` (``NULL`` in the catalog),
+    Columns ``_label`` (bound constant), ``_key``, ``tenant_id`` (``'__global__'`` in the global catalog),
     ``role`` (``NULL`` outside ``structure_nodes``) and, with *document*, ``_doc`` (every
     property, ``Dialect.node_document``; ``Context.needs_document``).
 
@@ -597,12 +597,11 @@ def any_node(ctx: Context, labels: list[str], *, fence: bool = False, document: 
     branches = []
     for label in labels:
         table = catalog.node_table(label).alias(ctx.fresh("n"))
-        tenant = table.c.tenant_id if catalog.has_tenant(label) else sa.cast(sa.null(), sa.Text)
         role = table.c.role if label == catalog.ROLE_TABLE_LABEL else sa.cast(sa.null(), sa.Text)
         columns = [
             sa.cast(ctx.constant(label), sa.Text).label(DERIVED["label"]),
             table.c[catalog.key_column(label)].label(DERIVED["key"]),
-            tenant.label(DERIVED["tenant_id"]),
+            table.c.tenant_id.label(DERIVED["tenant_id"]),
             role.label(DERIVED["role"]),
         ]
         if document:

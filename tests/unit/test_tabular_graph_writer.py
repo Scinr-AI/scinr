@@ -64,6 +64,13 @@ def _config(monkeypatch):
     )
 
 
+@pytest.fixture(autouse=True)
+def _global_catalog(monkeypatch):
+    """Every class is global: the registry is not built (it needs a configuration)."""
+    registry = SimpleNamespace(catalog_tenant_for_class=lambda name: "__global__")
+    monkeypatch.setattr("scinr.newton.utils.theme_registry.get_theme_registry", lambda: registry)
+
+
 @pytest.fixture
 def traversal():
     holder = {}
@@ -119,7 +126,9 @@ async def test_raw_rows_emission_order_and_arguments(traversal):
 
     assert table_id == _TABLE_ID
     store.tabular.delete_tabular_subgraph.assert_not_awaited()
-    store.annotation.write_annotation.assert_awaited_once_with(_TABLE_ID, _DECISION, "sheet")
+    store.annotation.write_annotation.assert_awaited_once_with(
+        _TABLE_ID, _DECISION, "sheet", catalog_tenants={}
+    )
     create, batch, *raw = sink.calls
     assert create[0] == "create_table"
     (table,) = create[1]

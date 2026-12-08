@@ -188,9 +188,7 @@ _PARENT_LABELS = frozenset({"ExtractionResult", "ModelInstance"})
 def _check_parent_label(label: str) -> None:
     """Reject any label other than the two a model subgraph can hang from."""
     if label not in _PARENT_LABELS:
-        raise ValueError(
-            f"parent label must be one of {sorted(_PARENT_LABELS)}, got {label!r}"
-        )
+        raise ValueError(f"parent label must be one of {sorted(_PARENT_LABELS)}, got {label!r}")
 
 
 # ---------------------------------------------------------------------------
@@ -527,9 +525,7 @@ async def _apply_field_relationships(
         elif isinstance(value, list):
             for i, item in enumerate(value):
                 if isinstance(item, BaseModel):
-                    await _apply_field_relationships(
-                        sink, item, entity_nodes, f"{field_path}[{i}]"
-                    )
+                    await _apply_field_relationships(sink, item, entity_nodes, f"{field_path}[{i}]")
 
 
 async def _apply_instance_relationships(
@@ -715,12 +711,38 @@ async def write_extraction_subgraph(
         await sink.delete_stale_extraction_result(node_full_id)
 
         # ── Create ExtractionResult node ──────────────────────────────────
+        # A model from a specification theme records which theme and version produced it
+        # (traceability); a built-in or path-loaded model has none.
+        from scinr.newton.utils.theme_registry import get_theme_registry
+
+        registry = get_theme_registry()
+        theme = registry.theme_for_class(primary_model_class)
+        trace = (
+            {
+                "theme_path": theme.path,
+                "theme_version": registry.theme_version(theme.path),
+                "spec_hash": theme.spec_hash,
+            }
+            if theme is not None and theme.spec_hash is not None
+            else {}
+        )
         await sink.create_extraction_result(
-            node_full_id, extraction_uid, document_name, primary_model_class, timestamp, prov
+            node_full_id,
+            extraction_uid,
+            document_name,
+            primary_model_class,
+            timestamp,
+            prov,
+            **trace,
         )
 
         # ── Link primary CatalogModel ─────────────────────────────────────
-        await sink.link_catalog_model(extraction_uid, primary_model_class, primary=True)
+        await sink.link_catalog_model(
+            extraction_uid,
+            registry.catalog_tenant_for_class(primary_model_class),
+            primary_model_class,
+            primary=True,
+        )
 
         # ── Link complementary CatalogModels that were actually extracted ─
         # Only write USES_COMPLEMENTARY_MODEL for Optional[BaseModel] fields
@@ -745,7 +767,12 @@ async def write_extraction_subgraph(
             if value is None:
                 continue  # LLM returned None — do not write the relationship
             # Actually extracted — write the relationship
-            await sink.link_catalog_model(extraction_uid, model_arg.__name__, primary=False)
+            await sink.link_catalog_model(
+                extraction_uid,
+                registry.catalog_tenant_for_class(model_arg.__name__),
+                model_arg.__name__,
+                primary=False,
+            )
 
         # ── Collect all entity nodes for Level 2 relationship resolution ──
         entity_nodes: dict[str, str] = {}  # field_path → labeled_entity_uid

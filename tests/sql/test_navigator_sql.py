@@ -131,7 +131,11 @@ async def test_execute_raw_cannot_write(nav, statement) -> None:
         await nav.execute_raw(statement)
     # the engine refused it: the data is intact and the connection is usable again
     assert await nav.execute_raw_one("SELECT count(*) AS n FROM documents") == {"n": 1}
-    _insert(sa.insert(T.entity_labels).values(label="after", props={}))  # the engine is writable
+    _insert(
+        sa.insert(T.entity_labels).values(
+            _key='["__global__","after"]', tenant_id="__global__", label="after", props={}
+        )
+    )  # the engine is writable
 
 
 async def test_execute_raw_checks_the_dialect_and_the_query(nav) -> None:
@@ -355,10 +359,15 @@ async def test_reached_keeps_each_node_once(nav) -> None:
 # ── tenant isolation of the free walks ───────────────────────────────────────
 
 
+_MODEL_KEY = '["__global__","M"]'
+
+
 def _two_tenants_sharing_a_model() -> None:
     ensure_schema()
     _insert(
-        sa.insert(T.catalog_models).values(name="M", props={}),
+        sa.insert(T.catalog_models).values(
+            _key=_MODEL_KEY, tenant_id="__global__", name="M", props={}
+        ),
         sa.insert(T.model_decisions).values(
             [
                 {"uid": "d-a", "tenant_id": "a", "job_id": "ja", "props": {}, "_document_key": "x"},
@@ -367,8 +376,8 @@ def _two_tenants_sharing_a_model() -> None:
         ),
         sa.insert(T.edges).values(
             [
-                _edge("MATCHED_MODEL", ("ModelDecision", "d-a"), ("CatalogModel", "M"), "a"),
-                _edge("MATCHED_MODEL", ("ModelDecision", "d-b"), ("CatalogModel", "M"), "b"),
+                _edge("MATCHED_MODEL", ("ModelDecision", "d-a"), ("CatalogModel", _MODEL_KEY), "a"),
+                _edge("MATCHED_MODEL", ("ModelDecision", "d-b"), ("CatalogModel", _MODEL_KEY), "b"),
             ]
         ),
     )

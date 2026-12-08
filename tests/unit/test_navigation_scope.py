@@ -26,12 +26,14 @@ from scinr.newton.navigation.scope import make_scope, resolve_selector  # noqa: 
 _NEO = {"neo4j_user": "neo4j", "neo4j_password": "pw", "llm": make_fake_llm()}
 
 SCOPE_KWARGS = ("tenant_id", "include_public", "created_by_user_id", "job_id")
-#: Global catalogue / lifecycle / raw methods: they take no scope.
+#: Lifecycle / raw / schema-wide methods: they take no scope.
 EXEMPT = {
     "connect", "close", "ping", "execute_raw", "execute_raw_one", "execute_cypher",
-    "list_catalog_models", "get_catalog_graph", "list_themes",
     "list_relationship_types", "list_node_labels",
 }
+#: Catalogue listings: they take the four filters but only ``tenant_id`` filters (the catalogue
+#: has no job or user), by ``$scope_catalog_tenants`` instead of ``$scope_tenant(s)``.
+CATALOG_METHODS = ("list_catalog_models", "get_catalog_graph", "list_themes")
 
 
 def _mk(responder=None) -> tuple[Neo4jGraphNavigator, FakeAsyncDriver]:
@@ -196,7 +198,9 @@ class TestSignatureContract:
 #: ``test_get_page_image_applies_the_full_scope``), so no Cypher to check here.
 _STORAGE_ONLY = {"get_page_image"}
 _NON_EXEMPT = sorted(
-    n for n in _public_methods(GraphNavigator) if n not in EXEMPT and n not in _STORAGE_ONLY
+    n
+    for n in _public_methods(GraphNavigator)
+    if n not in EXEMPT and n not in _STORAGE_ONLY and n not in CATALOG_METHODS
 )
 #: The uid embeds the tenant, so this lookup cannot span "all tenants" and
 #: resolves ``include_public`` by trying each tenant in turn (see its own tests).
@@ -251,7 +255,35 @@ class TestCypherContract:
         assert any(p.get("scope_job_ids") == ["j1", "j2"] for _, p in drv.last_queries)
         assert any(p.get("scope_user_ids") == ["u1"] for _, p in drv.last_queries)
 
-    @pytest.mark.parametrize("name", _NON_EXEMPT)
+    @pytest.mark.parametrize("name", CATALOG_METHODS)
+    async def test_catalogue_reads_the_global_catalog_and_the_tenants(self, name):
+        for scope, expected in (
+            ({"tenant_id": "acme"}, ["__global__", "acme"]),
+            ({"tenant_id": "acme", "include_public": True}, ["__global__", "acme"]),
+            ({"tenant_id": "__public__"}, ["__global__"]),
+        ):
+            drv = await _call(name, **scope)
+            assert _uses(drv, "scope_catalog_tenants"), (name, scope)
+            assert all(
+                p["scope_catalog_tenants"] == expected
+                for _, p in drv.last_queries
+                if "scope_catalog_tenants" in p
+            )
+
+    @pytest.mark.parametrize("name", CATALOG_METHODS)
+    async def test_catalogue_without_tenant_reads_everything(self, name):
+        drv = await _call(name)
+        assert not any("scope_catalog_tenants" in q for q, _ in drv.last_queries), name
+
+    @pytest.mark.parametrize("name", CATALOG_METHODS)
+    async def test_catalogue_hides_inactive_unless_asked(self, name):
+        drv = await _call(name)
+        assert any("coalesce(" in q and ".active, true)" in q for q, _ in drv.last_queries), name
+        nav, drv = _mk()
+        await getattr(nav, name)(include_inactive=True)
+        assert not any(".active, true)" in q for q, _ in drv.last_queries), name
+
+    @pytest.mark.parametrize("name", [*_NON_EXEMPT, *CATALOG_METHODS])
     async def test_empty_list_is_rejected_before_any_query(self, name):
         nav, drv = _mk()
         fn = getattr(nav, name)
@@ -442,8 +474,10 @@ class TestGraphSummary:
         s = await nav.get_graph_summary(tenant_id="acme")
         assert s.node_counts == {"Document": 2}
         assert s.documents == 2 and s.latest_documents == 1
-        scoped = [p for q, p in drv.last_queries if "x.tenant_id" in q]
+        scoped = [p for q, p in drv.last_queries if "(x:Document)" in q]
         assert scoped and all(p["scope_tenant"] == "acme" for p in scoped)
+        catalog = [p for q, p in drv.last_queries if "(x:CatalogModel)" in q]
+        assert catalog and all(p["scope_catalog_tenants"] == ["__global__", "acme"] for p in catalog)
 
     async def test_unscoped_summary_is_unchanged(self):
         nav, drv = _mk()
@@ -516,11 +550,11 @@ class TestScopedNavigator:
             await s.execute_raw("MATCH (n) RETURN n")
         assert drv.last_queries == []
 
-    async def test_catalogue_methods_pass_through(self):
+    async def test_catalogue_methods_get_the_tenant_of_the_view(self):
         nav, drv = _mk()
         s = nav.scoped(tenant_id="acme")
         await s.list_catalog_models()
-        assert not any("scope_" in q for q, _ in drv.last_queries)
+        assert any(p.get("scope_catalog_tenants") == ["__global__", "acme"] for _, p in drv.last_queries)
 
     async def test_scoped_of_scoped_only_narrows(self):
         nav, _ = _mk()

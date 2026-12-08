@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from scinr.newton.models.transcript import TranscriptCue
 from scinr.newton.storage.models import PageImageRecord, RawFileRecord
+from scinr.newton.utils.tenancy import GLOBAL_CATALOG_TENANT
 
 
 class _Base(BaseModel):
@@ -370,12 +371,22 @@ class CatalogFieldRef(_Base):
     is_instance_key: bool | None = None
     required: bool | None = None
     description: str | None = None
+    #: Tenant of the catalog (``"__global__"`` for the shared one).
+    tenant_id: str = GLOBAL_CATALOG_TENANT
+    #: ``False`` once a newer version of its theme no longer declares it.
+    active: bool = True
 
 
 class CatalogModelRef(_Base):
-    """A registered ``:CatalogModel``, optionally with its fields."""
+    """A registered ``:CatalogModel``, optionally with its fields.
+
+    ``tenant_id`` and ``active`` tell apart the models of two tenants that share a name, and the
+    ones a newer theme version dropped (hidden unless ``include_inactive=True``).
+    """
 
     name: str
+    tenant_id: str = GLOBAL_CATALOG_TENANT
+    active: bool = True
     description: str | None = None
     selectable: bool | None = None
     fields: list[CatalogFieldRef] = Field(default_factory=list)
@@ -416,6 +427,8 @@ class ThemeRef(_Base):
 
     name: str
     path: str | None = None
+    tenant_id: str = GLOBAL_CATALOG_TENANT
+    active: bool = True
 
 
 class ModelClassStat(_Base):
@@ -697,9 +710,7 @@ class PageText(_Base):
         if self.transcript is None or not text:
             return []
         needle = " ".join(text.split()).lower()
-        return [
-            cue for cue in self.transcript if needle in " ".join(cue.text.split()).lower()
-        ]
+        return [cue for cue in self.transcript if needle in " ".join(cue.text.split()).lower()]
 
 
 class StructureNodeSourcePages(_Base):
@@ -792,19 +803,56 @@ DocumentModelProfile.model_rebuild()
 
 
 __all__ = [
-    "DocumentRef", "DocumentTree", "DocumentStats",
-    "StructureNodeRef", "StructureTree", "NodePath", "NodeDescription",
-    "InfoUnitRef", "InfoUnitWithNode", "ScoredInfoUnit",
-    "ModelDecisionRef", "ModelDecisionWithNode", "DocumentModelProfile",
-    "ProposedFieldRef", "ProposedModelRef", "AnnotationCoverage",
-    "ExtractionResultRef", "ExtractionResultWithNode",
-    "ModelInstanceRef", "ModelInstanceTree", "ModelInstanceRelation",
-    "LabeledEntityRef", "EntityRelation", "Triple",
-    "CatalogFieldRef", "CatalogModelRef", "CatalogRelation", "CatalogGraph", "CatalogPresence", "ThemeRef",
-    "ModelClassStat", "RoleStat", "EntityLabelStat", "RelTypeStat", "GraphSummary",
-    "ModelClassSummary", "ModelLinkSummary", "SourceContribution", "SourceSummary",
-    "ModelInstanceLink", "ExtractionLink", "ModelInstanceMatch",
-    "NodeSelector", "GraphNode", "PathResult", "Subgraph",
-    "PageText", "StructureNodeSourcePages", "StructureNodesSourcePages", "OriginalFile",
-    "PageImageRef", "PageImageFile",
+    "DocumentRef",
+    "DocumentTree",
+    "DocumentStats",
+    "StructureNodeRef",
+    "StructureTree",
+    "NodePath",
+    "NodeDescription",
+    "InfoUnitRef",
+    "InfoUnitWithNode",
+    "ScoredInfoUnit",
+    "ModelDecisionRef",
+    "ModelDecisionWithNode",
+    "DocumentModelProfile",
+    "ProposedFieldRef",
+    "ProposedModelRef",
+    "AnnotationCoverage",
+    "ExtractionResultRef",
+    "ExtractionResultWithNode",
+    "ModelInstanceRef",
+    "ModelInstanceTree",
+    "ModelInstanceRelation",
+    "LabeledEntityRef",
+    "EntityRelation",
+    "Triple",
+    "CatalogFieldRef",
+    "CatalogModelRef",
+    "CatalogRelation",
+    "CatalogGraph",
+    "CatalogPresence",
+    "ThemeRef",
+    "ModelClassStat",
+    "RoleStat",
+    "EntityLabelStat",
+    "RelTypeStat",
+    "GraphSummary",
+    "ModelClassSummary",
+    "ModelLinkSummary",
+    "SourceContribution",
+    "SourceSummary",
+    "ModelInstanceLink",
+    "ExtractionLink",
+    "ModelInstanceMatch",
+    "NodeSelector",
+    "GraphNode",
+    "PathResult",
+    "Subgraph",
+    "PageText",
+    "StructureNodeSourcePages",
+    "StructureNodesSourcePages",
+    "OriginalFile",
+    "PageImageRef",
+    "PageImageFile",
 ]

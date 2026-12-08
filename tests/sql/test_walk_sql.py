@@ -28,6 +28,7 @@ from scinr.newton.navigation.sql.navigator import SqlGraphNavigator
 from scinr.newton.sql import tables as T
 from scinr.newton.sql.dialect import PostgresDialect, SqliteDialect
 from scinr.newton.sql.engine import get_dialect_for_config, get_sync_engine
+from scinr.newton.sql.keys import encode_key
 from scinr.newton.sql.schema import ensure_schema
 from scinr.newton.utils.tenancy import PUBLIC_TENANT
 from tests.sql._walk_oracle import old_walk
@@ -58,12 +59,23 @@ def _edge(rel_type: str, src: tuple[str, str], dst: tuple[str, str], ident: str 
     }
 
 
+GLOBAL = "__global__"
+
+
+def _model_key(name: str) -> str:
+    return encode_key("CatalogModel", {"tenant_id": GLOBAL, "name": name})
+
+
+def _model_row(name: str) -> dict:
+    return {"_key": _model_key(name), "tenant_id": GLOBAL, "name": name, "props": {}}
+
+
 def _random_graph(rng: random.Random) -> tuple[list[str], list[str]]:
     """Write a random graph; the uids of its decisions and the names of its models."""
     uids = [f"d{i}" for i in rng.sample(range(14), rng.randint(5, 10))]
     owner = {u: rng.choice(_TENANTS) for u in uids}
     models = ["M", "M1", "d1"][: rng.randint(0, 3)]  # "d1": a key shared with a decision
-    nodes = [("ModelDecision", u) for u in uids] + [("CatalogModel", m) for m in models]
+    nodes = [("ModelDecision", u) for u in uids] + [("CatalogModel", _model_key(m)) for m in models]
     nodes.append(("StructureNode", "ghost"))  # an end without a node row
     edges: list[dict] = []
     for _ in range(rng.randint(len(nodes), 3 * len(nodes))):
@@ -77,7 +89,7 @@ def _random_graph(rng: random.Random) -> tuple[list[str], list[str]]:
     plain, catalog = [], []
     for edge in edges:
         if rng.random() < 0.15:
-            catalog.append(edge)
+            catalog.append({**edge, "tenant_id": GLOBAL})
         else:
             tenant_of = owner.get(edge["src_key"], rng.choice(_TENANTS))
             plain.append({**edge, "tenant_id": tenant_of})
@@ -101,9 +113,7 @@ def _random_graph(rng: random.Random) -> tuple[list[str], list[str]]:
             connection.execute(sa.delete(table))
         connection.execute(sa.insert(T.model_decisions), decisions)
         if models:
-            connection.execute(
-                sa.insert(T.catalog_models), [{"name": m, "props": {}} for m in models]
-            )
+            connection.execute(sa.insert(T.catalog_models), [_model_row(m) for m in models])
         if plain:
             connection.execute(sa.insert(T.edges), plain)
         if catalog:
@@ -128,7 +138,7 @@ def _start(rng: random.Random, uids: list[str], models: list[str]) -> sa.Select 
     if models and rng.random() < 0.4:
         parts.append(
             sa.select(
-                sa.literal("CatalogModel", sa.Text).label("label"), cm.c.name.label("key")
+                sa.literal("CatalogModel", sa.Text).label("label"), cm.c._key.label("key")
             ).where(cm.c.name == rng.choice(models))
         )
     if rng.random() < 0.15:

@@ -15,10 +15,13 @@ Unique constraints (MERGE targets):
     :InfoUnit(uid)
     :ExtractionResult(uid)
     :ModelInstance(uid)       — uid hashes the tenant (``utils/uid.py``)
-    :ModelField(name, model)  — composite key; prevents cross-model field node sharing
+    :ModelField(tenant_id, name, model)
+                              — composite key; prevents cross-model field node sharing
+                              (see ``ensure_catalog_tenant_schema``)
     :LabeledEntity(uid)       — uid hashes (tenant, label, normalized_value)
     :Entity(uid)              — uid hashes (tenant, normalized_value)
-    :EntityLabel(label)       — schema-level singleton per entity label string
+    :EntityLabel(tenant_id, label)
+                              — schema-level singleton per tenant and entity label string
 
 Node existence constraints:
     :Document(name)
@@ -52,10 +55,10 @@ Regular indexes (query performance):
     :ComplementaryMatch(uid), :SupplementaryField(uid)
         — lookups by uid (restore_document(), the tabular ModelDecision);
         plain indexes, not constraints: legacy graphs may hold duplicates
-    :CatalogModel(name)
+    :CatalogModel(name), :CatalogModel(tenant_id, name)
         — the MERGE of the catalog model by name (annotation, extraction,
         restore_document())
-    :Theme(path)
+    :Theme(path), :Theme(tenant_id, path)
     :ProposedModel(tenant_id), :ProposedField(tenant_id),
     :ComplementaryMatch(tenant_id), :SupplementaryField(tenant_id)
     :Section(tenant_id), :Subsection(tenant_id), :Table(tenant_id),
@@ -110,6 +113,90 @@ _LEGACY_CONSTRAINTS = (
 )
 
 # ---------------------------------------------------------------------------
+# Catalog with tenant: backfill, constraints and indexes (idempotent)
+# ---------------------------------------------------------------------------
+
+_CATALOG_LABELS_FILTER = (
+    "(n:CatalogModel OR n:ModelField OR n:EntityLabel OR n:Theme) AND n.tenant_id IS NULL"
+)
+
+#: The catalog nodes written before they had a tenant are global.
+CATALOG_TENANT_BACKFILL = f"MATCH (n) WHERE {_CATALOG_LABELS_FILTER} SET n.tenant_id = '__global__'"
+
+#: Dropped *before* the composite ones are created: with them in place, a tenant's
+#: ``ModelField`` or ``EntityLabel`` with the name of a global one would violate them.
+CATALOG_TENANT_DROPS = (
+    "DROP CONSTRAINT constraint_model_field_name_model IF EXISTS",
+    "DROP CONSTRAINT constraint_entity_label_label IF EXISTS",
+)
+
+#: ``CatalogModel`` and ``Theme`` only get indexes: they never had a uniqueness constraint
+#: (a base can hold duplicates from racing MERGEs) and creating one would fail the setup.
+CATALOG_TENANT_CREATES = (
+    "CREATE CONSTRAINT constraint_model_field_tenant_name_model IF NOT EXISTS "
+    "FOR (mf:ModelField) REQUIRE (mf.tenant_id, mf.name, mf.model) IS UNIQUE",
+    "CREATE CONSTRAINT constraint_entity_label_tenant_label IF NOT EXISTS "
+    "FOR (el:EntityLabel) REQUIRE (el.tenant_id, el.label) IS UNIQUE",
+    "CREATE INDEX idx_catalog_model_tenant_name IF NOT EXISTS "
+    "FOR (n:CatalogModel) ON (n.tenant_id, n.name)",
+    "CREATE INDEX idx_theme_tenant_path IF NOT EXISTS FOR (t:Theme) ON (t.tenant_id, t.path)",
+)
+
+_CATALOG_TENANT_STATEMENTS = (
+    CATALOG_TENANT_BACKFILL,
+    *CATALOG_TENANT_DROPS,
+    *CATALOG_TENANT_CREATES,
+)
+
+
+def ensure_catalog_tenant_schema(session) -> None:
+    """Give the catalog nodes their tenant and the constraints and indexes that use it.
+
+    Idempotent. Backfill (every catalog node without ``tenant_id`` is global), drop of the
+    two constraints without tenant, then the composite constraints and the indexes. It runs
+    in ``setup_schema`` and before anything writes the catalog or restores a snapshot: a
+    ``MERGE`` on ``{tenant_id: '__global__', ...}`` against a base not yet backfilled would
+    create a duplicate next to the old node.
+
+    Args:
+        session: An open synchronous Neo4j session.
+    """
+    for statement in _CATALOG_TENANT_STATEMENTS:
+        session.execute_write(lambda tx, q=statement: tx.run(q))
+
+
+async def aensure_catalog_tenant_schema(session) -> None:
+    """:func:`ensure_catalog_tenant_schema` over an async session (autocommit)."""
+    for statement in _CATALOG_TENANT_STATEMENTS:
+        result = await session.run(statement)
+        await result.consume()
+
+
+_catalog_schema_ready: set[tuple[str, str]] = set()
+"""``(uri, database)`` pairs whose catalog tenant schema this process has ensured."""
+
+
+def reset_catalog_schema_memo() -> None:
+    """Forget which databases already have the catalog tenant schema (after ``configure``)."""
+    _catalog_schema_ready.clear()
+
+
+async def aensure_catalog_tenant_schema_once(session) -> None:
+    """Run :func:`aensure_catalog_tenant_schema` once per process and database.
+
+    A run that only annotates, extracts or restores never goes through ``setup_schema``, and
+    the catalog writers merge on ``tenant_id``: without the backfill they would duplicate the
+    nodes written before the tenant existed.
+    """
+    cfg = get_config()
+    key = (cfg.neo4j_uri, cfg.neo4j_database)
+    if key in _catalog_schema_ready:
+        return
+    await aensure_catalog_tenant_schema(session)
+    _catalog_schema_ready.add(key)
+
+
+# ---------------------------------------------------------------------------
 # DDL statements — all use IF NOT EXISTS so they are idempotent
 # ---------------------------------------------------------------------------
 
@@ -139,13 +226,6 @@ _UNIQUE_CONSTRAINTS: list[tuple[str, str]] = [
         "CREATE CONSTRAINT constraint_model_instance_uid IF NOT EXISTS "
         "FOR (mi:ModelInstance) REQUIRE mi.uid IS UNIQUE",
     ),
-    # Composite key for ModelField: (name, model) ensures that two different
-    # Pydantic models with a field of the same name get distinct ModelField nodes.
-    (
-        "constraint_model_field_name_model",
-        "CREATE CONSTRAINT constraint_model_field_name_model IF NOT EXISTS "
-        "FOR (mf:ModelField) REQUIRE (mf.name, mf.model) IS UNIQUE",
-    ),
     (
         "constraint_labeled_entity_key",
         "CREATE CONSTRAINT constraint_labeled_entity_key IF NOT EXISTS "
@@ -155,11 +235,6 @@ _UNIQUE_CONSTRAINTS: list[tuple[str, str]] = [
         "constraint_entity_key",
         "CREATE CONSTRAINT constraint_entity_key IF NOT EXISTS "
         "FOR (e:Entity) REQUIRE e.uid IS UNIQUE",
-    ),
-    (
-        "constraint_entity_label_label",
-        "CREATE CONSTRAINT constraint_entity_label_label IF NOT EXISTS "
-        "FOR (el:EntityLabel) REQUIRE el.label IS UNIQUE",
     ),
 ]
 
@@ -184,23 +259,19 @@ _EXISTENCE_CONSTRAINTS: list[tuple[str, str]] = [
 _REGULAR_INDEXES: list[tuple[str, str]] = [
     (
         "idx_document_name",
-        "CREATE INDEX idx_document_name IF NOT EXISTS "
-        "FOR (d:Document) ON (d.name)",
+        "CREATE INDEX idx_document_name IF NOT EXISTS FOR (d:Document) ON (d.name)",
     ),
     (
         "idx_document_latest",
-        "CREATE INDEX idx_document_latest IF NOT EXISTS "
-        "FOR (d:Document) ON (d.latest)",
+        "CREATE INDEX idx_document_latest IF NOT EXISTS FOR (d:Document) ON (d.latest)",
     ),
     (
         "idx_document_path",
-        "CREATE INDEX idx_document_path IF NOT EXISTS "
-        "FOR (d:Document) ON (d.path)",
+        "CREATE INDEX idx_document_path IF NOT EXISTS FOR (d:Document) ON (d.path)",
     ),
     (
         "idx_document_tenant_id",
-        "CREATE INDEX idx_document_tenant_id IF NOT EXISTS "
-        "FOR (d:Document) ON (d.tenant_id)",
+        "CREATE INDEX idx_document_tenant_id IF NOT EXISTS FOR (d:Document) ON (d.tenant_id)",
     ),
     (
         "idx_document_created_by_user_id",
@@ -209,13 +280,11 @@ _REGULAR_INDEXES: list[tuple[str, str]] = [
     ),
     (
         "idx_document_job_id",
-        "CREATE INDEX idx_document_job_id IF NOT EXISTS "
-        "FOR (d:Document) ON (d.job_id)",
+        "CREATE INDEX idx_document_job_id IF NOT EXISTS FOR (d:Document) ON (d.job_id)",
     ),
     (
         "idx_structure_node_role",
-        "CREATE INDEX idx_structure_node_role IF NOT EXISTS "
-        "FOR (n:StructureNode) ON (n.role)",
+        "CREATE INDEX idx_structure_node_role IF NOT EXISTS FOR (n:StructureNode) ON (n.role)",
     ),
     (
         "idx_structure_node_row_index",
@@ -239,13 +308,11 @@ _REGULAR_INDEXES: list[tuple[str, str]] = [
     ),
     (
         "idx_structure_node_job_id",
-        "CREATE INDEX idx_structure_node_job_id IF NOT EXISTS "
-        "FOR (n:StructureNode) ON (n.job_id)",
+        "CREATE INDEX idx_structure_node_job_id IF NOT EXISTS FOR (n:StructureNode) ON (n.job_id)",
     ),
     (
         "idx_labeled_entity_label",
-        "CREATE INDEX idx_labeled_entity_label IF NOT EXISTS "
-        "FOR (le:LabeledEntity) ON (le.label)",
+        "CREATE INDEX idx_labeled_entity_label IF NOT EXISTS FOR (le:LabeledEntity) ON (le.label)",
     ),
     (
         "idx_labeled_entity_tenant_id",
@@ -254,8 +321,7 @@ _REGULAR_INDEXES: list[tuple[str, str]] = [
     ),
     (
         "idx_entity_tenant_id",
-        "CREATE INDEX idx_entity_tenant_id IF NOT EXISTS "
-        "FOR (e:Entity) ON (e.tenant_id)",
+        "CREATE INDEX idx_entity_tenant_id IF NOT EXISTS FOR (e:Entity) ON (e.tenant_id)",
     ),
     (
         "idx_extraction_result_node",
@@ -289,8 +355,7 @@ _REGULAR_INDEXES: list[tuple[str, str]] = [
     ),
     (
         "idx_info_unit_tenant_id",
-        "CREATE INDEX idx_info_unit_tenant_id IF NOT EXISTS "
-        "FOR (u:InfoUnit) ON (u.tenant_id)",
+        "CREATE INDEX idx_info_unit_tenant_id IF NOT EXISTS FOR (u:InfoUnit) ON (u.tenant_id)",
     ),
     (
         "idx_model_decision_tenant_id",
@@ -299,18 +364,15 @@ _REGULAR_INDEXES: list[tuple[str, str]] = [
     ),
     (
         "idx_model_decision_uid",
-        "CREATE INDEX idx_model_decision_uid IF NOT EXISTS "
-        "FOR (n:ModelDecision) ON (n.uid)",
+        "CREATE INDEX idx_model_decision_uid IF NOT EXISTS FOR (n:ModelDecision) ON (n.uid)",
     ),
     (
         "idx_proposed_model_uid",
-        "CREATE INDEX idx_proposed_model_uid IF NOT EXISTS "
-        "FOR (n:ProposedModel) ON (n.uid)",
+        "CREATE INDEX idx_proposed_model_uid IF NOT EXISTS FOR (n:ProposedModel) ON (n.uid)",
     ),
     (
         "idx_proposed_field_uid",
-        "CREATE INDEX idx_proposed_field_uid IF NOT EXISTS "
-        "FOR (n:ProposedField) ON (n.uid)",
+        "CREATE INDEX idx_proposed_field_uid IF NOT EXISTS FOR (n:ProposedField) ON (n.uid)",
     ),
     (
         "idx_complementary_match_uid",
@@ -324,14 +386,21 @@ _REGULAR_INDEXES: list[tuple[str, str]] = [
     ),
     (
         "idx_catalog_model_name",
-        "CREATE INDEX idx_catalog_model_name IF NOT EXISTS "
-        "FOR (n:CatalogModel) ON (n.name)",
+        "CREATE INDEX idx_catalog_model_name IF NOT EXISTS FOR (n:CatalogModel) ON (n.name)",
     ),
-    # Theme nodes are merged by path (graph/neo4j/annotation.py).
+    (
+        "idx_catalog_model_tenant_name",
+        "CREATE INDEX idx_catalog_model_tenant_name IF NOT EXISTS "
+        "FOR (n:CatalogModel) ON (n.tenant_id, n.name)",
+    ),
+    # Theme nodes are merged by (tenant_id, path) (graph/neo4j/annotation.py).
     (
         "idx_theme_path",
-        "CREATE INDEX idx_theme_path IF NOT EXISTS "
-        "FOR (t:Theme) ON (t.path)",
+        "CREATE INDEX idx_theme_path IF NOT EXISTS FOR (t:Theme) ON (t.path)",
+    ),
+    (
+        "idx_theme_tenant_path",
+        "CREATE INDEX idx_theme_tenant_path IF NOT EXISTS FOR (t:Theme) ON (t.tenant_id, t.path)",
     ),
     # Tenant indexes of the decision nodes: graphApi's tenant guard filters every
     # node pattern by tenant_id, so a query starting at one of these labels can
@@ -362,8 +431,7 @@ _REGULAR_INDEXES: list[tuple[str, str]] = [
     *(
         (
             f"idx_{role}_tenant_id",
-            f"CREATE INDEX idx_{role}_tenant_id IF NOT EXISTS "
-            f"FOR (n:{label}) ON (n.tenant_id)",
+            f"CREATE INDEX idx_{role}_tenant_id IF NOT EXISTS FOR (n:{label}) ON (n.tenant_id)",
         )
         for role, label in ROLE_TO_LABEL.items()
     ),
@@ -421,8 +489,7 @@ _FULLTEXT_INDEXES: list[tuple[str, str]] = [
     ),
     (
         "infoUnitTitle",
-        "CREATE FULLTEXT INDEX infoUnitTitle IF NOT EXISTS "
-        "FOR (u:InfoUnit) ON EACH [u.title]",
+        "CREATE FULLTEXT INDEX infoUnitTitle IF NOT EXISTS FOR (u:InfoUnit) ON EACH [u.title]",
     ),
 ]
 
@@ -479,14 +546,15 @@ def setup_schema(driver: Driver) -> None:
     with driver.session(database=cfg.neo4j_database) as session:
         for legacy in _LEGACY_CONSTRAINTS:
             try:
-                session.execute_write(
-                    lambda tx, q=f"DROP CONSTRAINT {legacy} IF EXISTS": tx.run(q)
-                )
+                session.execute_write(lambda tx, q=f"DROP CONSTRAINT {legacy} IF EXISTS": tx.run(q))
                 logger.info("Dropped legacy %s if it existed.", legacy)
             except Exception as exc:
                 logger.warning("Could not drop %s: %s", legacy, exc)
 
     with driver.session(database=cfg.neo4j_database) as session:
+        logger.info("Ensuring the catalog tenant: backfill, constraints and indexes")
+        ensure_catalog_tenant_schema(session)
+
         for name, cypher in _UNIQUE_CONSTRAINTS:
             logger.info("Ensuring unique constraint: %s", name)
             session.execute_write(lambda tx, q=cypher: tx.run(q))
@@ -536,9 +604,7 @@ def ensure_indexes(
     try:
         with driver.session(database=database) as session:
             for name in names:
-                summary = session.execute_write(
-                    lambda tx, q=statements[name]: tx.run(q).consume()
-                )
+                summary = session.execute_write(lambda tx, q=statements[name]: tx.run(q).consume())
                 if summary.counters.indexes_added:
                     logger.info("Created missing index %s.", name)
                     created += summary.counters.indexes_added
@@ -582,3 +648,20 @@ class Neo4jSchemaOps(SchemaOps):
         """
         with borrow_sync_driver() as driver:
             return ensure_indexes(driver, tuple(names), database=get_config().neo4j_database)
+
+    @neo4j_errors()
+    def ensure_catalog_tenant(self) -> None:
+        """Backfill the catalog tenant and create its constraints, once per process and database.
+
+        Raises:
+            GraphConfigurationError: If the credentials are not configured.
+            GraphError: If the engine fails.
+        """
+        cfg = get_config()
+        key = (cfg.neo4j_uri, cfg.neo4j_database)
+        if key in _catalog_schema_ready:
+            return
+        with borrow_sync_driver() as driver:
+            with driver.session(database=cfg.neo4j_database) as session:
+                ensure_catalog_tenant_schema(session)
+        _catalog_schema_ready.add(key)
