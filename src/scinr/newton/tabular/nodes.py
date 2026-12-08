@@ -1,4 +1,5 @@
 """tabular/nodes.py — LangGraph nodes for the tabular ingestion pipeline."""
+
 from __future__ import annotations
 
 import logging
@@ -36,6 +37,7 @@ async def load_sheets(state: TabularState) -> dict:
         ensure_theme_structure_once,
     )
     from scinr.newton.utils.theme_registry import get_theme_registry
+
     theme_registry = get_theme_registry()
 
     await ensure_catalog_models_once(theme_registry)
@@ -54,18 +56,18 @@ async def load_sheets(state: TabularState) -> dict:
 
     sheets: list[TabularFileData] = []
     for scan in scans:
-        sheets.append({
-            "file_path": str(file_path),
-            "sheet_name": scan["sheet_name"],
-            "headers": scan["headers"],
-            "total_rows": scan["total_rows"],
-            "preview": scan["preview"],
-            "preview_markdown": preview_to_markdown(scan["preview"]),
-        })
+        sheets.append(
+            {
+                "file_path": str(file_path),
+                "sheet_name": scan["sheet_name"],
+                "headers": scan["headers"],
+                "total_rows": scan["total_rows"],
+                "preview": scan["preview"],
+                "preview_markdown": preview_to_markdown(scan["preview"]),
+            }
+        )
 
-    logger.info(
-        "load_sheets: found %d sheet(s) in %s", len(sheets), file_path.name
-    )
+    logger.info("load_sheets: found %d sheet(s) in %s", len(sheets), file_path.name)
 
     # Store each sheet as a converted_page in the document store (graceful fallback)
     sheet_page_ids: list[str] = []
@@ -73,6 +75,7 @@ async def load_sheets(state: TabularState) -> dict:
     if raw_file_id:
         try:
             from scinr.newton.storage.factory import get_storage
+
             _, page_repo = get_storage()
             # Derive folder_path from doc_path (part before the last /)
             doc_path: str = state.get("doc_path", "")
@@ -94,16 +97,20 @@ async def load_sheets(state: TabularState) -> dict:
                     sheet_page_ids.append(page_id)
                     logger.debug(
                         "load_sheets: stored page for sheet '%s' → page_id=%s",
-                        sheet_data["sheet_name"], page_id,
+                        sheet_data["sheet_name"],
+                        page_id,
                     )
                 except Exception as page_exc:
                     logger.warning(
                         "load_sheets: failed to store page for sheet '%s': %s",
-                        sheet_data["sheet_name"], page_exc,
+                        sheet_data["sheet_name"],
+                        page_exc,
                     )
                     sheet_page_ids.append("")
         except Exception as storage_exc:
-            logger.warning("load_sheets: storage unavailable, skipping page storage: %s", storage_exc)
+            logger.warning(
+                "load_sheets: storage unavailable, skipping page storage: %s", storage_exc
+            )
             sheet_page_ids = [""] * len(sheets)
     else:
         sheet_page_ids = [""] * len(sheets)
@@ -187,7 +194,9 @@ async def classify_theme(state: TabularState) -> dict:
     if parsed is not None:
         logger.info(
             "classify_theme: '%s/%s' → theme='%s' (justification: %s)",
-            state["document_name"], sheet_name, parsed.theme,
+            state["document_name"],
+            sheet_name,
+            parsed.theme,
             parsed.justification[:80] if parsed.justification else "",
         )
         return {"current_theme": parsed.theme}
@@ -197,7 +206,8 @@ async def classify_theme(state: TabularState) -> dict:
     current_error = str(result.get("parsing_error") or "Unknown parsing error")
     logger.warning(
         "classify_theme: structured output parse failed for '%s/%s', entering repair loop",
-        state["document_name"], sheet_name,
+        state["document_name"],
+        sheet_name,
     )
     repaired = await run_repair_loop(
         schema=ThemeClassification,
@@ -208,13 +218,16 @@ async def classify_theme(state: TabularState) -> dict:
     if repaired is not None:
         logger.info(
             "classify_theme: repair successful for '%s/%s' → theme='%s'",
-            state["document_name"], sheet_name, repaired.theme,
+            state["document_name"],
+            sheet_name,
+            repaired.theme,
         )
         return {"current_theme": repaired.theme}
 
     logger.error(
         "classify_theme: all attempts exhausted for '%s/%s', defaulting to 'default'",
-        state["document_name"], sheet_name,
+        state["document_name"],
+        sheet_name,
     )
     errors = list(state.get("errors", []))
     errors.append(f"classify_theme failed for sheet '{sheet_name}'")
@@ -232,6 +245,7 @@ async def decide_model(state: TabularState) -> dict:
     Structured output: AnnotationDecision.
     """
     from scinr.newton.utils.theme_registry import get_theme_registry
+
     theme_registry = get_theme_registry()
 
     sheet = state["current_sheet"]
@@ -243,19 +257,16 @@ async def decide_model(state: TabularState) -> dict:
     headers = sheet["headers"]
 
     if not headers:
-        logger.warning(
-            "decide_model: sheet '%s' has no headers, skipping", sheet_name
-        )
+        logger.warning("decide_model: sheet '%s' has no headers, skipping", sheet_name)
         return {"current_decision": None}
 
     theme_node = theme_registry.find_best_theme(state.get("current_theme", "default"))
     logger.info(
         "decide_model: using theme='%s' for sheet '%s'",
-        state.get("current_theme", "default"), sheet["sheet_name"],
+        state.get("current_theme", "default"),
+        sheet["sheet_name"],
     )
-    decision_prompt = build_tabular_decision_prompt(
-        theme_node, preview_markdown, headers
-    )
+    decision_prompt = build_tabular_decision_prompt(theme_node, preview_markdown, headers)
 
     human_content = (
         f"<table_context>\n"
@@ -288,9 +299,7 @@ async def decide_model(state: TabularState) -> dict:
     # Repair loop
     current_raw = extract_raw_payload(result["raw"])
     current_error = str(result.get("parsing_error") or "Unknown parsing error")
-    logger.warning(
-        "decide_model: parse failed for sheet '%s', entering repair loop", sheet_name
-    )
+    logger.warning("decide_model: parse failed for sheet '%s', entering repair loop", sheet_name)
     repaired = await run_repair_loop(
         schema=AnnotationDecision,
         initial_raw=current_raw,
@@ -300,9 +309,7 @@ async def decide_model(state: TabularState) -> dict:
     if repaired is not None:
         return {"current_decision": repaired}
 
-    logger.error(
-        "decide_model: all repair attempts exhausted for sheet '%s'", sheet_name
-    )
+    logger.error("decide_model: all repair attempts exhausted for sheet '%s'", sheet_name)
     errors = list(state.get("errors", []))
     errors.append(f"decide_model failed for sheet '{sheet_name}'")
     return {"current_decision": None, "errors": errors}
@@ -340,11 +347,7 @@ async def map_columns(state: TabularState) -> dict:
             )
             for h in headers
         ]
-        return {
-            "current_mapping": ColumnMapping(
-                mappings=mappings, unmapped_columns=headers
-            )
-        }
+        return {"current_mapping": ColumnMapping(mappings=mappings, unmapped_columns=headers)}
 
     # Build mapping prompt
     mapping_prompt = build_tabular_mapping_prompt(
@@ -352,9 +355,11 @@ async def map_columns(state: TabularState) -> dict:
         preview_markdown=sheet["preview_markdown"],
         headers=headers,
         supplementary_fields=[sf.model_dump() for sf in decision.supplementary_fields]
-        if decision.supplementary_fields else None,
+        if decision.supplementary_fields
+        else None,
         complementary_model_names=[cm.model_class for cm in decision.complementary_models]
-        if decision.complementary_models else None,
+        if decision.complementary_models
+        else None,
     )
     human_content = (
         f"Map the columns of sheet '{sheet_name}' "
@@ -384,9 +389,7 @@ async def map_columns(state: TabularState) -> dict:
     # Repair loop
     current_raw = extract_raw_payload(result["raw"])
     current_error = str(result.get("parsing_error") or "Unknown parsing error")
-    logger.warning(
-        "map_columns: parse failed for sheet '%s', entering repair loop", sheet_name
-    )
+    logger.warning("map_columns: parse failed for sheet '%s', entering repair loop", sheet_name)
     repaired = await run_repair_loop(
         schema=ColumnMapping,
         initial_raw=current_raw,
@@ -410,11 +413,7 @@ async def map_columns(state: TabularState) -> dict:
         )
         for h in headers
     ]
-    return {
-        "current_mapping": ColumnMapping(
-            mappings=mappings, unmapped_columns=headers
-        )
-    }
+    return {"current_mapping": ColumnMapping(mappings=mappings, unmapped_columns=headers)}
 
 
 # ── Node: write_tabular ───────────────────────────────────────────────────────
@@ -432,9 +431,7 @@ async def write_tabular(state: TabularState) -> dict:
     new_index = idx + 1
 
     if sheet is None or decision is None or mapping is None:
-        logger.warning(
-            "write_tabular: missing state for sheet %d, skipping", idx
-        )
+        logger.warning("write_tabular: missing state for sheet %d, skipping", idx)
         return {"current_sheet_index": new_index}
 
     sheet_path = Path(sheet["file_path"])

@@ -108,6 +108,7 @@ class MongoDBPageRepository(PageRepository):
         """
         db = get_db()
         from scinr.newton.config import get_config
+
         cfg = get_config()
         doc = {
             "raw_file_id": raw_file_id,
@@ -163,6 +164,7 @@ class MongoDBPageRepository(PageRepository):
         scope_filter = mongo_scope_filter(tenant_id, include_public, created_by_user_id, job_id)
         db = get_db()
         from scinr.newton.config import get_config
+
         cfg = get_config()
         cursor = db[cfg.mongodb_pages_collection].find(
             {"raw_file_id": raw_file_id, **scope_filter},
@@ -196,6 +198,7 @@ class MongoDBPageRepository(PageRepository):
             return []
         db = get_db()
         from scinr.newton.config import get_config
+
         cfg = get_config()
         cursor = db[cfg.mongodb_pages_collection].find(
             {"_id": {"$in": object_ids}, **scope_filter},
@@ -233,6 +236,7 @@ class MongoDBPageRepository(PageRepository):
         scope_filter = mongo_scope_filter(tenant_id, include_public, created_by_user_id, job_id)
         db = get_db()
         from scinr.newton.config import get_config
+
         cfg = get_config()
         result = await db[cfg.mongodb_pages_collection].delete_many(
             {"raw_file_id": raw_file_id, **scope_filter}

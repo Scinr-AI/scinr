@@ -1,6 +1,7 @@
 """
 entity_extraction/nodes.py — Stage 4 entity extraction helpers and orchestrator.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -33,6 +34,7 @@ logger = logging.getLogger(__name__)
 
 # ── Private helper: compose schema ───────────────────────────────────────────
 
+
 def _compose_schema(target: dict) -> tuple[type | None, str | None]:
     """Resolve model classes and build the composite Pydantic extraction schema.
 
@@ -53,6 +55,7 @@ def _compose_schema(target: dict) -> tuple[type | None, str | None]:
     # ── Triple (fallback) path ─────────────────────────────────────────────
     if target["model_class"] is None:
         from scinr.newton.models.default.triple import Triple
+
         logger.info(
             "_compose_schema: no model_class — using default Triple schema for node %r",
             target["node_full_id"],
@@ -92,6 +95,7 @@ def _compose_schema(target: dict) -> tuple[type | None, str | None]:
 
 
 # ── Private helper: extract entities ─────────────────────────────────────────
+
 
 async def _extract_entities(
     composite_schema: type,
@@ -160,13 +164,12 @@ async def _extract_entities(
         logger.info("_extract_entities: repair successful for node %r", node_full_id)
         return repaired, None
 
-    logger.error(
-        "_extract_entities: all repair attempts exhausted for node %r", node_full_id
-    )
+    logger.error("_extract_entities: all repair attempts exhausted for node %r", node_full_id)
     return None, f"extract_entities failed for node {node_full_id}"
 
 
 # ── Private helper: write entities ───────────────────────────────────────────
+
 
 async def _write_entities(
     target: dict,
@@ -208,14 +211,16 @@ async def _write_entities(
             )
             logger.info(
                 "_write_entities: triple subgraph written for node %r (uid=%s)",
-                node_full_id, extraction_uid,
+                node_full_id,
+                extraction_uid,
             )
 
         # ── Normal domain-specific path ────────────────────────────────────
         else:
             extraction_uid = _make_uid("extraction_result", node_full_id, primary_model_class)
             complementary_model_classes = [
-                c["model_class"] for c in (target.get("complementary_models") or [])
+                c["model_class"]
+                for c in (target.get("complementary_models") or [])
                 if c.get("model_class")
             ]
             await write_extraction_subgraph(
@@ -228,7 +233,8 @@ async def _write_entities(
             )
             logger.info(
                 "_write_entities: subgraph written for node %r (uid=%s)",
-                node_full_id, extraction_uid,
+                node_full_id,
+                extraction_uid,
             )
 
         return None
@@ -239,6 +245,7 @@ async def _write_entities(
 
 
 # ── Private helper: mark extracted ───────────────────────────────────────────
+
 
 async def _mark_extracted(node_full_id: str) -> str | None:
     """Mark all InfoUnits of the node as extracted.
@@ -257,13 +264,12 @@ async def _mark_extracted(node_full_id: str) -> str | None:
         await get_graph_store().extraction.mark_info_units_extracted(node_full_id)
         return None
     except Exception as exc:
-        logger.error(
-            "_mark_extracted: failed for node %r: %s", node_full_id, exc
-        )
+        logger.error("_mark_extracted: failed for node %r: %s", node_full_id, exc)
         return f"mark_extracted failed for {node_full_id}: {exc}"
 
 
 # ── Slim orchestrator ─────────────────────────────────────────────────────────
+
 
 async def process_single_extraction_target(
     target: dict,

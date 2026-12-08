@@ -41,6 +41,7 @@ REGLA DE ORO — IMPORTS RELATIVOS:
   La única excepción es scinr: es un paquete instalado, por lo que
   `from scinr.newton.models.base import ExtractionModel` es siempre correcto.
 """
+
 from __future__ import annotations
 
 # Importa Enum solo si necesitas valores controlados
@@ -61,6 +62,7 @@ from ..base import ExtractionModel
 # Elimina esta sección si no necesitas enums.
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 class ExampleEnum(str, Enum):
     """
     Descripción del enum: qué tipo de valores controla.
@@ -74,6 +76,7 @@ class ExampleEnum(str, Enum):
       value_b — Cuando el documento indica Z o usa el término W.
       value_c — Para casos donde aplica la condición Q.
     """
+
     # RENOMBRAR los valores según tu dominio
     VALUE_A = "value_a"
     VALUE_B = "value_b"
@@ -87,6 +90,7 @@ class ExampleEnum(str, Enum):
 # Crea sub-modelos para agrupar campos relacionados que representan un concepto
 # cohesivo. Son apropiados cuando tienes 3+ campos de la misma "cosa".
 # ─────────────────────────────────────────────────────────────────────────────
+
 
 class SubModelExample(ExtractionModel):
     """
@@ -111,7 +115,7 @@ class SubModelExample(ExtractionModel):
 
     # ── Campo lista de strings — Para múltiples valores del mismo tipo ─────────
     list_field: list[str] = Field(
-        default_factory=list,   # SIEMPRE usar default_factory para listas, nunca default=[]
+        default_factory=list,  # SIEMPRE usar default_factory para listas, nunca default=[]
         description=(
             "List of items. Each element as a concise string. "
             "Include all items mentioned in the section. "
@@ -177,6 +181,7 @@ class SubModelExample(ExtractionModel):
 # RENOMBRAR: MainModelExample → <TuModeloPrincipal>
 # ─────────────────────────────────────────────────────────────────────────────
 
+
 class MainModelExample(ExtractionModel):
     """
     Primera línea concisa en inglés para el catálogo (≤ 15 palabras).
@@ -216,14 +221,14 @@ class MainModelExample(ExtractionModel):
             "None if not mentioned."
         ),
         json_schema_extra={
-            "entity_label": "OtherLabel",              # RENOMBRAR: OtherLabel → <OtroLabel>
+            "entity_label": "OtherLabel",  # RENOMBRAR: OtherLabel → <OtroLabel>
             "field_relationships": [
                 {
-                    "to_field": "primary_entity_name", # Campo destino (debe tener entity_label)
-                    "rel_type": "RELATED_TO",           # RENOMBRAR a tipo específico: UPPER_SNAKE_CASE
+                    "to_field": "primary_entity_name",  # Campo destino (debe tener entity_label)
+                    "rel_type": "RELATED_TO",  # RENOMBRAR a tipo específico: UPPER_SNAKE_CASE
                     # Ejemplos: "MANUFACTURED_BY", "LOCATED_IN", "TESTED_BY", "CONTAINS"
                 }
-            ]
+            ],
         },
     )
 
@@ -253,12 +258,12 @@ class MainModelExample(ExtractionModel):
         json_schema_extra={
             "instance_relationships": [
                 {
-                    "target_model": "TargetModel",        # RENOMBRAR: nombre de clase del destino
+                    "target_model": "TargetModel",  # RENOMBRAR: nombre de clase del destino
                     "join_via": {
                         "primary_entity_name": "anchor_field",  # clave fija: campo escalar → clave remota
-                        "referenced_item_ids":  "item_id",      # fan-out: campo lista → clave del destino
+                        "referenced_item_ids": "item_id",  # fan-out: campo lista → clave del destino
                     },
-                    "rel_type": "HAS_REFERENCED_ITEM",    # RENOMBRAR: UPPER_SNAKE_CASE específico
+                    "rel_type": "HAS_REFERENCED_ITEM",  # RENOMBRAR: UPPER_SNAKE_CASE específico
                 }
             ]
         },
@@ -276,14 +281,14 @@ class MainModelExample(ExtractionModel):
             "None if no link is applicable."
         ),
         json_schema_extra={
-            "entity_label": "TypeLabel",              # RENOMBRAR: crea nodo :LabeledEntity
+            "entity_label": "TypeLabel",  # RENOMBRAR: crea nodo :LabeledEntity
             "instance_relationships": [
                 {
-                    "target_model": "TargetModel",    # RENOMBRAR: nombre de clase del destino
+                    "target_model": "TargetModel",  # RENOMBRAR: nombre de clase del destino
                     "join_via": {
                         "linked_type_code": "target_key_field",  # campo local → clave del destino
                     },
-                    "rel_type": "LINKS_TO_TYPE",       # RENOMBRAR: UPPER_SNAKE_CASE específico
+                    "rel_type": "LINKS_TO_TYPE",  # RENOMBRAR: UPPER_SNAKE_CASE específico
                 }
             ],
         },

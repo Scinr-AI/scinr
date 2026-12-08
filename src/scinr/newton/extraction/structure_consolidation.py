@@ -145,9 +145,7 @@ def _estimate_decision_output_tokens(
     all_ids = [n.node_id for chunk in all_chunks for n in _iter_all_nodes(chunk)]
     longest_id = max(all_ids, key=len, default="")
     overhead = '{"node_id": "", "decided_parent_id": ""}'  # per-entry JSON structure/keys stand-in
-    representative_text = "".join(
-        orphan.node_id + longest_id + overhead for orphan in orphans
-    )
+    representative_text = "".join(orphan.node_id + longest_id + overhead for orphan in orphans)
     return _estimate_tokens(representative_text)
 
 
@@ -195,14 +193,11 @@ def _render_nodes(
 
 def _render_must_decide(orphan_subset: list[StructureNode]) -> str:
     return "\n".join(
-        f'- node_id="{n.node_id}" role="{n.role}" title="{n.title or ""}"'
-        for n in orphan_subset
+        f'- node_id="{n.node_id}" role="{n.role}" title="{n.title or ""}"' for n in orphan_subset
     )
 
 
-def _build_consolidation_human_message(
-    pool_text: str, orphan_subset: list[StructureNode]
-) -> str:
+def _build_consolidation_human_message(pool_text: str, orphan_subset: list[StructureNode]) -> str:
     must_decide_text = _render_must_decide(orphan_subset)
     return (
         f"<node_pool>\n{pool_text}\n</node_pool>\n\n"
@@ -251,7 +246,10 @@ async def _run_consolidation_call(
             _get_consolidation_output_class(), include_raw=True
         )
         human_text = _build_consolidation_human_message(pool_text, orphan_subset)
-        messages = [make_system_message(system_prompt, stage="extraction"), HumanMessage(content=human_text)]
+        messages = [
+            make_system_message(system_prompt, stage="extraction"),
+            HumanMessage(content=human_text),
+        ]
 
         result = await with_llm_retry(lambda: structured_llm.ainvoke(messages))
 
@@ -260,7 +258,8 @@ async def _run_consolidation_call(
 
         logger.warning(
             "consolidate_structure: structured output failed for a partition of "
-            "%d orphan(s), running repair loop.", len(orphan_subset),
+            "%d orphan(s), running repair loop.",
+            len(orphan_subset),
         )
         broken_raw = extract_raw_payload(result["raw"])
         error = result.get("parsing_error", "Unknown parse error")
@@ -276,7 +275,8 @@ async def _run_consolidation_call(
 
         logger.error(
             "consolidate_structure: LLM call failed for a partition of %d orphan(s) "
-            "after repair — all will fall back to root placement.", len(orphan_subset),
+            "after repair — all will fall back to root placement.",
+            len(orphan_subset),
         )
         return []
 
@@ -296,7 +296,8 @@ def _validate_decisions(
         if decision.node_id in seen:
             logger.warning(
                 "consolidate_structure: duplicate decision for node_id=%r — "
-                "keeping the first, discarding the later one.", decision.node_id,
+                "keeping the first, discarding the later one.",
+                decision.node_id,
             )
             continue
         seen.add(decision.node_id)
@@ -306,7 +307,8 @@ def _validate_decisions(
     for node_id in missing:
         logger.warning(
             "consolidate_structure: no decision returned for orphan node_id=%r — "
-            "falling back to root (decided_parent_id=None).", node_id,
+            "falling back to root (decided_parent_id=None).",
+            node_id,
         )
     return deduped
 
@@ -338,11 +340,14 @@ def _partition_orphans_for_output(
     logger.warning(
         "consolidate_structure: estimated output tokens (%d) exceed ceiling (%d) — "
         "partitioning %d orphan(s) into %d call(s) of up to %d orphan(s) each.",
-        output_tokens_est, output_ceiling, len(orphans), n_partitions, max_orphans_per_call,
+        output_tokens_est,
+        output_ceiling,
+        len(orphans),
+        n_partitions,
+        max_orphans_per_call,
     )
     return [
-        orphans[i:i + max_orphans_per_call]
-        for i in range(0, len(orphans), max_orphans_per_call)
+        orphans[i : i + max_orphans_per_call] for i in range(0, len(orphans), max_orphans_per_call)
     ]
 
 
@@ -429,6 +434,7 @@ async def consolidate_structure(
     """
     if llm is None:
         from scinr.newton.config import get_llm
+
         llm = get_llm(stage="extraction")
 
     orphans_by_chunk_index: list[list[StructureNode]] = []
@@ -514,7 +520,9 @@ async def consolidate_structure(
                 "consolidate_structure: chunk index %d alone (~%d tokens) exceeds the "
                 "remaining batch budget (~%d tokens after the backward buffer) — "
                 "including it anyway as an atomic best-effort batch of size 1.",
-                i, per_chunk_tokens[i], remaining_budget,
+                i,
+                per_chunk_tokens[i],
+                remaining_budget,
             )
             batch_indices = [i]
         else:
@@ -555,7 +563,8 @@ async def consolidate_structure(
                 if decision.node_id in decided_by_id:
                     logger.warning(
                         "consolidate_structure: duplicate decision within one batch's "
-                        "call(s) for node_id=%r — keeping the first.", decision.node_id,
+                        "call(s) for node_id=%r — keeping the first.",
+                        decision.node_id,
                     )
                     continue
                 decided_by_id[decision.node_id] = decision.decided_parent_id
@@ -584,7 +593,8 @@ async def consolidate_structure(
     for orphan in pending_orphans:
         logger.warning(
             "consolidate_structure: exhausted all batches without a parent match for "
-            "node_id=%r — falling back to root.", orphan.node_id,
+            "node_id=%r — falling back to root.",
+            orphan.node_id,
         )
         finalized_decisions[orphan.node_id] = ParentDecision(
             node_id=orphan.node_id, decided_parent_id=None
@@ -641,7 +651,8 @@ def assemble_tree(
                 "assemble_tree: discarding decision for node_id=%r — not a "
                 "genuine chunk-top-level orphan (schema-valid but "
                 "instruction-violating; would otherwise be usable by "
-                "_effective_parent() during cycle detection).", decision.node_id,
+                "_effective_parent() during cycle detection).",
+                decision.node_id,
             )
             continue
         if decision.node_id not in decision_by_id:

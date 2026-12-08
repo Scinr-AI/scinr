@@ -145,9 +145,7 @@ class OpenAICompatibleTranscriber(Transcriber):
             f"api_key={'***' if self._api_key else None})"
         )
 
-    async def transcribe(
-        self, path: Path, language: str | None = None
-    ) -> list[TranscriptSegment]:
+    async def transcribe(self, path: Path, language: str | None = None) -> list[TranscriptSegment]:
         if self._timestamps_supported:
             status, data = await self._post(path, language, verbose=True)
             if status in _FORMAT_REJECTED_STATUS_CODES:
@@ -216,7 +214,10 @@ class OpenAICompatibleTranscriber(Transcriber):
                 delay = min(self.retry_backoff_seconds * (2 ** (attempt - 1)), 60.0)
                 logger.warning(
                     "Transcription request failed (attempt %d/%d): %s. Retrying in %.1fs.",
-                    attempt, self.max_retries, last_error, delay,
+                    attempt,
+                    self.max_retries,
+                    last_error,
+                    delay,
                 )
                 await asyncio.sleep(delay)
         raise TranscriptionError(
@@ -249,9 +250,7 @@ def _segments(data, no_speech_threshold: float | None = None) -> list[Transcript
             start = float(seg.get("start") or 0.0)
             end = float(seg.get("end") or start)
             out.append(
-                TranscriptSegment(
-                    start_ms=round(start * 1000), end_ms=round(end * 1000), text=text
-                )
+                TranscriptSegment(start_ms=round(start * 1000), end_ms=round(end * 1000), text=text)
             )
         return out
     text = str(data.get("text") or "").strip()

@@ -9,6 +9,7 @@ row = headers, data rows trimmed / padded to the header width, cells stripped):
   the scan collects headers, the row count and a 5-row preview; the batches are
   then streamed on demand. The file must not change between those passes.
 """
+
 from __future__ import annotations
 
 import csv as csv_module
@@ -23,17 +24,17 @@ log = logging.getLogger(__name__)
 
 
 class TabularSheet(TypedDict):
-    sheet_name: str           # "Sheet1" for CSV; actual sheet name for XLSX
-    headers: list[str]        # Column headers from row 0
-    all_rows: list[list[str]] # All data rows (row 1+), each as list[str]
-    total_rows: int           # len(all_rows)
+    sheet_name: str  # "Sheet1" for CSV; actual sheet name for XLSX
+    headers: list[str]  # Column headers from row 0
+    all_rows: list[list[str]]  # All data rows (row 1+), each as list[str]
+    total_rows: int  # len(all_rows)
 
 
 class TabularPreview(TypedDict):
     sheet_name: str
     headers: list[str]
-    preview_rows: list[list[str]]   # Up to 5 selected rows
-    row_indices: list[int]          # 0-based indices of selected rows within all_rows
+    preview_rows: list[list[str]]  # Up to 5 selected rows
+    row_indices: list[int]  # 0-based indices of selected rows within all_rows
     total_rows: int
 
 
@@ -42,8 +43,8 @@ class SheetScan(TypedDict):
 
     sheet_name: str
     headers: list[str]
-    total_rows: int           # number of data rows (headers and empty rows excluded)
-    preview: TabularPreview   # up to 5 representative rows, see select_preview_rows()
+    total_rows: int  # number of data rows (headers and empty rows excluded)
+    preview: TabularPreview  # up to 5 representative rows, see select_preview_rows()
 
 
 _PREVIEW_MAX_ROWS = 5
@@ -77,9 +78,9 @@ def _deduplicate_headers(headers: list[str], source_name: str) -> list[str]:
     if has_duplicates:
         dupes = [h for h in headers if headers.count(h) > 1]
         log.warning(
-            "tabular '%s': duplicate headers detected: %s. "
-            "Suffixes added to distinguish them.",
-            source_name, sorted(set(dupes)),
+            "tabular '%s': duplicate headers detected: %s. Suffixes added to distinguish them.",
+            source_name,
+            sorted(set(dupes)),
         )
     return result
 
@@ -141,11 +142,13 @@ def _open_xlsx(path: Path) -> Iterator[list[_SheetSource]]:
     """Open the workbook (read-only) for the duration of the ``with`` block; always closed."""
     if path.suffix.lower() == ".xls":
         from scinr.newton.exceptions import ConversionError
+
         raise ConversionError(
             f"'{path.name}' is in Excel 97-2003 format (.xls), which is not supported. "
             f"Open the file in Excel or LibreOffice and save as .xlsx, then retry."
         )
     import openpyxl
+
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
     try:
         yield [(ws.title, lambda ws=ws: _iter_xlsx_rows(ws)) for ws in wb.worksheets]
@@ -228,13 +231,20 @@ def read_csv(path: Path) -> list[TabularSheet]:
     Duplicate header names are deduplicated with numeric suffixes.
     """
     with _open_csv(path) as sheets:
-        (name, rows), = sheets
+        ((name, rows),) = sheets
         collected = _collect_sheet(rows(), name)
 
     if collected is None:
         return [{"sheet_name": path.stem, "headers": [], "all_rows": [], "total_rows": 0}]
     headers, data_rows = collected
-    return [{"sheet_name": path.stem, "headers": headers, "all_rows": data_rows, "total_rows": len(data_rows)}]
+    return [
+        {
+            "sheet_name": path.stem,
+            "headers": headers,
+            "all_rows": data_rows,
+            "total_rows": len(data_rows),
+        }
+    ]
 
 
 def read_xlsx(path: Path) -> list[TabularSheet]:
@@ -257,7 +267,14 @@ def read_xlsx(path: Path) -> list[TabularSheet]:
             if collected is None:
                 continue
             headers, data_rows = collected
-            sheets.append({"sheet_name": name, "headers": headers, "all_rows": data_rows, "total_rows": len(data_rows)})
+            sheets.append(
+                {
+                    "sheet_name": name,
+                    "headers": headers,
+                    "all_rows": data_rows,
+                    "total_rows": len(data_rows),
+                }
+            )
     return sheets or [{"sheet_name": "Sheet1", "headers": [], "all_rows": [], "total_rows": 0}]
 
 
@@ -344,22 +361,26 @@ def scan_tabular_file(path: Path, delimiter: str | None = None) -> list[SheetSca
                                 break
                 finally:
                     it.close()
-            scans.append({
-                "sheet_name": name,
-                "headers": headers,
-                "total_rows": total,
-                "preview": _make_preview(name, headers, preview_rows, indices, total),
-            })
+            scans.append(
+                {
+                    "sheet_name": name,
+                    "headers": headers,
+                    "total_rows": total,
+                    "preview": _make_preview(name, headers, preview_rows, indices, total),
+                }
+            )
 
     if scans:
         return scans
     empty_name = _empty_sheet_name(path)
-    return [{
-        "sheet_name": empty_name,
-        "headers": [],
-        "total_rows": 0,
-        "preview": _make_preview(empty_name, [], [], [], 0),
-    }]
+    return [
+        {
+            "sheet_name": empty_name,
+            "headers": [],
+            "total_rows": 0,
+            "preview": _make_preview(empty_name, [], [], [], 0),
+        }
+    ]
 
 
 def iter_sheet_batches(

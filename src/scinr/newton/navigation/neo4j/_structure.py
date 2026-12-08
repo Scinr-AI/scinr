@@ -236,11 +236,7 @@ class _StructureMixin(_Neo4jRuntime):
         # user/job filters apply to the root only: pruning inner nodes would
         # leave their children orphaned.
         root_where = self._doc_where("root", params, sc, "scalar")
-        iu = (
-            "OPTIONAL MATCH (c)-[:HAS_INFO_UNIT]->(u:InfoUnit) "
-            if include_info_units
-            else ""
-        )
+        iu = "OPTIONAL MATCH (c)-[:HAS_INFO_UNIT]->(u:InfoUnit) " if include_info_units else ""
         ret_units = "collect(DISTINCT u) AS units" if include_info_units else "[] AS units"
         cy = (
             f"MATCH (root:StructureNode {{id: $node_id}}) {root_where}"
@@ -252,9 +248,7 @@ class _StructureMixin(_Neo4jRuntime):
         rows = await self._read(cy, **params)
         if not rows:
             return None
-        root = StructureTree(
-            **_map.structure_node_ref(rows[0]["root"]).model_dump(), depth=0
-        )
+        root = StructureTree(**_map.structure_node_ref(rows[0]["root"]).model_dump(), depth=0)
         by_id: dict[str, StructureTree] = {root.id: root}
         for r in sorted((r for r in rows if r.get("c")), key=lambda r: len(r["lineage"])):
             lineage = r["lineage"]
@@ -320,7 +314,9 @@ class _StructureMixin(_Neo4jRuntime):
             return []
         return [
             _map.structure_node_ref(
-                {**n, "_labels": n.get("_labels", [])}, document_path=rec["dp"], document_version=rec["dv"]
+                {**n, "_labels": n.get("_labels", [])},
+                document_path=rec["dp"],
+                document_version=rec["dv"],
             )
             for n in rec["anc"]
         ]
@@ -514,7 +510,10 @@ class _StructureMixin(_Neo4jRuntime):
             return None
         # The anchor passed the full scope; what hangs off it lives in the
         # same tenant, so only the tenant is pinned for the sub-queries.
-        sub_kw: dict[str, Any] = {"tenant_id": node.raw.get("tenant_id") or tenant_id, "include_public": False}
+        sub_kw: dict[str, Any] = {
+            "tenant_id": node.raw.get("tenant_id") or tenant_id,
+            "include_public": False,
+        }
         ancestors = await self.get_node_ancestors(node_id, **sub_kw)  # type: ignore[attr-defined]
         info_units = await self.get_info_units(node_id, **sub_kw)  # type: ignore[attr-defined]
         decision = await self.get_model_decision(node_id, **sub_kw)  # type: ignore[attr-defined]

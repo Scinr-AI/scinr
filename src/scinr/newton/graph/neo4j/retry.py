@@ -106,8 +106,7 @@ def _check_retry_or_raise(exc: Exception, attempt: int, total_retries: int) -> N
         raise exc  # non-transient errors propagate immediately
     if attempt == total_retries:
         logger.error(
-            "Neo4j transient error: all %d retry attempts exhausted. "
-            "Re-raising last exception: %s",
+            "Neo4j transient error: all %d retry attempts exhausted. Re-raising last exception: %s",
             total_retries,
             exc,
         )

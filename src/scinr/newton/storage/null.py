@@ -9,6 +9,7 @@ Arguments are still validated like in a real backend (an empty ``tenant_id`` on
 write, an invalid read scope) so that a misuse does not go unnoticed only
 because storage is disabled.
 """
+
 from collections.abc import AsyncIterator, Sequence
 from pathlib import Path
 

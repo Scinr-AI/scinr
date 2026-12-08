@@ -92,8 +92,7 @@ class NormalizationEngine:
                 if not source_values:
                     continue
                 unique_key = (
-                    f"{spec.target_type.__name__}:"
-                    f"{self._hash_source_values(source_values)}"
+                    f"{spec.target_type.__name__}:{self._hash_source_values(source_values)}"
                 )
                 entry = NormalizationEntry(
                     instance_id=id(instance),
@@ -107,7 +106,7 @@ class NormalizationEngine:
 
         if not entries:
             return instances
-        
+
         # Phase 2: Build key → targets map
         key_to_targets: dict[str, list[tuple[int, str]]] = {}
         for entry in entries:
@@ -140,7 +139,9 @@ class NormalizationEngine:
         ) -> None:
             async with get_llm_semaphore():
                 await self._call_llm_batch(
-                    batch_entries, instances, key_to_targets,
+                    batch_entries,
+                    instances,
+                    key_to_targets,
                 )
 
         tasks: list[asyncio.Task[None]] = []
@@ -169,9 +170,7 @@ class NormalizationEngine:
 
         # Validate all entries share the same target_type
         if len(entries) > 1:
-            assert all(
-                e.target_type is target_type for e in entries
-            ), (
+            assert all(e.target_type is target_type for e in entries), (
                 f"process_key_batch received heterogeneous target_types: "
                 f"{ {e.target_type.__name__ for e in entries} }"
             )
@@ -218,7 +217,9 @@ class NormalizationEngine:
                 except Exception:
                     logger.warning(
                         "Normalization result coercion failed for %s: expected %s, got %s",
-                        target_type.__name__, BatchResponse.__name__, type(result).__name__,
+                        target_type.__name__,
+                        BatchResponse.__name__,
+                        type(result).__name__,
                     )
                     return batch_results
 
@@ -236,7 +237,9 @@ class NormalizationEngine:
                 retry_entries = [e for e in entries if e.unique_key in missing_keys]
                 logger.warning(
                     "Normalization: %d/%d results missing, retrying: %s",
-                    len(missing_keys), len(entries), missing_keys,
+                    len(missing_keys),
+                    len(entries),
+                    missing_keys,
                 )
                 retry_results = await self.process_key_batch(
                     retry_entries, retry_count=retry_count + 1
@@ -246,7 +249,9 @@ class NormalizationEngine:
         except Exception as e:
             logger.warning(
                 "Normalization batch failed for %s (%d entries): %s",
-                target_type.__name__, len(entries), e,
+                target_type.__name__,
+                len(entries),
+                e,
             )
 
         return batch_results
@@ -334,7 +339,9 @@ class NormalizationEngine:
                 except Exception:
                     logger.warning(
                         "Normalization result coercion failed for %s: expected %s, got %s",
-                        target_type.__name__, BatchResponse.__name__, type(result).__name__,
+                        target_type.__name__,
+                        BatchResponse.__name__,
+                        type(result).__name__,
                     )
                     return
 
@@ -346,28 +353,36 @@ class NormalizationEngine:
                 targets = key_to_targets.get(key, [])
                 for instance_id, field_name in targets:
                     self._apply_to_instance(
-                        instance_id, field_name, item.result, all_instances,
+                        instance_id,
+                        field_name,
+                        item.result,
+                        all_instances,
                     )
 
             # Check for missing results — retry ONCE if needed
             all_keys = {e.unique_key for e in entries}
             missing_keys = all_keys - processed_keys
             if missing_keys and not retry:
-                retry_entries = [
-                    e for e in entries if e.unique_key in missing_keys
-                ]
+                retry_entries = [e for e in entries if e.unique_key in missing_keys]
                 logger.warning(
                     "Normalization: %d/%d results missing, retrying: %s",
-                    len(missing_keys), len(entries), missing_keys,
+                    len(missing_keys),
+                    len(entries),
+                    missing_keys,
                 )
                 await self._call_llm_batch(
-                    retry_entries, all_instances, key_to_targets, retry=True,
+                    retry_entries,
+                    all_instances,
+                    key_to_targets,
+                    retry=True,
                 )
 
         except Exception as e:
             logger.warning(
                 "Normalization batch failed for %s (%d entries): %s",
-                target_type.__name__, len(entries), e,
+                target_type.__name__,
+                len(entries),
+                e,
             )
 
     def _build_batch_messages(
@@ -380,10 +395,7 @@ class NormalizationEngine:
             source_text = "\n".join(
                 f"  {key}: {value}" for key, value in entry.source_values.items()
             )
-            entries_text += (
-                f"--- Entry {entry.unique_key} ---\n"
-                f"Source data:\n{source_text}\n\n"
-            )
+            entries_text += f"--- Entry {entry.unique_key} ---\nSource data:\n{source_text}\n\n"
 
         return [
             SystemMessage(content=_NORMALIZATION_SYSTEM_PROMPT),
@@ -429,7 +441,9 @@ class NormalizationEngine:
         # Instance not found — this shouldn't happen, but log it
         logger.warning(
             "Normalization: instance id %d not found for %s.%s, skipping",
-            instance_id, field_name, normalized.__class__.__name__,
+            instance_id,
+            field_name,
+            normalized.__class__.__name__,
         )
 
     @staticmethod

@@ -38,6 +38,7 @@ configuring logging::
     handler.setFormatter(RedactingFormatter("%(asctime)s %(message)s"))
     redact_handlers()  # or: wrap whatever formatters the root handlers have
 """
+
 from __future__ import annotations
 
 import logging
@@ -76,7 +77,9 @@ def redact_handlers(logger: logging.Logger | None = None) -> None:
     """
     for handler in (logger or logging.getLogger()).handlers:
         if not isinstance(handler.formatter, RedactingFormatter):
-            handler.setFormatter(RedactingFormatter(wrapped=handler.formatter or logging.Formatter()))
+            handler.setFormatter(
+                RedactingFormatter(wrapped=handler.formatter or logging.Formatter())
+            )
 
 
 def setup_logging(log_dir: Path | None = None) -> None:

@@ -88,8 +88,7 @@ class DocxConverter(BaseConverter):
             from docx.text.paragraph import Paragraph  # type: ignore[import-untyped]
         except ImportError as exc:
             raise ConversionError(
-                "python-docx is required for DOCX conversion. "
-                "Install it with: uv add python-docx"
+                "python-docx is required for DOCX conversion. Install it with: uv add python-docx"
             ) from exc
 
         if not source.exists():
@@ -161,15 +160,12 @@ class DocxConverter(BaseConverter):
             # Decide pagination strategy
             # ------------------------------------------------------------------
             has_explicit_breaks = any(
-                e["has_page_break"] or e["type"] == "section_break"
-                for e in elements
+                e["has_page_break"] or e["type"] == "section_break" for e in elements
             )
             strategy = "explicit_breaks" if has_explicit_breaks else "paragraph_count"
 
             if strategy == "explicit_breaks":
-                logger.info(
-                    "DOCX %s: using explicit breaks for pagination.", source.name
-                )
+                logger.info("DOCX %s: using explicit breaks for pagination.", source.name)
             else:
                 logger.info(
                     "DOCX %s: no explicit breaks found — paginating every %d elements.",
@@ -227,10 +223,7 @@ class DocxConverter(BaseConverter):
                     if not elem.get("image_only"):
                         element_count += 1
 
-                if (
-                    strategy == "paragraph_count"
-                    and element_count >= _PARAGRAPHS_PER_PAGE
-                ):
+                if strategy == "paragraph_count" and element_count >= _PARAGRAPHS_PER_PAGE:
                     flush_page()
                     element_count = 0
 
@@ -317,7 +310,7 @@ def _heading_level(paragraph) -> int | None:  # type: ignore[no-untyped-def]
     # Handle styles like "Heading 1 Char", "heading 1" (case variations)
     lower = style_name.lower()
     if lower.startswith("heading "):
-        suffix = lower[len("heading "):].strip()
+        suffix = lower[len("heading ") :].strip()
         try:
             level = int(suffix)
             if 1 <= level <= 6:

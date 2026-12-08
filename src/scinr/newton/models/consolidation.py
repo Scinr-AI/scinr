@@ -38,9 +38,7 @@ class NodeCandidate(StrictModel):
     text, not sent as structured input).
     """
 
-    node_id: str = Field(
-        description="Already-namespaced node_id (see namespace_node_ids())."
-    )
+    node_id: str = Field(description="Already-namespaced node_id (see namespace_node_ids()).")
     role: NodeRole = Field(description="Structural role of this node.")
     title: str | None = Field(default=None, description="Heading text, if any.")
 

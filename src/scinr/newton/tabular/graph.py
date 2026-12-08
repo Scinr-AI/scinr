@@ -1,4 +1,5 @@
 """tabular/graph.py — LangGraph StateGraph for the tabular ingestion pipeline."""
+
 from __future__ import annotations
 
 from langgraph.graph import END, StateGraph

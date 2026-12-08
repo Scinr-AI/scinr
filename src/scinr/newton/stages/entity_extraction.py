@@ -73,21 +73,25 @@ async def run_entity_extraction(
         for leaf in agent_result.get("results", []):
             targets = leaf.get("targets", [])
             errors = leaf.get("errors", [])
-            doc_results.append(DocumentResult(
-                document_name=leaf.get("document_name", document_name),
-                nodes_processed=len(targets),
-                nodes_failed=len(errors),
-                errors=errors,
-            ))
+            doc_results.append(
+                DocumentResult(
+                    document_name=leaf.get("document_name", document_name),
+                    nodes_processed=len(targets),
+                    nodes_failed=len(errors),
+                    errors=errors,
+                )
+            )
     else:
         targets = agent_result.get("targets", [])
         errors = agent_result.get("errors", [])
-        doc_results = [DocumentResult(
-            document_name=document_name,
-            nodes_processed=len(targets),
-            nodes_failed=len(errors),
-            errors=errors,
-        )]
+        doc_results = [
+            DocumentResult(
+                document_name=document_name,
+                nodes_processed=len(targets),
+                nodes_failed=len(errors),
+                errors=errors,
+            )
+        ]
 
     total_processed = sum(r.nodes_processed for r in doc_results)
     total_failed = sum(r.nodes_failed for r in doc_results)

@@ -234,7 +234,9 @@ def _discover_raw_inputs(
             get_converter(entry)
         except UnsupportedFormatError:
             logger.warning("Skipping %s: unsupported format", entry.name)
-            skipped.append((entry, f"unsupported format: {entry.suffix.lower() or '(no extension)'}"))
+            skipped.append(
+                (entry, f"unsupported format: {entry.suffix.lower() or '(no extension)'}")
+            )
             continue
 
         # See convert_one(): folder_path_str = str(_relative_prefix) if
@@ -431,7 +433,9 @@ def _discover_document_names_dir_units(document_names_dir: str) -> list[Document
         if not isinstance(data, dict):
             logger.warning(
                 "Could not read document_name from '%s': expected a JSON object, "
-                "got %s — skipping.", f, type(data).__name__,
+                "got %s — skipping.",
+                f,
+                type(data).__name__,
             )
             continue
         name = data.get("document_name")

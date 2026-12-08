@@ -9,13 +9,16 @@ family-specific prompt modules.
 build_extraction_system_prompt() dispatches to the correct variant based on
 the configured PromptFamily.
 """
+
 from __future__ import annotations
 
 # ── Shared utility: complementary-field detection ─────────────────────────────
 
+
 def _has_complementary_fields(schema: type) -> bool:
     """Return True if the schema has any Optional[BaseModel] fields (complementary models)."""
     import typing
+
     for field_info in schema.model_fields.values():
         ann = field_info.annotation
         if typing.get_origin(ann) is typing.Annotated:
@@ -33,6 +36,7 @@ def _has_complementary_fields(schema: type) -> bool:
 
 # ── Dispatcher ─────────────────────────────────────────────────────────────────
 
+
 def build_extraction_system_prompt(composite_schema: type) -> str:
     """Build the entity extraction system prompt for the configured PromptFamily."""
     from scinr.newton.config import PromptFamily, get_prompt_family
@@ -48,6 +52,7 @@ def build_extraction_system_prompt(composite_schema: type) -> str:
 
 
 # ── Shared: human message builder ─────────────────────────────────────────────
+
 
 def build_extraction_human_message(
     info_units: list[dict],
@@ -69,7 +74,7 @@ def build_extraction_human_message(
         order = iu.get("order", "?")
         title = iu.get("title") or ""
         description = iu.get("description") or ""
-        lines.append(f"  <info_unit order=\"{order}\">")
+        lines.append(f'  <info_unit order="{order}">')
         lines.append(f"    <title>{title}</title>")
         lines.append(f"    <description>{description}</description>")
         lines.append("  </info_unit>")
@@ -80,6 +85,7 @@ def build_extraction_human_message(
 
 
 # ── Shared: schema description builder ────────────────────────────────────────
+
 
 def _build_schema_description(schema: type) -> str:
     """Build a human-readable description of a Pydantic model's fields."""
@@ -96,9 +102,7 @@ def _build_schema_description(schema: type) -> str:
         lines.append(f"  - {field_name} [{type_str}] {req_marker}: {description[:120]}")
 
         inner = (
-            annotation
-            if hasattr(annotation, "model_fields")
-            else _extract_inner_model(annotation)
+            annotation if hasattr(annotation, "model_fields") else _extract_inner_model(annotation)
         )
         if inner is None:
             continue
@@ -147,8 +151,7 @@ def _extract_inner_model(annotation) -> type | list[type] | None:
         return None
 
     is_union = origin is typing.Union or (
-        hasattr(builtin_types, "UnionType")
-        and isinstance(annotation, builtin_types.UnionType)
+        hasattr(builtin_types, "UnionType") and isinstance(annotation, builtin_types.UnionType)
     )
     if is_union:
         models: list[type] = []

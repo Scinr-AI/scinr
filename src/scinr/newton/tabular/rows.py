@@ -41,6 +41,7 @@ _PARALLEL_ROW_WRITES = 10
 # Every call re-reads the file (see tabular.reader.iter_sheet_batches).
 RowBatchFactory = Callable[[int], Iterable[list[list[str]]]]
 
+
 def _build_row_dict(headers: list[str], row_values: list[str]) -> dict[str, str]:
     """Build {header: value} dict for a single row."""
     return {h: v for h, v in zip(headers, row_values) if h}  # noqa: B905
@@ -120,8 +121,7 @@ def _merge_and_join(raw_values: list[str], field_name: str, context: str) -> str
     final_str = "; ".join(merged)
     if len(raw_values) > 1:
         logger.debug(
-            "_route_row_values: %s field %r received %d value(s), "
-            "%d survived merge -> %r",
+            "_route_row_values: %s field %r received %d value(s), %d survived merge -> %r",
             context,
             field_name,
             len(raw_values),
@@ -384,10 +384,10 @@ def _instantiate_composite_from_row(
 class RowNormalizationKey(NamedTuple):
     """One normalizable field of one row, with its normalization unique key."""
 
-    unique_key: str               # "{target_type_name}:{md5_hash}" — key in engine.result_cache
-    is_primary: bool              # True: field of the primary model; False: of a complementary one
-    class_name: str               # complementary class name as in comp_class_names (primary: its __name__)
-    model_class_name: str         # cls.__name__ of the model owning the field
+    unique_key: str  # "{target_type_name}:{md5_hash}" — key in engine.result_cache
+    is_primary: bool  # True: field of the primary model; False: of a complementary one
+    class_name: str  # complementary class name as in comp_class_names (primary: its __name__)
+    model_class_name: str  # cls.__name__ of the model owning the field
     field_name: str
     target_type: type[BaseModel]
     source_values: dict[str, Any]
@@ -486,7 +486,12 @@ def _build_normalization_dedup_map(
     for batch in row_batches:
         for row_values in batch:
             for key in compute_row_normalization_keys(
-                headers, row_values, mapping, primary_cls, comp_cls_map, comp_class_names,
+                headers,
+                row_values,
+                mapping,
+                primary_cls,
+                comp_cls_map,
+                comp_class_names,
                 get_specs_fn,
             ):
                 if key.unique_key not in dedup_map:
@@ -593,7 +598,12 @@ def _instantiate_composite_with_normalization(
 
     if row_keys is None:
         row_keys = compute_row_normalization_keys(
-            headers, row_values, mapping, primary_cls, comp_cls_map, comp_class_names,
+            headers,
+            row_values,
+            mapping,
+            primary_cls,
+            comp_cls_map,
+            comp_class_names,
             get_specs_fn,
         )
 
@@ -624,12 +634,17 @@ def _instantiate_composite_with_normalization(
                 logger.warning(
                     "tabular: cache miss for row %d, field '%s', key '%s' "
                     "(normalization LLM may have failed)",
-                    row_index, key.field_name, key.unique_key,
+                    row_index,
+                    key.field_name,
+                    key.unique_key,
                 )
             else:
                 logger.warning(
                     "tabular: cache miss for row %d, comp '%s' field '%s', key '%s'",
-                    row_index, key.class_name, key.field_name, key.unique_key,
+                    row_index,
+                    key.class_name,
+                    key.field_name,
+                    key.unique_key,
                 )
 
     return (row_index, row_values, composite_instance, extraction_uid)

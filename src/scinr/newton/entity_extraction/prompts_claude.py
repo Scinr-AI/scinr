@@ -1,6 +1,7 @@
 """
 entity_extraction/prompts_claude.py — Claude/Sonnet-optimized extraction prompt.
 """
+
 from __future__ import annotations
 
 from scinr.newton.entity_extraction.prompts import (

@@ -15,6 +15,7 @@ The graph query lives in the graph store
 :class:`~scinr.newton.graph.types.DocumentSelector` and applies the fallback for
 a root that is not in the graph.
 """
+
 from __future__ import annotations
 
 import logging

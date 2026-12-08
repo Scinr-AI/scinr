@@ -39,6 +39,7 @@ CÓMO ESCRIBIR THEME_DESCRIPTION:
       ✗ "Documentos técnicos de calidad"  ← Demasiado vago
   - El LLM la leerá para decidir si un nodo pertenece a este tema
 """
+
 from __future__ import annotations
 
 # ─── Importaciones ───────────────────────────────────────────────────────────

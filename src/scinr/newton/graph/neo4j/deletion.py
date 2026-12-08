@@ -177,9 +177,7 @@ def subtree_steps(
             ("model_decisions_deleted", subtree_query(MODEL_DECISION_PATTERN, "delete")),
         ]
     if keep_extraction_results:
-        steps.append(
-            ("extraction_results_kept", subtree_query(EXTRACTION_RESULT_PATTERN, "count"))
-        )
+        steps.append(("extraction_results_kept", subtree_query(EXTRACTION_RESULT_PATTERN, "count")))
     else:
         steps.append(
             ("extraction_results_deleted", subtree_query(EXTRACTION_RESULT_PATTERN, "delete"))
@@ -272,9 +270,9 @@ def delete_documents(driver, database: str, tenant: str, keys: Sequence[dict[str
         def _do_delete(chunk: list[dict[str, Any]] = chunk) -> int:
             with driver.session(database=database) as session:
                 return session.execute_write(
-                    lambda tx: tx.run(DOCUMENTS_DELETE_QUERY, tenant_id=tenant, keys=chunk).single()[
-                        "n"
-                    ]
+                    lambda tx: tx.run(
+                        DOCUMENTS_DELETE_QUERY, tenant_id=tenant, keys=chunk
+                    ).single()["n"]
                 )
 
         deleted += with_neo4j_retry_sync(_do_delete)
@@ -408,9 +406,7 @@ class Neo4jDeletionOps(DeletionOps):
         addressable = [
             row
             for row in rows
-            if row["path"] is not None
-            and row["version"] is not None
-            and row["tenant_id"] == tenant
+            if row["path"] is not None and row["version"] is not None and row["tenant_id"] == tenant
         ]
         if len(addressable) != len(rows):
             logger.warning(

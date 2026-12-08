@@ -51,9 +51,7 @@ class Transcriber(ABC):
     """Turns one audio segment into text. See the module docstring for the contract."""
 
     @abstractmethod
-    async def transcribe(
-        self, path: Path, language: str | None = None
-    ) -> list[TranscriptSegment]:
+    async def transcribe(self, path: Path, language: str | None = None) -> list[TranscriptSegment]:
         """Transcribe the audio file *path* (FLAC, mono, 16 kHz, one segment).
 
         Parameters

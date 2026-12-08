@@ -89,8 +89,7 @@ def get_converter(path: Path) -> BaseConverter:
     if cls is None:
         supported = sorted(registry)
         raise UnsupportedFormatError(
-            f"No converter registered for extension: {ext!r}. "
-            f"Supported extensions: {supported}"
+            f"No converter registered for extension: {ext!r}. Supported extensions: {supported}"
         )
     logger.debug("Resolved converter %s for extension %r", cls.__name__, ext)
     return cls()
@@ -131,6 +130,7 @@ def apply_converter_overrides(overrides: dict[str, type]) -> None:
     })
     """
     from scinr.newton.exceptions import ConfigurationError
+
     registry = _get_registry()
     for ext, cls in overrides.items():
         ext_lower = ext.lower().lstrip(".")
@@ -141,13 +141,15 @@ def apply_converter_overrides(overrides: dict[str, type]) -> None:
             )
         if ext_lower in registry:
             logger.info(
-                "converters: overriding built-in converter for '.%s' "
-                "(%s → %s)",
-                ext_lower, registry[ext_lower].__name__, cls.__name__,
+                "converters: overriding built-in converter for '.%s' (%s → %s)",
+                ext_lower,
+                registry[ext_lower].__name__,
+                cls.__name__,
             )
         else:
             logger.info(
                 "converters: registering new converter for '.%s' (%s)",
-                ext_lower, cls.__name__,
+                ext_lower,
+                cls.__name__,
             )
         registry[ext_lower] = cls

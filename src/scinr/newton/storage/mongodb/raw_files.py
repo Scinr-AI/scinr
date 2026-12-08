@@ -258,6 +258,7 @@ class MongoDBRawFileRepository(RawFileRepository):
         """Insert the ``raw_files`` metadata document and return its id as str."""
         db = get_db()
         from scinr.newton.config import get_config
+
         cfg = get_config()
 
         doc = {
@@ -302,6 +303,7 @@ class MongoDBRawFileRepository(RawFileRepository):
             return None
         db = get_db()
         from scinr.newton.config import get_config
+
         cfg = get_config()
         return await db[_collection_name(cfg, coll_attr)].find_one(
             {"_id": object_id, **scope_filter}
@@ -415,6 +417,7 @@ class MongoDBRawFileRepository(RawFileRepository):
             query["filename"] = filename
         db = get_db()
         from scinr.newton.config import get_config
+
         cfg = get_config()
         cursor = db[cfg.mongodb_raw_files_collection].find(query, sort=[("stored_at", 1)])
         return [_to_record(doc) async for doc in cursor]
@@ -460,6 +463,7 @@ class MongoDBRawFileRepository(RawFileRepository):
 
         db = get_db()
         from scinr.newton.config import get_config
+
         cfg = get_config()
 
         doc = await db[cfg.mongodb_raw_files_collection].find_one(
@@ -534,6 +538,7 @@ class MongoDBRawFileRepository(RawFileRepository):
         """
         owner = _owner_fields(tenant_id, created_by_user_id, job_id)
         from scinr.newton.config import get_config
+
         cfg = get_config()
         bucket = get_gridfs_bucket(cfg.mongodb_images_gridfs_bucket)
 
@@ -599,6 +604,7 @@ class MongoDBRawFileRepository(RawFileRepository):
         """
         owner = _owner_fields(tenant_id, created_by_user_id, job_id)
         from scinr.newton.config import get_config
+
         cfg = get_config()
         bucket = get_gridfs_bucket(cfg.mongodb_images_gridfs_bucket)
 
@@ -663,6 +669,7 @@ class MongoDBRawFileRepository(RawFileRepository):
         """
         db = get_db()
         from scinr.newton.config import get_config
+
         cfg = get_config()
 
         doc = {
@@ -736,6 +743,7 @@ class MongoDBRawFileRepository(RawFileRepository):
             query["kind"] = kind
         db = get_db()
         from scinr.newton.config import get_config
+
         cfg = get_config()
         cursor = db[cfg.mongodb_images_collection].find(
             query,
@@ -764,6 +772,7 @@ class MongoDBRawFileRepository(RawFileRepository):
         if doc is None:
             return None
         from scinr.newton.config import get_config
+
         cfg = get_config()
         stream = await self._open_stream(
             image_id, doc, bucket_name=cfg.mongodb_images_gridfs_bucket
@@ -794,6 +803,7 @@ class MongoDBRawFileRepository(RawFileRepository):
         scope_filter = mongo_scope_filter(tenant_id, include_public, created_by_user_id, job_id)
         db = get_db()
         from scinr.newton.config import get_config
+
         cfg = get_config()
 
         query = {"raw_file_id": raw_file_id, **scope_filter}

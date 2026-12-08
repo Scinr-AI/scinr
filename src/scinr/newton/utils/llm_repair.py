@@ -177,9 +177,7 @@ async def run_repair_loop(
         )
 
         repair_llm = get_repair_llm(temperature=temp)
-        repair_structured_llm = repair_llm.with_structured_output(
-            schema, include_raw=True
-        )
+        repair_structured_llm = repair_llm.with_structured_output(schema, include_raw=True)
 
         human_content = _REPAIR_HUMAN_TEMPLATE.format(
             validation_error=current_error,

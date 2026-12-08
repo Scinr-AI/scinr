@@ -3,6 +3,7 @@
 NOTE: No 'from __future__ import annotations' here — LangGraph requires
 runtime evaluation of TypedDict field annotations.
 """
+
 from typing import TYPE_CHECKING, TypedDict
 
 if TYPE_CHECKING:
@@ -18,41 +19,47 @@ class TabularFileData(TypedDict):
     and independent of the number of rows.
     """
 
-    file_path: str               # source file the batches are re-read from
+    file_path: str  # source file the batches are re-read from
     sheet_name: str
     headers: list
     total_rows: int
-    preview: dict                # TabularPreview at runtime
-    preview_markdown: str        # GFM markdown of the preview, ready for LLM prompts
+    preview: dict  # TabularPreview at runtime
+    preview_markdown: str  # GFM markdown of the preview, ready for LLM prompts
 
 
 class TabularState(TypedDict):
     """LangGraph state for the tabular pipeline. One state per file (N sheets)."""
 
     # Input (set once before graph runs)
-    file_path: str                  # absolute path to the source CSV/XLSX file
-    document_name: str              # display name (file name with extension)
-    doc_path: str                   # relative path for graph Document key
-    tenant_id: str                  # stored tenant key (utils.tenancy.tenant_key applied) — part of the Document key
-    created_by_user_id: str | None  # provenance of the upload (stored raw file / pages); None when omitted
-    job_id: str | None              # provenance of the upload (stored raw file / pages); None when omitted
-    update_mode: bool               # run_tabular_pipeline(update_mode=...)
-    resolved_version: int           # pre-computed batch version
-    raw_file_id: str                # ObjectId str, or "" when no storage backend is configured
-    sheet_page_ids: list            # list[str] — one page_id per sheet (from storage/mongodb/pages.py), or [] when no storage backend
-    delimiter: str | None           # CSV field delimiter; None = sniffed from the file
-    prefetched_scans: list | None   # list[SheetScan] already read by the caller, or None (load_sheets scans the file)
+    file_path: str  # absolute path to the source CSV/XLSX file
+    document_name: str  # display name (file name with extension)
+    doc_path: str  # relative path for graph Document key
+    tenant_id: (
+        str  # stored tenant key (utils.tenancy.tenant_key applied) — part of the Document key
+    )
+    created_by_user_id: (
+        str | None
+    )  # provenance of the upload (stored raw file / pages); None when omitted
+    job_id: str | None  # provenance of the upload (stored raw file / pages); None when omitted
+    update_mode: bool  # run_tabular_pipeline(update_mode=...)
+    resolved_version: int  # pre-computed batch version
+    raw_file_id: str  # ObjectId str, or "" when no storage backend is configured
+    sheet_page_ids: list  # list[str] — one page_id per sheet (from storage/mongodb/pages.py), or [] when no storage backend
+    delimiter: str | None  # CSV field delimiter; None = sniffed from the file
+    prefetched_scans: (
+        list | None
+    )  # list[SheetScan] already read by the caller, or None (load_sheets scans the file)
 
     # Sheet data (set by load_sheets, one entry per sheet)
-    sheets: list                    # list[TabularFileData]
-    current_sheet_index: int        # which sheet is currently being processed
+    sheets: list  # list[TabularFileData]
+    current_sheet_index: int  # which sheet is currently being processed
 
     # Per-sheet transient state (reset each iteration)
-    current_sheet: dict             # TabularFileData | None at runtime
-    current_decision: object        # AnnotationDecision | None at runtime
-    current_mapping: object         # ColumnMapping | None at runtime
-    current_theme: str               # detected theme path, e.g. "pharmaceutical_quality"
+    current_sheet: dict  # TabularFileData | None at runtime
+    current_decision: object  # AnnotationDecision | None at runtime
+    current_mapping: object  # ColumnMapping | None at runtime
+    current_theme: str  # detected theme path, e.g. "pharmaceutical_quality"
 
     # Accumulation
-    ingested_table_node_ids: list   # list[str] of composite IDs of Table nodes written
-    errors: list                    # list[str]
+    ingested_table_node_ids: list  # list[str] of composite IDs of Table nodes written
+    errors: list  # list[str]

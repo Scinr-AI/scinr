@@ -1,6 +1,7 @@
 """
 Default theme catalog — fallback for documents with no specific thematic match.
 """
+
 from __future__ import annotations
 
 from .triple import Triple

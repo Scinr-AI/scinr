@@ -467,8 +467,7 @@ async def _run_pipeline_impl(
     invalid = set(effective_stages) - _VALID_STAGES
     if invalid:
         raise ValueError(
-            f"Unknown stage(s): {sorted(invalid)!r}. "
-            f"Valid values: {sorted(_VALID_STAGES)!r}."
+            f"Unknown stage(s): {sorted(invalid)!r}. Valid values: {sorted(_VALID_STAGES)!r}."
         )
 
     # ── 2. Tabular exclusivity ────────────────────────────────────────────────
@@ -489,8 +488,7 @@ async def _run_pipeline_impl(
     # ── 4. manual / model_class cross-validation ─────────────────────────────
     if model_class is not None and not manual:
         raise ValueError(
-            "model_class requires manual=True. "
-            "Either set manual=True or remove model_class."
+            "model_class requires manual=True. Either set manual=True or remove model_class."
         )
     if manual and not model_class:
         raise ValueError(
@@ -498,9 +496,7 @@ async def _run_pipeline_impl(
             "Provide the CamelCase model class name via model_class=."
         )
     if manual and "annotation" not in effective_stages:
-        raise ValueError(
-            "manual=True is only valid when 'annotation' is in stages."
-        )
+        raise ValueError("manual=True is only valid when 'annotation' is in stages.")
 
     # ── 5. document_names + document_names_dir mutual exclusion ──────────────
     if document_names is not None and document_names_dir is not None:
@@ -528,7 +524,11 @@ async def _run_pipeline_impl(
 
     # ── 7. Stage-specific input availability ─────────────────────────────────
     if "extraction" in effective_stages and extraction_input_dir is None:
-        if input_raw is None and converter_output_dir is None and "preprocess" not in effective_stages:
+        if (
+            input_raw is None
+            and converter_output_dir is None
+            and "preprocess" not in effective_stages
+        ):
             raise ValueError(
                 "'extraction' stage requires an input source if executed as first stage. Provide one of:\n"
                 "  - input_raw and add preprocess stage (raw source files for Stage 0)\n"
@@ -560,13 +560,9 @@ async def _run_pipeline_impl(
         )
 
     if "tabular" in effective_stages and input_raw is None:
-        raise ValueError(
-            "'tabular' stage requires input_raw (folder containing tabular files)."
-        )
+        raise ValueError("'tabular' stage requires input_raw (folder containing tabular files).")
     if "preprocess" in effective_stages and input_raw is None:
-        raise ValueError(
-            "'preprocess' stage requires input_raw (folder containing tabular files)."
-        )
+        raise ValueError("'preprocess' stage requires input_raw (folder containing tabular files).")
 
     # ── 8. parallel_docs range guard ─────────────────────────────────────────
     if parallel_docs < 1:
@@ -581,9 +577,7 @@ async def _run_pipeline_impl(
         )
     elif extraction_input_dir is not None:
         effective_stages = [s for s in effective_stages if s != "preprocess"]
-        logger.info(
-            "Skipping 'preprocess': extraction_input_dir='%s'", extraction_input_dir
-        )
+        logger.info("Skipping 'preprocess': extraction_input_dir='%s'", extraction_input_dir)
 
     if info_units_mode not in ("auto", "summary", "verbatim"):
         raise ValueError(
@@ -607,9 +601,7 @@ async def _run_pipeline_impl(
     replaced_path: str | None = None
     if replaces is not None and "ingestion" in effective_stages:
         replaced_path = preflight_check_replaces(replaces, tenant_id=tenant_id)["path"]
-        logger.info(
-            "Pre-flight check passed: document '%s' found in the graph.", replaces
-        )
+        logger.info("Pre-flight check passed: document '%s' found in the graph.", replaces)
 
     # ── State accumulators ────────────────────────────────────────────────────
     stage_results: list[StageResult] = []
@@ -632,7 +624,8 @@ async def _run_pipeline_impl(
         if on_partial_failure == "warn":
             logger.warning(
                 "Stage '%s' completed with failures (%d failed). Continuing.",
-                sr.stage, sr.total_failed,
+                sr.stage,
+                sr.total_failed,
             )
         return False
 
@@ -744,9 +737,7 @@ async def _run_pipeline_impl(
             _leaves = [tabular_doc_path(f, _root) for f in raw_inputs.tabular]
             _leaves += [u.doc_path for u in raw_inputs.units if u.doc_path]
             _tenants = list(
-                dict.fromkeys(
-                    [tenant_id] + [_unit_tenant(u, tenant_id) for u in raw_inputs.units]
-                )
+                dict.fromkeys([tenant_id] + [_unit_tenant(u, tenant_id) for u in raw_inputs.units])
             )
             _store = get_graph_store()
             with _store.sync_scope():
@@ -820,6 +811,7 @@ async def _run_pipeline_impl(
     page_repo = None
     if "preprocess" in effective_stages:
         from scinr.newton.storage.factory import get_storage
+
         raw_file_repo, page_repo = get_storage()
 
     # One synchronous graph connection shared by every unit's ingestion (only
@@ -965,7 +957,8 @@ async def _run_pipeline_impl(
         if on_partial_failure == "warn" and total_failed > 0:
             logger.warning(
                 "Stage '%s' completed with failures (%d failed). Continuing.",
-                stage_name, total_failed,
+                stage_name,
+                total_failed,
             )
 
     # ── Final result ──────────────────────────────────────────────────────────
@@ -1408,9 +1401,7 @@ async def _process_document_unit(
                 stage_results["annotation"] = combined
                 if combined.nodes_failed > 0:
                     if on_partial_failure == "abort":
-                        return _finish(
-                            UnitResult(current_name, stage_results, "annotation", None)
-                        )
+                        return _finish(UnitResult(current_name, stage_results, "annotation", None))
                     if on_partial_failure == "warn":
                         logger.warning(
                             "Document '%s': stage 'annotation' had %d failed node(s) "

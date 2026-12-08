@@ -88,6 +88,7 @@ def _ocr_body_suffix(image_options: dict | None) -> bytes:
     extra = "".join(f", {json.dumps(k)}: {json.dumps(v)}" for k, v in image_options.items())
     return ('"}' + extra + "}").encode("ascii")
 
+
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 
 _BEST_EFFORT_HINT = (
@@ -341,8 +342,7 @@ class PdfConverter(BaseConverter):
             import httpx  # noqa: F401
         except ImportError as exc:
             raise ConversionError(
-                "httpx is required for PDF conversion. "
-                "Install it with: uv add httpx"
+                "httpx is required for PDF conversion. Install it with: uv add httpx"
             ) from exc
 
         if not source.exists():
@@ -353,6 +353,7 @@ class PdfConverter(BaseConverter):
         if not api_key:
             try:
                 from scinr.newton.config import get_config
+
                 api_key = get_config().mistral_api_key
             except Exception:
                 pass
@@ -396,7 +397,11 @@ class PdfConverter(BaseConverter):
         if not must_split:
             # Within the API limits (<= safe_max_bytes): streamed from disk as is.
             pages = await self._convert_chunk(
-                source, api_key, source.name, page_offset=0, limits=limits,
+                source,
+                api_key,
+                source.name,
+                page_offset=0,
+                limits=limits,
                 page_count=total_pages_original,
             )
             if enrichment is not None:
@@ -425,8 +430,7 @@ class PdfConverter(BaseConverter):
         ):
             start_page, end_page = chunk.start_page, chunk.end_page
             etiqueta = (
-                f"chunk {i} (páginas originales "
-                f"{start_page}-{end_page - 1} de {source.name})"
+                f"chunk {i} (páginas originales {start_page}-{end_page - 1} de {source.name})"
             )
             logger.info(
                 "Enviando %s: %d página(s), %d bytes",
@@ -476,8 +480,7 @@ class PdfConverter(BaseConverter):
 
         missing_count = sum(end - start for start, end in missing_page_ranges)
         logger.warning(
-            "Documento convertido en modo best-effort: %d página(s) omitidas en "
-            "%d rango(s): %s",
+            "Documento convertido en modo best-effort: %d página(s) omitidas en %d rango(s): %s",
             missing_count,
             len(missing_page_ranges),
             missing_page_ranges,
@@ -508,6 +511,7 @@ class PdfConverter(BaseConverter):
         cfg = None
         try:
             from scinr.newton.config import get_config
+
             cfg = get_config()
         except Exception:
             cfg = None
@@ -638,13 +642,9 @@ class PdfConverter(BaseConverter):
             return pages
 
         if "pages" not in data:
-            raise ConversionError(
-                f"Unexpected Mistral OCR API response (no 'pages' key): {data}"
-            )
+            raise ConversionError(f"Unexpected Mistral OCR API response (no 'pages' key): {data}")
 
-        pages = [
-            self._map_page(page_data, index_offset=page_offset) for page_data in data["pages"]
-        ]
+        pages = [self._map_page(page_data, index_offset=page_offset) for page_data in data["pages"]]
         # The response (with its images) is not kept beyond the mapping.
         del data
         return pages
@@ -660,9 +660,7 @@ class PdfConverter(BaseConverter):
             for page_data in ijson.items(io.BytesIO(body), "pages.item", use_float=True):
                 pages.append(self._map_page(page_data, index_offset=page_offset))
         except ijson.JSONError as exc:
-            raise ConversionError(
-                f"Cannot parse Mistral OCR API response as JSON: {exc}"
-            ) from exc
+            raise ConversionError(f"Cannot parse Mistral OCR API response as JSON: {exc}") from exc
         if not pages:
             # Small body: an empty page list or an unexpected shape.
             try:
@@ -733,7 +731,7 @@ class PdfConverter(BaseConverter):
                     # Backoff exponencial con límite de 5 minutos (300s) entre retries
                     backoff = min(
                         limits.retry_backoff_seconds * (2 ** (attempt - 1)),
-                        300.0  # 5 minutos máximo entre retries sucesivos
+                        300.0,  # 5 minutos máximo entre retries sucesivos
                     )
                     logger.warning(
                         "Network error calling Mistral OCR API for %s (attempt %d/%d): %s. "
@@ -756,7 +754,7 @@ class PdfConverter(BaseConverter):
                     # Backoff exponencial con límite de 5 minutos (300s) entre retries
                     backoff = min(
                         limits.retry_backoff_seconds * (2 ** (attempt - 1)),
-                        300.0  # 5 minutos máximo entre retries sucesivos
+                        300.0,  # 5 minutos máximo entre retries sucesivos
                     )
                     logger.warning(
                         "Mistral OCR API returned HTTP %d for %s (attempt %d/%d). "

@@ -17,6 +17,7 @@ Usage:
         supplementary_fields=[{"field_name": "reg_refs", "field_type": "list[str]", ...}],
     )
 """
+
 from __future__ import annotations
 
 import logging
@@ -128,7 +129,9 @@ def _sanitize_dict_types(type_str: str) -> str:
         j = match.end()
         while j < n and type_str[j] == " ":
             j += 1
-        span_end = _find_balanced_bracket_end(type_str, j) if j < n and type_str[j] == "[" else match.end()
+        span_end = (
+            _find_balanced_bracket_end(type_str, j) if j < n and type_str[j] == "[" else match.end()
+        )
 
         parts.append("str")
         i = span_end
@@ -257,7 +260,9 @@ def compose_extraction_schema(
         primary_class,
         Field(description=f"Primary extraction using {primary_class.__name__}."),
     )
-    log.debug("schema_composer: primary field '%s' → %s", primary_field_name, primary_class.__name__)
+    log.debug(
+        "schema_composer: primary field '%s' → %s", primary_field_name, primary_class.__name__
+    )
 
     # Complementary models — optional
     for cls in complementary_classes:
@@ -311,6 +316,7 @@ def compose_extraction_schema(
     # instead of raising a ValidationError.
     validators: dict[str, Any] = {}
     if supplementary_field_names:
+
         @field_validator(*supplementary_field_names, mode="before")
         @classmethod
         def _coerce_supplementary_dicts(cls, v: Any) -> Any:  # noqa: N805
@@ -334,5 +340,6 @@ def compose_extraction_schema(
 def _to_snake_case(name: str) -> str:
     """Convert CamelCase to snake_case. E.g. DrugProductComposition → drug_product_composition."""
     import re
+
     s1 = re.sub(r"(.)([A-Z][a-z]+)", r"\1_\2", name)
     return re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s1).lower()

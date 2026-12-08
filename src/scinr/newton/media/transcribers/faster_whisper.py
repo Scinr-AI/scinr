@@ -111,9 +111,7 @@ class FasterWhisperTranscriber(Transcriber):
                     )
             return out
 
-    async def transcribe(
-        self, path: Path, language: str | None = None
-    ) -> list[TranscriptSegment]:
+    async def transcribe(self, path: Path, language: str | None = None) -> list[TranscriptSegment]:
         return await asyncio.to_thread(self._transcribe_sync, path, language)
 
 
@@ -131,8 +129,21 @@ def _decode_pcm(path: Path):
     cfg = get_config()
     ffmpeg = find_binaries(cfg.ffmpeg_path, cfg.ffprobe_path).ffmpeg
     completed = subprocess.run(
-        [ffmpeg, "-nostdin", "-loglevel", "error", "-i", str(path),
-         "-f", "f32le", "-ac", "1", "-ar", "16000", "-"],
+        [
+            ffmpeg,
+            "-nostdin",
+            "-loglevel",
+            "error",
+            "-i",
+            str(path),
+            "-f",
+            "f32le",
+            "-ac",
+            "1",
+            "-ar",
+            "16000",
+            "-",
+        ],
         capture_output=True,
         check=False,
     )
