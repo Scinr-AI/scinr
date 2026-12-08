@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.7.0] - 2026-12-08
 
 Extraction themes can now be described as data. A **theme spec** is a YAML or JSON document with the enums,
 models, fields, graph options and cleaning rules of a theme; scinr validates it and builds the classes itself,
