@@ -5,6 +5,84 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+Extraction themes can now be described as data. A **theme spec** is a YAML or JSON document with the enums,
+models, fields, graph options and cleaning rules of a theme; scinr validates it and builds the classes itself,
+so a theme can come from a user or an editor without shipping code. The release also adds the functions that
+go with it (validation, translators between Python themes and specs, a dry run on a few pages) and gives the
+graph catalog a tenant and versions, so several organizations can have models with the same names. Python
+themes keep working as before. See the new [Theme Specs](docs/user-guides/theme-specs.md) guide.
+
+### Added
+
+- Declarative theme specs: `ThemeSpec` and its parts, `load_theme_spec`, `dump_theme_spec`, `spec_hash`,
+  `theme_spec_json_schema`, `SUPPORTED_SPEC_VERSIONS`, `SpecError` and `SpecFormatError`.
+- Base profiles of spec models: `register_model_base`, `get_model_base`, `list_model_bases`, `ModelBaseInfo`,
+  the built-in `plain` and `strict` profiles and the entry point group `scinr.newton.model_bases`.
+- Field normalization functions (`post`): `trim`, `case`, `replace`, `extract`, `map`, `null_if`, `number`,
+  `round`, `date`, `boolean`, `split`, `join`, `pad` and `clear_if_empty`, with `list_post_functions`,
+  `post_validator`, `post_model_validator`, `post_steps_of` and `trace_post_changes` for Python themes.
+- `validate_theme_spec` with stable issue codes, `SpecIssue`, `AvailableTheme`, `SpecLimits`, `has_errors` and
+  `available_themes_from_classes`.
+- `build_theme_from_spec` and `SpecValidationError`; `configure(user_theme_specs=..., spec_namespace=...)` registers
+  spec themes as user themes.
+- Translators: `export_theme_spec`, `translate_python_theme`, `translate_python_zip`, `render_theme_python`,
+  `TranslationResult` and `compare_model_classes`.
+- `dry_run_extraction` and `convert_file_to_pages` (no graph or storage writes), with `DryRunResult`,
+  `DryRunPageResult` and `PostChange`.
+- `configure(spec_tenant_id=..., user_theme_versions=...)`: the tenant that owns the catalog of the spec themes and
+  their versions. `GLOBAL_CATALOG_TENANT` (`"__global__"`) and `SchemaOps.ensure_catalog_tenant`.
+- `tenant_id` and `active` in `CatalogModelRef`, `ModelFieldRef` and `ThemeRef`; `include_inactive` (default
+  `False`) in `list_catalog_models`, `get_catalog_graph` and `list_themes`.
+- `ExtractionResult` of a spec model records `theme_path`, `theme_version` and `spec_hash`.
+- `ThemeNode.all_models`, `source`, `package` and `spec_hash`; `ThemeRegistry.get_resolution_classes`,
+  `theme_tenant`, `theme_version`, `theme_for_class` and `catalog_tenant_for_class`.
+- New guide [Theme Specs](docs/user-guides/theme-specs.md) and its API page.
+- An enum of a theme spec can keep its description: `enums: {Name: {doc: "...", values: [...]}}` besides the list form
+  (`EnumSpec`). The list form is still valid, an enum without description is written back as a list (the `spec_hash` of
+  existing specs does not change), and `build_theme_from_spec`, `export_theme_spec`, `translate_python_theme` and
+  `render_theme_python` carry the docstring of the enum, so the JSON Schema that the LLM reads is the same as the original's.
+
+### Changed
+
+- Spec validation: `invalid_rel_type` is now a warning when Newton would only normalize the `rel_type` (the message
+  gives the value it will write); it stays an error when the value has no letters or digits.
+- The catalog (`CatalogModel`, `ModelField`, `EntityLabel`, `Theme` and their relationships) now has a `tenant_id`;
+  the identity of every catalog node is `(tenant_id, ...)`, also in the global catalog (`"__global__"`), and a tenant
+  may have a model with the name of a global one. Catalog reads with a tenant filter return the global catalog plus
+  the tenant's, and the tenant's model hides the global one with the same name. Reads of data without the tenant
+  (old keys, old snapshots, rows without `tenant_id`) are treated as global.
+- **Migration:** PostgreSQL migration `0003` (SQLite: `0002`) adds the catalog tenant and rewrites the catalog keys in
+  `edges` and `catalog_edges`; `rls/0002_catalog_rls.sql` puts row-level security on the catalog tables. SQL databases
+  need these migrations (`sql-multitenant-upgrade.sh` in Cloud) before the new version runs. The migration takes
+  `FORCE ROW LEVEL SECURITY` off `edges` while it runs and restores it: the role that runs it must not be a
+  superuser or have `BYPASSRLS`.
+- Neo4j: `store.schema.setup()` fills `tenant_id` of existing catalog nodes with `"__global__"` and replaces the
+  uniqueness constraints of `ModelField` and `EntityLabel` by ones that include `tenant_id`.
+- Frozen snapshots are written with `SNAPSHOT_SCHEMA_VERSION = 2`; version 1 is still accepted and its catalog
+  references are read as global.
+- `enabled_user_themes=[]` now means "no user themes" instead of raising a `ConfigurationError`. Use `None` for all.
+- `extra_models_paths=[]` now means no extra paths (it used to fall back to `SCINR_EXTRA_MODELS_PATHS`).
+- The model resolver is seeded with every class of every loaded theme, not only the selectable ones.
+- `regex` is now a direct dependency.
+
+### Fixed
+
+- Nested themes from `extra_models_paths` and entry points are registered once, by full path, as user themes.
+- No false "overrides a built-in theme" warning.
+- Entry-point themes load their own `catalog.py`.
+- `export_theme_spec` no longer fails with "methods are not supported" on a subclass of a registered base profile that has
+  validators (pydantic rebinds the inherited validators to the subclass), and reads annotations that pydantic left as text
+  (`"list[Model]"`, a model defined later in the module). It also exports the classes defined in the same files as the
+  theme models even if the catalog does not reach them, as `translate_python_theme` does.
+- A theme that aggregates sub-themes (its selectable models live in the packages of its sub-themes) is exported as one
+  specification that declares those classes again, instead of failing with `unknown_selectable`. A theme `a/b` may use
+  the names of its ancestor `a` without `model_name_conflict` (a sibling still conflicts).
+- `translate_python_theme` accepts `Field(...)` and `= ...` (a required field), a member of an enum of the upload as a
+  default (`default=Level.HIGH`), and the registered base profile defined in the theme files: that class and the imports
+  only it uses (`Any`, `model_validator`...) are not checked, because the host provides it.
+
 ## [0.6.1] - 2026-12-03
 
 PostgreSQL and SQLite join Neo4j (graph and navigation) and MongoDB (storage and

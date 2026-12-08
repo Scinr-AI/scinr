@@ -18,6 +18,9 @@ ScinrError
 │   └── ImageStorageError
 ├── FreezeError
 ├── ConversionError
+├── SpecError                          a theme specification is invalid
+│   ├── SpecFormatError                the document cannot be read (has `errors`)
+│   └── SpecValidationError            the specification has errors and cannot be built (has `issues`)
 ├── NavigationError                    invalid navigation input or misuse
 │   ├── UnsupportedOperationError
 │   └── ScopeError                     (also a StorageError)
@@ -65,6 +68,8 @@ particular `GraphConnectionError` is a `GraphError`, **not** a `NavigationError`
 | A row-level-security schema older than this release needs, and the user cannot migrate it | `SchemaVersionError` (a `GraphConnectionError` and a `ConfigurationError`) |
 | Graph backend not configured | `ConfigurationError` (`GraphConfigurationError` is its subclass) |
 | Bad input to the navigation API | `NavigationError` |
+| A theme specification that cannot be read or does not fit its field | `SpecFormatError` / `SpecError` |
+| `build_theme_from_spec` on a specification with validation errors | `SpecValidationError` (`issues`) |
 
 The graph store translates the engine's own exceptions (for Neo4j,
 `neo4j.exceptions.*`) at its boundary, **after** the retries: the message is

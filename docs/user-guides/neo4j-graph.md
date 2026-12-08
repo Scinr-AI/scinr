@@ -71,7 +71,7 @@ The `file_*` properties come from the source file of an image, audio or video (s
 - **Public documents.** A document ingested without a tenant is public: readable by every tenant, but still its own upload. It is stored with `tenant_id: "__public__"` (a non-null value, so it is indexed, usable in `MERGE`, and covered by the uniqueness constraint); on the write side `None` and `"__public__"` are the same thing (public), and `""` is rejected. Reads expose the stored value (`"__public__"`), so `None` stays free to mean "no tenant filter" — see [Graph Navigation — Scope](graph-navigation.md#scope-tenant-user-job).
 - **Everything below inherits it.** Every per-document node (`:StructureNode`, `:InfoUnit`, `:ModelDecision`, `:ExtractionResult`, …) carries the same scalar `tenant_id`, and the tenant is folded into the `uid` of the content-deduplicated nodes (`:ModelInstance`, `:LabeledEntity`, `:Entity`), so identical content from two tenants — or from a tenant and a public document — is never merged into one node. A tenant reading `tenant_id IN [$tenant, "__public__"]` may therefore see two `:ModelInstance` nodes for the same key (its own and the public one).
 - **No relationship crosses tenants — public included.** Every relationship an extraction writes targets a `uid` computed with its own tenant, so data relationships always stay inside one tenant. This is what lets the navigation API filter the tenant on the starting node only; the price is that a tenant's content is never linked to public content. See [Graph Navigation — Why a traversal cannot leave the tenant](graph-navigation.md#why-a-traversal-cannot-leave-the-tenant).
-- **Global catalog.** `:CatalogModel`, `:ModelField`, `:EntityLabel` and `:Theme` are shared by all tenants.
+- **Catalog.** `:CatalogModel`, `:ModelField`, `:EntityLabel` and `:Theme` carry a `tenant_id`: `"__global__"` is the catalog shared by all tenants (built-in and path-loaded models) and any other value is the catalog of that tenant (models from its specification themes). Spec-theme nodes also record `theme_path`, `theme_version`, `spec_hash` and `active` (a model that a newer version of the theme dropped is marked `active = false`, not deleted). A node without `tenant_id` is read as global; `store.schema.setup()` (and the first write of the catalog) fills it in.
 
 ```cypher
 // Tenant acme's latest documents plus the public ones
@@ -591,8 +591,8 @@ ORDER BY old.version;
 | `:Document` | `(tenant_id, path, version)` | The document identity. `store.schema.setup()` drops the legacy `constraint_document_path_version`. |
 | `:StructureNode` | `id` | The id is tenant-prefixed. |
 | `:InfoUnit`, `:ExtractionResult`, `:ModelInstance`, `:LabeledEntity`, `:Entity` | `uid` | The uid hashes the tenant. |
-| `:ModelField` | `(name, model)` | Catalog. |
-| `:EntityLabel` | `label` | Catalog. |
+| `:ModelField` | `(tenant_id, name, model)` | Catalog. `setup()` drops the legacy `constraint_model_field_name_model`. |
+| `:EntityLabel` | `(tenant_id, label)` | Catalog. `setup()` drops the legacy `constraint_entity_label_label`. |
 
 A lookup by id / uid is a seek on these constraints, as long as the pattern carries the **label**.
 
@@ -600,7 +600,7 @@ A lookup by id / uid is a seek on these constraints, as long as the pattern carr
 
 `tenant_id` on `Document`, `StructureNode`, `InfoUnit`, `ExtractionResult`, `ModelInstance`, `ModelDecision`, `LabeledEntity` and `Entity`; `created_by_user_id` / `job_id` on `Document`, `StructureNode` and `ExtractionResult`; plus `Document(name)`, `Document(latest)`, `Document(path)`, `StructureNode(role)`, `StructureNode(row_index)`, `StructureNode(source_page_ids)`, `LabeledEntity(label)`, `ExtractionResult(node_full_id)` and `ModelInstance(model_class)`.
 
-`uid` on `ModelDecision`, `ProposedModel`, `ProposedField`, `ComplementaryMatch` and `SupplementaryField`, and `CatalogModel(name)`. These are plain indexes, not constraints, because older graphs may hold duplicates. `restore_document()` looks nodes up through them, and creates them itself when they are missing (a graph ingested before they existed).
+`uid` on `ModelDecision`, `ProposedModel`, `ProposedField`, `ComplementaryMatch` and `SupplementaryField`, and `CatalogModel(name)` and `CatalogModel(tenant_id, name)`, `Theme(tenant_id, path)`. These are plain indexes, not constraints, because older graphs may hold duplicates. `restore_document()` looks nodes up through them, and creates them itself when they are missing (a graph ingested before they existed).
 
 ### Composite tenant indexes
 

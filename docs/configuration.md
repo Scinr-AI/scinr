@@ -207,8 +207,14 @@ The same settings as the [SQL environment variables](#sql-postgresql-and-sqlite)
 | Parameter | Type | Description |
 | :--- | :--- | :--- |
 | `enabled_base_themes` | `list[ThemePath \| str] \| None` | List of base themes to enable for extraction. |
-| `enabled_user_themes` | `list[str] \| None` | List of user-defined themes to enable. |
-| `extra_models_paths` | `list[str \| Path] \| None` | Additional paths to model packages. |
+| `enabled_user_themes` | `list[str] \| None` | List of user-defined themes to enable, by full theme path. `[]` means no user themes; `None` means all. |
+| `extra_models_paths` | `list[str \| Path] \| None` | Additional paths to model packages. `[]` means none (the `SCINR_EXTRA_MODELS_PATHS` variable is not read); `None` reads the variable. |
+| `user_theme_specs` | `list[ThemeSpec \| dict] \| None` | Theme specifications to register as user themes (built into classes by `build_theme_from_spec`). Needs `spec_namespace`. |
+| `spec_namespace` | `str \| None` | Keeps the classes built from `user_theme_specs` apart from other tenants' (letters, digits, `_`, `.`; for example `org_<id>`). Required with `user_theme_specs`. |
+| `spec_tenant_id` | `str \| None` | Tenant whose catalog the specification themes are written to (`tenant_id` of their catalog nodes). Required with `user_theme_specs`; `__global__` and `__public__` are reserved. |
+| `user_theme_versions` | `dict[str, int] \| None` | Version of each specification theme (path to an integer, 1 or more), recorded in the catalog and in the extraction results. Only paths of `user_theme_specs`. |
+
+See the [Theme Specs](user-guides/theme-specs.md) guide.
 
 ### Storage Parameters
 
@@ -694,6 +700,10 @@ For quick lookup, here is every configurable setting with its resolution chain:
 | **Verbatim InfoUnit size** | `verbatim_info_unit_max_chars` | `VERBATIM_INFO_UNIT_MAX_CHARS` | `4000` |
 | **Prompt Family** | `prompt_family` | `PROMPT_FAMILY` | `generic` |
 | **Extra Models Paths** | `extra_models_paths` | `SCINR_EXTRA_MODELS_PATHS` | `""` |
+| **User Theme Specs** | `user_theme_specs` | *(none)* | `None` |
+| **Spec Namespace** | `spec_namespace` | *(none)* | `None` |
+| **Spec Tenant** | `spec_tenant_id` | *(none)* | `None` |
+| **User Theme Versions** | `user_theme_versions` | *(none)* | `None` |
 | **Enabled Base Themes** | `enabled_base_themes` | *(none)* | `None` |
 | **Enabled User Themes** | `enabled_user_themes` | *(none)* | `None` |
 | **Extra Converters** | `extra_converters` | *(none)* | `None` |

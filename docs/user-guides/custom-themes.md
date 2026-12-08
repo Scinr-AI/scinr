@@ -366,7 +366,7 @@ configure(
 )
 ```
 
-> **Validation:** If a theme name in `enabled_user_themes` does not exist among the discovered user themes, `configure()` raises a `ConfigurationError`. Similarly, an empty list raises an error — pass `None` to activate all themes.
+> **Validation:** If a theme name in `enabled_user_themes` does not exist among the discovered user themes, `configure()` raises a `ConfigurationError`. An empty list (`[]`) means *no user themes* (only the built-in ones stay active); pass `None` to activate all of them. Sub-themes are always named by their full path (for example `my_theme/phase1_trials`), never by their folder name alone.
 
 ### Method 4: Entry Points (Packaged Themes)
 
@@ -588,6 +588,8 @@ my_theme/                    → registered as "my_theme"
     └── catalog.py
 ```
 
+Each theme, sub-themes included, is registered once, by its full path, and counts as a user theme when it comes from `extra_models_paths` or an entry point. In `enabled_user_themes`, always use the full path (`"my_theme/phase1_trials"`); a bare folder name such as `"phase1_trials"` is an unknown theme. Disabling a parent theme does not disable its sub-themes: list the paths you want.
+
 During classification, the LLM receives all three theme descriptions. If a section matches the narrow sub-theme description, it gets classified to the sub-theme path. If it matches only the parent description, it gets the parent path. The `find_best_theme()` method resolves from most specific to least specific:
 
 ```python
@@ -597,6 +599,14 @@ registry.find_best_theme("my_theme/phase1_trials")  # exact match → sub-theme
 # If the LLM classifies a section as "my_theme":
 registry.find_best_theme("my_theme")  # exact match → parent theme
 ```
+
+---
+
+## Theme Specs
+
+A theme does not have to be Python code. A **theme spec** is a YAML or JSON document that describes the same enums, models, fields and graph options; scinr validates it and builds the classes itself, without running anything you wrote. Pass specs to `configure(user_theme_specs=[...], spec_namespace=..., spec_tenant_id=...)` and they register as user themes, filtered by `enabled_user_themes` like any other.
+
+Use a spec when the theme comes from a user or a tool that cannot ship code; keep a Python theme when you need validators, methods or a `model_config` of your own. The translators (`export_theme_spec`, `translate_python_theme`, `render_theme_python`) convert between the two when the code fits what a spec can say. See the [Theme Specs](theme-specs.md) guide for the format, the normalization functions, validation and the dry run.
 
 ---
 
@@ -615,6 +625,7 @@ Understanding the complete flow helps with debugging:
    ├── Applies enabled_base_themes filter (if set)
    │
    ├── Discovers entry-point packages (scinr.newton.models group)
+   │   └── Loads each package's own catalog.py (package layout), as user themes
    │
    ├── Scans extra_models_paths for catalog.py files
    │   └── Imports via importlib.util (works for any filesystem path)
@@ -964,6 +975,7 @@ asyncio.run(main())
 ## See Also
 
 - **[Custom Models](custom-models.md)** — Defining domain-specific Pydantic extraction models.
+- **[Theme Specs](theme-specs.md)** — Describing a theme as YAML or JSON instead of Python code.
 - **[Configuration](../configuration.md)** — Complete reference for `configure()`, including `extra_models_paths`, `enabled_base_themes`, and `enabled_user_themes`.
 - **[Running the Pipeline](running-pipeline.md)** — Orchestrating the full ingestion pipeline with custom themes.
 - **[Architecture](../architecture.md)** — Detailed walkthrough of Stage 1 extraction (theme classification) and Stage 3 annotation (model selection).

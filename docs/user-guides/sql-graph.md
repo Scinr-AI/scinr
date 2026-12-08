@@ -122,7 +122,7 @@ Limits to keep in mind:
 
 - The isolation is per database role, not per tenant inside a process (see [Limitation](#limitation)).
 - Whoever has the administrator credentials (or a superuser or `BYPASSRLS` role) defeats it.
-- The catalog tables (`catalog_models`, `model_fields`, `entity_labels`, `themes`, `catalog_edges`) have no policy: every role sees them.
+- The catalog tables (`catalog_models`, `model_fields`, `entity_labels`, `themes`, `catalog_edges`) carry a `tenant_id` and have a policy: a role reads the global catalog (`'__global__'`) and the catalog of its own tenants, and can only write catalog rows of its own tenants. The policy has no `DELETE`.
 
 **Connection poolers.** newton keeps no identity in session variables (it uses `current_user`), but it does issue `SET LOCAL search_path` and `SET TRANSACTION READ ONLY` inside each transaction. Both are transaction-scoped, which should be compatible with a pooler in transaction mode, but this has **not been verified against PgBouncer**.
 
@@ -212,7 +212,7 @@ RLS is not an error condition: it is how the database filters rows. `scinr.newto
 | Write into `B` | `TenantAccessError` |
 | `delete_document` of a document the role can see but not write | `TenantAccessError`, before anything is deleted |
 | `execute_raw("SELECT ...")` | Only the rows of its tenants |
-| Catalog (models, fields, labels, themes) | Visible to every role: the catalog has no policy |
+| Catalog (models, fields, labels, themes) | The global catalog plus the catalog of its own tenants; it cannot write the global catalog nor another tenant's |
 
 `TenantAccessError` (`scinr.newton.TenantAccessError`) is a `GraphError` and a `StorageError`, so existing `except GraphError` handlers keep catching it.
 
@@ -312,8 +312,8 @@ One table per node type (typed columns for what is filtered or sorted, plus a JS
 |---|---|
 | Per document (with `tenant_id`, `created_by_user_id`, `job_id`) | `documents`, `structure_nodes`, `info_units`, `model_decisions`, `proposed_models`, `proposed_fields`, `supplementary_fields`, `complementary_matches`, `extraction_results` |
 | Deduplicated by content (per tenant) | `model_instances`, `labeled_entities`, `entities` |
-| Global catalog (no tenant, no RLS) | `catalog_models`, `model_fields`, `entity_labels`, `themes` |
-| Relationships | `edges` (with `tenant_id`) and `catalog_edges` (catalog to catalog, no tenant); the view `all_edges` joins both |
+| Catalog (with `tenant_id`; `'__global__'` is the catalog shared by every tenant) | `catalog_models`, `model_fields`, `entity_labels`, `themes` |
+| Relationships | `edges` (with `tenant_id`) and `catalog_edges` (catalog to catalog, with the tenant of the catalog it belongs to); the view `all_edges` joins both |
 | Storage and snapshots | `raw_files`, `pages`, `page_images`, `frozen_snapshots`, plus `raw_file_chunks`, `page_image_chunks` and `frozen_snapshot_chunks` in Postgres (SQLite keeps the binaries as files) |
 | Control | `newton_schema` (version and mode); `newton_tenant_access` in RLS mode |
 | SQLite only | `info_units_fts` (FTS5 index) |
@@ -323,6 +323,8 @@ Details worth knowing:
 - Keys are computed in Python, exactly as for Neo4j (`make_uid`, `make_structure_node_id`), so one document produces the same keys on every engine.
 - `edges` is unique on (`src_label`, `src_key`, `type`, `dst_label`, `dst_key` and the identity properties of the relationship). Relationship `type` is validated text (`^[A-Za-z0-9_]+$`), which covers the dynamic types defined by user models.
 - There are no foreign keys from `edges` to the node tables; integrity is kept by the store and by the cascading delete. No relationship goes from a catalog node to a data node.
+- The catalog is keyed by `(tenant_id, name)` (`_key` is `["<tenant>","<name>"]`, also for the global catalog: `["__global__","Drug"]`). A tenant may have a model with the same name as a global one; in a read with a tenant filter the tenant's model hides the global one. `'__global__'` is reserved: it cannot be granted to a role and cannot be written by a tenant role. A trigger rejects changing the `tenant_id` of a catalog row.
+- Migrations `0003` (Postgres) and `0002` (SQLite) add `tenant_id` to the catalog, rewrite the keys in `edges` and `catalog_edges` and mark every existing row as global. The Postgres one removes `FORCE ROW LEVEL SECURITY` from `edges` while it rewrites and restores it afterwards: the role that runs it must own the tables and must not be a superuser nor have `BYPASSRLS`, or it fails (it checks that no row was hidden). Run it on every multitenant database (`sql-multitenant-upgrade.sh` in Cloud) before deploying the new version.
 - Columns whose name starts with `_` are internal helpers and never appear in navigation results, snapshots or dumps.
 - The tenant of every row is the stored form: `"__public__"` for public data.
 

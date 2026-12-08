@@ -74,6 +74,7 @@ nav:
       - Running the Pipeline: user-guides/running-pipeline.md
       - Progress Tracking: user-guides/progress-tracking.md
       - Custom Themes: user-guides/custom-themes.md
+      - Theme Specs: user-guides/theme-specs.md
       - Custom Models: user-guides/custom-models.md
       - Model Design Patterns: user-guides/model-patterns.md
       - Graph Relationships: user-guides/graph-relationships.md
@@ -99,6 +100,7 @@ nav:
       - Media (Transcriber / ffmpeg): api/media.md
       - Storage: api/storage.md
       - Navigation: api/navigation.md
+      - Theme Specs: api/theme-specs.md
       - Utilities: api/utilities.md
       - Exceptions: api/exceptions.md
       - Graph Store (GraphStore interface): api/graph-store.md

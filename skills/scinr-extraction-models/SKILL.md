@@ -204,6 +204,16 @@ To ship a theme as a pip package, use an entry point:
 - **Pin the source fields.** `normalization_model: True` without `normalization_source_fields`
   sends *every* other scalar field to the normalization LLM.
 
+## Declarative theme specs
+
+A theme can also be a YAML or JSON **theme spec** (`spec_version: 1`, `theme`, `enums`, `models`,
+`selectable`) that scinr validates and builds into classes without running any code, loaded with
+`configure(user_theme_specs=[...], spec_namespace=..., spec_tenant_id=...)`. Use one when the theme
+comes from a user or a tool that cannot ship code; keep writing Python themes as described above
+otherwise. Fields can clean values with `post` functions, and `validate_theme_spec`,
+`translate_python_theme`, `export_theme_spec` and `dry_run_extraction` check, convert and try a
+spec. Full reference: https://scinr-ai.github.io/scinr/user-guides/theme-specs/
+
 ## When to load more
 
 - Fields that link sections or documents, composite keys, fan-out lists, or entity-to-entity
