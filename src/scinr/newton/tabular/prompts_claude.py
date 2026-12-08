@@ -1,6 +1,7 @@
 """
 tabular/prompts_claude.py — Claude/Sonnet-optimized tabular pipeline prompts.
 """
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -141,10 +142,11 @@ may appear multiple times if it maps to fields in different models (multi-target
 
 
 def build_tabular_decision_prompt(
-    theme_node: "ThemeNode", preview_markdown: str, headers: list[str]
+    theme_node: ThemeNode, preview_markdown: str, headers: list[str]
 ) -> str:
     """Build the Claude-optimized model decision prompt for a tabular file."""
     from scinr.newton.utils.theme_registry import get_theme_registry
+
     theme_registry = get_theme_registry()
     catalog_block = theme_registry.build_catalog_block(theme_node)
     headers_list = ", ".join(f'"{h}"' for h in headers)
@@ -164,6 +166,7 @@ def build_tabular_mapping_prompt(
 ) -> str:
     """Build the Claude-optimized column mapping prompt for a tabular file."""
     from scinr.newton.tabular.prompts import build_full_fields_block
+
     model_fields_block = build_full_fields_block(
         matched_model_class=matched_model_class,
         supplementary_fields=supplementary_fields,
@@ -187,6 +190,7 @@ def build_tabular_theme_prompt(
     """Build the Claude-optimized theme classification prompt for a tabular sheet."""
     from scinr.newton.annotation.prompts_claude import THEME_CLASSIFICATION_PROMPT_TEMPLATE
     from scinr.newton.utils.theme_registry import get_theme_registry
+
     theme_registry = get_theme_registry()
     themes_block = theme_registry.get_theme_list_for_prompt()
     document_context = (

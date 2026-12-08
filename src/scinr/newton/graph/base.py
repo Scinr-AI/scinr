@@ -27,7 +27,7 @@ Every group has its final signatures.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Hashable, Iterable, Sequence
+from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar
 
@@ -91,6 +91,20 @@ class SchemaOps(ABC):
         Raises:
             ValueError: If a name is not a known index.
             GraphConfigurationError: If the credentials are not configured.
+        """
+
+    @abstractmethod
+    def ensure_catalog_tenant(self) -> None:
+        """Make sure the catalog has its tenant: the backfill and the keys that use it. (S)
+
+        For operations that write the catalog without going through ``setup()`` (a restore).
+        Idempotent and memoized per process. Cypher: backfills ``tenant_id = '__global__'``
+        on the catalog nodes and creates the composite constraints and indexes. SQL: does
+        nothing, the migration of ``setup()`` did it.
+
+        Raises:
+            GraphConfigurationError: If the credentials are not configured.
+            GraphError: If the engine fails.
         """
 
 
@@ -288,7 +302,12 @@ class AnnotationOps(ABC):
 
     @abstractmethod
     async def write_annotation(
-        self, full_node_id: str, decision: AnnotationDecision, document_name: str
+        self,
+        full_node_id: str,
+        decision: AnnotationDecision,
+        document_name: str,
+        *,
+        catalog_tenants: Mapping[str, str],
     ) -> None:
         """Write one automatic annotation (autocommit: each statement commits on its own).
 
@@ -297,10 +316,14 @@ class AnnotationOps(ABC):
 
         Args:
             full_node_id: Composite StructureNode id (carries the stored tenant).
+            catalog_tenants: Class name -> tenant of its catalog node (``'__global__'`` or a
+                tenant), for the primary and the complementary models of *decision*. A name
+                that is missing is global. It is the catalog tenant, not the data tenant: a
+                node of the data can point at a global model and at its own tenant's.
 
         Raises:
             RuntimeError: If the StructureNode does not exist.
-            GraphError: If the engine fails.
+            GraphError: If the engine fails, or a model belongs to the catalog of another tenant.
         """
 
     @abstractmethod
@@ -311,6 +334,7 @@ class AnnotationOps(ABC):
         *,
         tenant_id: str | None,
         doc_path: str,
+        catalog_tenant_id: str,
     ) -> int:
         """Assign a manual decision to every StructureNode with information units of a document (autocommit).
 
@@ -318,6 +342,8 @@ class AnnotationOps(ABC):
 
         Args:
             tenant_id: API value (``None`` = public).
+            catalog_tenant_id: Tenant of the catalog node of *matched_model_class*
+                (``'__global__'`` or a tenant), not the data tenant.
 
         Returns:
             The number of StructureNodes updated (0 if none qualifies).

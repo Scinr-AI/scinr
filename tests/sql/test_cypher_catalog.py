@@ -13,7 +13,6 @@ from __future__ import annotations
 from collections import defaultdict
 
 from scinr.newton.cypher import catalog
-from scinr.newton.sql.names import CATALOG_LABELS
 from tests.sql._cypher_harness import golden_sqlite, read_edges  # noqa: F401
 
 #: Tree types the golden scenarios must exercise, so the checks below are not vacuous.
@@ -44,10 +43,8 @@ def test_every_relationship_falls_inside_edge_endpoints(golden_sqlite) -> None: 
                 ok = src in known[0] and dst in known[1]
             else:
                 ok = _fits_dynamic(src, dst)
-            # Catalog relationships have no tenant, and only they.
-            ok = ok and (edge["tenant_id"] is None) == (
-                src in CATALOG_LABELS and dst in CATALOG_LABELS
-            )
+            # Every relationship has a tenant: a catalog one carries its own (or '__global__').
+            ok = ok and edge["tenant_id"] is not None
             if not ok:
                 outside.append(f"{name}: ({src})-[:{rel_type}]->({dst}) tenant={edge['tenant_id']}")
     assert not outside, "relationships outside the catalog:\n" + "\n".join(sorted(set(outside)))

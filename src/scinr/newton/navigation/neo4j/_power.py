@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
 from scinr.newton.exceptions import GraphConnectionError, NavigationError, QueryTimeoutError
-from scinr.newton.graph.identity import PRIMARY_LABELS
+from scinr.newton.graph.identity import CATALOG_KEY_FIELDS, PRIMARY_LABELS
 from scinr.newton.navigation import _browse as browse
 from scinr.newton.navigation._labels import resolve_label
 from scinr.newton.navigation._search_fields import SEARCH_FIELDS, SPECIAL_SEARCH_LABELS
@@ -25,14 +25,15 @@ from scinr.newton.navigation.neo4j._common import _Neo4jRuntime
 from scinr.newton.navigation.neo4j._safe import assert_read_only, check_raw_limits, safe_ident
 from scinr.newton.navigation.scope import Scope, make_scope
 from scinr.newton.utils.redaction import redact_secrets
+from scinr.newton.utils.tenancy import GLOBAL_CATALOG_TENANT
 
 if TYPE_CHECKING:
     from scinr.newton.cypher.values import CypherResult
 
 _T = TypeVar("_T")
 
-#: Global catalogue labels: they carry no tenant, and are the bridge through
-#: which a free graph walk could hop from one tenant's data to another's
+#: Catalogue labels: the global catalogue and the one of each tenant. A free graph walk could
+#: hop from one tenant's data to another's through them
 #: (``ModelDecision(A) -[:MATCHED_MODEL]-> CatalogModel <-[:MATCHED_MODEL]- ModelDecision(B)``).
 _CATALOG_LABELS = ["CatalogModel", "ModelField", "EntityLabel", "Theme"]
 
@@ -83,18 +84,20 @@ def _prov_any(alias: str, sc: Scope) -> list[str]:
 
 
 def _allowed(alias: str, sc: Scope) -> str | None:
-    """Predicate "*alias* may be seen": a catalogue node, or a node inside the scope."""
+    """Predicate "*alias* may be seen": a catalogue node of the global catalogue or of a tenant
+    of the scope, or a node inside the scope."""
     parts = list(_prov_any(alias, sc))
     tenant = sc.tenant_clause(alias)
     if tenant:
         parts.insert(0, tenant)
     if not parts:
         return None
-    return f"({_IS_CATALOG.format(a=alias)} OR ({' AND '.join(parts)}))"
+    catalog = " AND ".join([_IS_CATALOG.format(a=alias), *sc.catalog_clauses(alias)])
+    return f"(({catalog}) OR ({' AND '.join(parts)}))"
 
 
 def _scope_params(sc: Scope) -> dict[str, Any]:
-    return {**sc.params(), "scope_catalog_labels": _CATALOG_LABELS}
+    return {**sc.params(), **sc.catalog_params(), "scope_catalog_labels": _CATALOG_LABELS}
 
 
 def _lucene_phrase(text: str) -> str:
@@ -179,7 +182,9 @@ class _PowerMixin(_Neo4jRuntime):
         params: dict[str, Any] = {**params_a, **params_b}
         params["edge_types"] = list(edge_types) if edge_types else None
         params.update(_scope_params(sc))
-        clauses = ["($edge_types IS NULL OR all(x IN relationships(p) WHERE type(x) IN $edge_types))"]
+        clauses = [
+            "($edge_types IS NULL OR all(x IN relationships(p) WHERE type(x) IN $edge_types))"
+        ]
         for alias in ("a", "b"):
             allowed = _allowed(alias, sc)
             if allowed:
@@ -224,7 +229,9 @@ class _PowerMixin(_Neo4jRuntime):
             raise NavigationError("depth must be >= 1")
         pat, params = _sel(selector, "s")
         params["max_nodes"] = int(max_nodes)
-        rel_filter = "|".join(safe_ident(e, kind="edge type") for e in edge_types) if edge_types else None
+        rel_filter = (
+            "|".join(safe_ident(e, kind="edge type") for e in edge_types) if edge_types else None
+        )
         params["rel_filter"] = rel_filter
         if not sc.is_unfiltered:
             return await self._scoped_subgraph(pat, params, sc, d, edge_types)
@@ -269,7 +276,9 @@ class _PowerMixin(_Neo4jRuntime):
         cannot be told to stay inside a tenant."""
         params = {**params, **_scope_params(sc)}
         params["edge_types"] = list(edge_types) if edge_types else None
-        clauses = ["($edge_types IS NULL OR all(x IN relationships(p) WHERE type(x) IN $edge_types))"]
+        clauses = [
+            "($edge_types IS NULL OR all(x IN relationships(p) WHERE type(x) IN $edge_types))"
+        ]
         for alias in ("s", "o"):
             allowed = _allowed(alias, sc)
             if allowed:
@@ -302,15 +311,19 @@ class _PowerMixin(_Neo4jRuntime):
     ) -> tuple[str, dict[str, Any], list[str]]:
         """``(pattern, params, scope clauses)`` of the node ``n`` named by *ref*.
 
-        The scope is the one of the node's own kind (a catalogue node has none).
+        The scope is the one of the node's own kind (a catalogue node: the global catalogue and
+        the one of the scope's tenants). The tenant of a catalogue node is tested with
+        ``coalesce``, so a node not yet backfilled counts as global.
         """
         label, fields = ref
-        props = ", ".join(f"`{name}`: $anchor_{i}" for i, name in enumerate(fields))
-        params: dict[str, Any] = {f"anchor_{i}": value for i, value in enumerate(fields.values())}
+        names = [name for name in fields if name != "tenant_id" or label not in CATALOG_KEY_FIELDS]
+        props = ", ".join(f"`{name}`: $anchor_{i}" for i, name in enumerate(names))
+        params: dict[str, Any] = {f"anchor_{i}": fields[name] for i, name in enumerate(names)}
         clauses: list[str] = []
-        kind = resolve_label(label).scope_kind
-        if kind is not None:
-            self._scope_where("n", clauses, params, sc, kind)
+        if label in CATALOG_KEY_FIELDS:
+            params["anchor_tenant"] = fields["tenant_id"]
+            clauses.append(f"coalesce(n.tenant_id, '{GLOBAL_CATALOG_TENANT}') = $anchor_tenant")
+        self._scope_where("n", clauses, params, sc, resolve_label(label).scope_kind)
         return f"(n:`{label}` {{{props}}})", params, clauses
 
     async def get_node(
@@ -431,7 +444,9 @@ class _PowerMixin(_Neo4jRuntime):
             "RETURN elementId(m) AS eid, m { .*, _labels: labels(m) } AS m",
             eids=list(by_eid),
         )
-        by_pair = {by_eid[r["eid"]]: _map.graph_node(r["m"]) for r in node_rows if r["eid"] in by_eid}
+        by_pair = {
+            by_eid[r["eid"]]: _map.graph_node(r["m"]) for r in node_rows if r["eid"] in by_eid
+        }
         edge_rows = await self._read(
             "MATCH (n) WHERE elementId(n) = $anchor "
             "MATCH (m) WHERE elementId(m) IN $eids "
@@ -504,7 +519,11 @@ class _PowerMixin(_Neo4jRuntime):
         missing = [element_ids[(hit.label, hit.key)] for hit in page if hit.node is None]
         fetched: dict[tuple[str, str], GraphNode] = {}
         if missing:
-            by_eid = {element_ids[(hit.label, hit.key)]: (hit.label, hit.key) for hit in page if hit.node is None}
+            by_eid = {
+                element_ids[(hit.label, hit.key)]: (hit.label, hit.key)
+                for hit in page
+                if hit.node is None
+            }
             for rec in await self._read(
                 "MATCH (m) WHERE elementId(m) IN $eids "
                 "RETURN elementId(m) AS eid, m { .*, _labels: labels(m) } AS m",
@@ -529,15 +548,16 @@ class _PowerMixin(_Neo4jRuntime):
         """Candidates of one label (``SEARCH_FIELDS`` and the exact key); records their ids."""
         params: dict[str, Any] = {"needle": text.lower()}
         clauses: list[str] = []
-        kind = resolve_label(label).scope_kind
-        if kind is not None:
-            self._scope_where("n", clauses, params, sc, kind)
+        self._scope_where("n", clauses, params, sc, resolve_label(label).scope_kind)
         cases = []
         ref = browse.node_ref(label, text)
         if ref is not None:
             tests = []
             for i, (name, value) in enumerate(ref[1].items()):
-                tests.append(f"n.`{name}` = $key_{i}")
+                if name == "tenant_id" and label in CATALOG_KEY_FIELDS:
+                    tests.append(f"coalesce(n.tenant_id, '{GLOBAL_CATALOG_TENANT}') = $key_{i}")
+                else:
+                    tests.append(f"n.`{name}` = $key_{i}")
                 params[f"key_{i}"] = value
             cases.append(f"WHEN {' AND '.join(tests)} THEN 'key'")
         for name in SEARCH_FIELDS.get(label, ()):

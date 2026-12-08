@@ -35,6 +35,7 @@ from scinr.newton.navigation.models import (
     ThemeRef,
     Triple,
 )
+from scinr.newton.utils.tenancy import GLOBAL_CATALOG_TENANT
 
 _INTERNAL = ("_labels", "_elementId", "_id")
 
@@ -219,6 +220,16 @@ def labeled_entity_ref(
     )
 
 
+def _catalog_tenant(n: dict[str, Any]) -> str:
+    """The tenant of a catalog node; a node written before the tenant existed is global."""
+    return n.get("tenant_id") or GLOBAL_CATALOG_TENANT
+
+
+def _catalog_active(n: dict[str, Any]) -> bool:
+    """Absent means active (the global catalog carries no ``active``)."""
+    return n.get("active") is not False
+
+
 def catalog_model_ref(
     n: dict[str, Any],
     *,
@@ -228,6 +239,8 @@ def catalog_model_ref(
     return CatalogModelRef(
         raw=_clean(n),
         name=n.get("name", ""),
+        tenant_id=_catalog_tenant(n),
+        active=_catalog_active(n),
         description=n.get("description"),
         selectable=n.get("selectable"),
         fields=[
@@ -239,6 +252,8 @@ def catalog_model_ref(
                 is_instance_key=f.get("is_instance_key"),
                 required=f.get("required"),
                 description=f.get("description"),
+                tenant_id=_catalog_tenant(f),
+                active=_catalog_active(f),
             )
             for f in (fields or [])
             if f and f.get("name")
@@ -260,7 +275,13 @@ def catalog_relation(r: dict[str, Any]) -> CatalogRelation:
 
 
 def theme_ref(n: dict[str, Any]) -> ThemeRef:
-    return ThemeRef(raw=_clean(n), name=n.get("name", ""), path=n.get("path"))
+    return ThemeRef(
+        raw=_clean(n),
+        name=n.get("name", ""),
+        path=n.get("path"),
+        tenant_id=_catalog_tenant(n),
+        active=_catalog_active(n),
+    )
 
 
 def triple(row: dict[str, Any], *, node_id: str | None = None) -> Triple:

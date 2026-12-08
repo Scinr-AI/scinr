@@ -18,12 +18,27 @@ from scinr.newton.navigation.models import (
     StructureNodeRef,
 )
 from scinr.newton.navigation.scope import make_scope, resolve_selector
-from scinr.newton.navigation.sql._common import _SqlRuntime
+from scinr.newton.navigation.sql._common import _model_name, _SqlRuntime
 from scinr.newton.navigation.sql._translate import prop_equals
 from scinr.newton.navigation.sql._walk import reached, walk
 from scinr.newton.sql import tables as T
 
 _STRUCTURE_EDGES = ("HAS_STRUCTURE", "HAS_CHILD")
+
+
+def _by_name(rows: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows counted per catalog ``_key`` as rows counted per model *name* (count desc, name asc).
+
+    Models of the same name in different tenants have different keys but one name."""
+    counts: dict[str, int] = {}
+    for row in rows:
+        if row["model_class"]:
+            name = _model_name(row["model_class"])
+            counts[name] = counts.get(name, 0) + int(row["count"])
+    return [
+        {"model_class": name, "count": n}
+        for name, n in sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+    ]
 
 
 class _AnnotationMixin(_SqlRuntime):
@@ -51,7 +66,7 @@ class _AnnotationMixin(_SqlRuntime):
         )
         for row in matched:
             if extras[row["src_key"]]["matched_model"] is None:
-                extras[row["src_key"]]["matched_model"] = row["dst_key"]
+                extras[row["src_key"]]["matched_model"] = _model_name(row["dst_key"])
         complementary = await self._read(
             sa.select(e1.c.src_key, e2.c.dst_key)
             .select_from(
@@ -74,7 +89,7 @@ class _AnnotationMixin(_SqlRuntime):
             .order_by(e1.c.id, e2.c.id)
         )
         for row in complementary:
-            extras[row["src_key"]]["complementary_models"].append(row["dst_key"])
+            extras[row["src_key"]]["complementary_models"].append(_model_name(row["dst_key"]))
         field_name = self._dl.json_text(sf.c.props, "field_name")
         supplementary = await self._read(
             sa.select(e1.c.src_key, field_name.label("field_name"))
@@ -329,11 +344,9 @@ class _AnnotationMixin(_SqlRuntime):
             raw=raw,
             path=path,
             version=int(core["version"]),
-            matched=[_map.model_class_stat(r, kind="matched") for r in matched if r["model_class"]],
+            matched=[_map.model_class_stat(r, kind="matched") for r in _by_name(matched)],
             complementary=[
-                _map.model_class_stat(r, kind="complementary")
-                for r in complementary
-                if r["model_class"]
+                _map.model_class_stat(r, kind="complementary") for r in _by_name(complementary)
             ],
             proposed=list(raw["proposed"]),
             unannotated_nodes=int(core.get("unannotated", 0) or 0),
@@ -357,6 +370,7 @@ class _AnnotationMixin(_SqlRuntime):
             path, sc = resolve_selector(document, sc)
             conditions.append(self._in_document_path(path, sn.c.id))
         conditions.extend(self._scope(sn, sc))
+        cm = T.catalog_models
         annotated = (
             sa.select(e1.c.src_key)
             .select_from(
@@ -367,9 +381,8 @@ class _AnnotationMixin(_SqlRuntime):
                         e2.c.src_label == "ModelDecision",
                         e2.c.src_key == e1.c.dst_key,
                         e2.c.dst_label == "CatalogModel",
-                        e2.c.dst_key == model_class,
                     ),
-                )
+                ).join(cm, sa.and_(cm.c._key == e2.c.dst_key, cm.c.name == model_class))
             )
             .where(
                 e1.c.type == "HAS_MODEL_DECISION",

@@ -20,6 +20,7 @@ from typing import Any
 
 from scinr.newton.exceptions import NavigationError
 from scinr.newton.utils.scope import Scope, ScopeKind, make_scope
+from scinr.newton.utils.tenancy import GLOBAL_CATALOG_TENANT
 
 
 def resolve_selector(document: Any, scope: Scope) -> tuple[str, Scope]:
@@ -47,4 +48,16 @@ def resolve_selector(document: Any, scope: Scope) -> tuple[str, Scope]:
     )
 
 
-__all__ = ["Scope", "ScopeKind", "make_scope", "resolve_selector"]
+def hide_shadowed_globals(refs: list[Any], scope: Scope) -> list[Any]:
+    """Within a scope, a tenant's catalog entry hides the global one with the same name.
+
+    Applied after the ``active`` filter. Without a tenant filter nothing is hidden: both are
+    returned and ``tenant_id`` tells them apart.
+    """
+    if scope.catalog_tenants is None:
+        return refs
+    own = {r.name for r in refs if r.tenant_id != GLOBAL_CATALOG_TENANT}
+    return [r for r in refs if r.tenant_id != GLOBAL_CATALOG_TENANT or r.name not in own]
+
+
+__all__ = ["Scope", "ScopeKind", "hide_shadowed_globals", "make_scope", "resolve_selector"]

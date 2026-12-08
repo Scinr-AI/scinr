@@ -47,6 +47,7 @@ from scinr.newton.freeze.base import StoredSnapshot
 from scinr.newton.graph import get_graph_store
 from scinr.newton.graph.identity import (  # noqa: F401 — re-exported: the identity moved to graph/identity.py
     CATALOG_KEY_FIELDS,
+    GLOBAL_CATALOG_TENANT,
     UID_LABELS,
     node_identity,
 )
@@ -68,8 +69,14 @@ from scinr.newton.utils.tenancy import tenant_key
 
 logger = logging.getLogger(__name__)
 
-SNAPSHOT_SCHEMA_VERSION = 1
-"""Version of the snapshot format written by :func:`export_document_snapshot`."""
+SNAPSHOT_SCHEMA_VERSION = 2
+"""Version of the snapshot format written by :func:`export_document_snapshot`.
+
+2: the keys of the catalog endpoints of a relationship carry ``tenant_id``. Restore also
+accepts 1 (no tenant on catalog keys: read as global)."""
+
+SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS = frozenset({1, SNAPSHOT_SCHEMA_VERSION})
+"""Versions :func:`restore_document` can read."""
 
 # ---------------------------------------------------------------------------
 # Node identity (business keys) — shared with ingest/restore.py
@@ -180,10 +187,14 @@ def fetch_document_set(filters: dict[str, Any]) -> list[DocumentInfo]:
 def _endpoint(labels: Sequence[str], key_props: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     primary, key_fields = node_identity(labels)
     key = {field: key_props.get(field) for field in key_fields}
+    if primary in CATALOG_KEY_FIELDS and key["tenant_id"] is None:
+        key["tenant_id"] = GLOBAL_CATALOG_TENANT  # a node written before the tenant: global
     return primary, {"labels": _ordered_labels(labels, primary), "key": key}
 
 
-def _export_document(reader: ExportReader, writer: SnapshotWriter, doc: DocumentInfo, tenant: str) -> int:
+def _export_document(
+    reader: ExportReader, writer: SnapshotWriter, doc: DocumentInfo, tenant: str
+) -> int:
     """Write one ``documents[]`` entry; return the number of nodes written."""
     # The mark of a half-finished restore belongs to this graph, not to a snapshot.
     writer.begin_document(
@@ -503,7 +514,9 @@ async def export_document_snapshot(
     with store.sync_scope():
         docs = await asyncio.to_thread(fetch_document_set, filters)
         if not docs:
-            raise FreezeError(f"export_document_snapshot: no Document found for {selector_repr(filters)}.")
+            raise FreezeError(
+                f"export_document_snapshot: no Document found for {selector_repr(filters)}."
+            )
         _refuse_frozen(docs, "export_document_snapshot")
         header = _snapshot_header(filters["tenant_id"], _now_iso(), None, "export")
 
@@ -615,7 +628,9 @@ async def freeze_document(
     GraphError
         If the graph engine fails (after the retries).
     """
-    filters = selector_filters("freeze_document", path, version, tenant_id, created_by_user_id, job_id)
+    filters = selector_filters(
+        "freeze_document", path, version, tenant_id, created_by_user_id, job_id
+    )
     if not delete_after_export and (
         keep_structure_nodes or keep_annotations or keep_extraction_results
     ):
@@ -638,7 +653,9 @@ async def freeze_document(
     with store.sync_scope():
         docs = await asyncio.to_thread(fetch_document_set, filters)
         if not docs:
-            logger.warning("freeze_document: no Document found for %s; nothing to freeze.", selector)
+            logger.warning(
+                "freeze_document: no Document found for %s; nothing to freeze.", selector
+            )
             return FreezeResult(
                 **result_scope,
                 found=False,

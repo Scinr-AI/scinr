@@ -29,6 +29,7 @@ from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.ext.asyncio import AsyncEngine
 from sqlalchemy.sql.elements import ColumnElement
 
+from scinr.newton.graph._catalog_guard import checked_catalog_tenant
 from scinr.newton.graph.types import DELETE_BATCH_ROWS
 from scinr.newton.ingest.freeze import validate_identifier
 from scinr.newton.sql import tables as _tables
@@ -205,12 +206,14 @@ def merge_node(
 ) -> sa.Insert:
     """``MERGE (n:<label> {key}) ON CREATE SET on_create ON MATCH SET on_match``.
 
-    For a plain ``SET`` (both branches) pass the same mapping in both. *aux* are auxiliary
+    The key of a catalog node includes its ``tenant_id`` (never defaulted). For a plain ``SET`` (both branches) pass the same mapping in both. *aux* are auxiliary
     columns (``_document_key``…) written on create, *aux_on_match* on match.
     """
     target = table(label)
     props = {**key, **(on_create or {})}
-    if label in ("Document", "ModelField"):
+    if label in CATALOG_LABELS:
+        checked_catalog_tenant(key.get("tenant_id"))
+    if KEY_COLUMN[label] == "_key":
         aux = {"_key": encode_key(label, key), **(aux or {})}
     statement = dialect().insert(target).values(**_insert_row(target, props, aux))
     update = set_columns(target, on_match or {})
@@ -290,9 +293,12 @@ def edge_row(
 ) -> tuple[sa.Table, dict[str, Any]]:
     """The table and the row of one relationship (``None`` properties dropped).
 
+    *tenant* is the tenant of the data end of an ``edges`` row, and the tenant of a
+    ``catalog_edges`` row (the tenant of its end that is not global).
+
     Raises:
-        ValueError: If *rel_type* is not a valid relationship type, or a relationship with a
-            data end has no tenant (``edges.tenant_id`` is the tenant of its data end).
+        ValueError: If *rel_type* is not a valid relationship type, or the relationship has
+            no tenant.
     """
     validate_identifier(rel_type)
     clean = {k: v for k, v in (props or {}).items() if v is not None}
@@ -306,10 +312,9 @@ def edge_row(
         "_ident": edge_ident(rel_type, clean),
         "props": clean,
     }
-    if target is edges:
-        if tenant is None:
-            raise ValueError(f"A {rel_type} relationship with a data end needs a tenant.")
-        row["tenant_id"] = tenant
+    if tenant is None:
+        raise ValueError(f"A {rel_type} relationship needs a tenant.")
+    row["tenant_id"] = tenant
     return target, row
 
 

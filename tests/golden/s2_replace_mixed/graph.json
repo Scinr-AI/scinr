@@ -1,102 +1,111 @@
 {
   "nodes": [
     {
-      "key": "CatalogModel|{\"name\": \"GoldenNormRow\"}",
+      "key": "CatalogModel|{\"name\": \"GoldenNormRow\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "CatalogModel"
       ],
       "props": {
         "description": "Tabular row model with a normalized field.",
         "name": "GoldenNormRow",
-        "selectable": true
+        "selectable": true,
+        "tenant_id": "__global__"
       }
     },
     {
-      "key": "CatalogModel|{\"name\": \"GoldenPart\"}",
+      "key": "CatalogModel|{\"name\": \"GoldenPart\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "CatalogModel"
       ],
       "props": {
         "description": "Keyed model used in a list (MERGE path with list index).",
         "name": "GoldenPart",
-        "selectable": false
+        "selectable": false,
+        "tenant_id": "__global__"
       }
     },
     {
-      "key": "CatalogModel|{\"name\": \"GoldenPlace\"}",
+      "key": "CatalogModel|{\"name\": \"GoldenPlace\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "CatalogModel"
       ],
       "props": {
         "description": "Normalized place.",
         "name": "GoldenPlace",
-        "selectable": false
+        "selectable": false,
+        "tenant_id": "__global__"
       }
     },
     {
-      "key": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "key": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "CatalogModel"
       ],
       "props": {
         "description": "Product with entities, nested models, lists and both kinds of relationships.",
         "name": "GoldenProduct",
-        "selectable": true
+        "selectable": true,
+        "tenant_id": "__global__"
       }
     },
     {
-      "key": "CatalogModel|{\"name\": \"GoldenRow\"}",
+      "key": "CatalogModel|{\"name\": \"GoldenRow\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "CatalogModel"
       ],
       "props": {
         "description": "Plain tabular row model.",
         "name": "GoldenRow",
-        "selectable": true
+        "selectable": true,
+        "tenant_id": "__global__"
       }
     },
     {
-      "key": "CatalogModel|{\"name\": \"GoldenSpec\"}",
+      "key": "CatalogModel|{\"name\": \"GoldenSpec\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "CatalogModel"
       ],
       "props": {
         "description": "Unkeyed nested model (positional uid, CREATE path).",
         "name": "GoldenSpec",
-        "selectable": false
+        "selectable": false,
+        "tenant_id": "__global__"
       }
     },
     {
-      "key": "CatalogModel|{\"name\": \"GoldenSupplier\"}",
+      "key": "CatalogModel|{\"name\": \"GoldenSupplier\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "CatalogModel"
       ],
       "props": {
         "description": "Keyed model, target of instance relationships.",
         "name": "GoldenSupplier",
-        "selectable": true
+        "selectable": true,
+        "tenant_id": "__global__"
       }
     },
     {
-      "key": "CatalogModel|{\"name\": \"Triple\"}",
+      "key": "CatalogModel|{\"name\": \"Triple\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "CatalogModel"
       ],
       "props": {
         "description": "Generic RDF-style extraction for content that does not fit a specific domain model. Extracts all subject-predicate-object statements found in the content.",
         "name": "Triple",
-        "selectable": true
+        "selectable": true,
+        "tenant_id": "__global__"
       }
     },
     {
-      "key": "CatalogModel|{\"name\": \"TripleItem\"}",
+      "key": "CatalogModel|{\"name\": \"TripleItem\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "CatalogModel"
       ],
       "props": {
         "description": "A single subject-predicate-object statement.",
         "name": "TripleItem",
-        "selectable": false
+        "selectable": false,
+        "tenant_id": "__global__"
       }
     },
     {
@@ -257,57 +266,63 @@
       }
     },
     {
-      "key": "EntityLabel|{\"label\": \"GoldenManufacturer\"}",
+      "key": "EntityLabel|{\"label\": \"GoldenManufacturer\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "EntityLabel"
       ],
       "props": {
-        "label": "GoldenManufacturer"
+        "label": "GoldenManufacturer",
+        "tenant_id": "__global__"
       }
     },
     {
-      "key": "EntityLabel|{\"label\": \"GoldenPartCode\"}",
+      "key": "EntityLabel|{\"label\": \"GoldenPartCode\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "EntityLabel"
       ],
       "props": {
-        "label": "GoldenPartCode"
+        "label": "GoldenPartCode",
+        "tenant_id": "__global__"
       }
     },
     {
-      "key": "EntityLabel|{\"label\": \"GoldenProductName\"}",
+      "key": "EntityLabel|{\"label\": \"GoldenProductName\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "EntityLabel"
       ],
       "props": {
-        "label": "GoldenProductName"
+        "label": "GoldenProductName",
+        "tenant_id": "__global__"
       }
     },
     {
-      "key": "EntityLabel|{\"label\": \"GoldenSku\"}",
+      "key": "EntityLabel|{\"label\": \"GoldenSku\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "EntityLabel"
       ],
       "props": {
-        "label": "GoldenSku"
+        "label": "GoldenSku",
+        "tenant_id": "__global__"
       }
     },
     {
-      "key": "EntityLabel|{\"label\": \"GoldenSupplierName\"}",
+      "key": "EntityLabel|{\"label\": \"GoldenSupplierName\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "EntityLabel"
       ],
       "props": {
-        "label": "GoldenSupplierName"
+        "label": "GoldenSupplierName",
+        "tenant_id": "__global__"
       }
     },
     {
-      "key": "EntityLabel|{\"label\": \"GoldenTag\"}",
+      "key": "EntityLabel|{\"label\": \"GoldenTag\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "EntityLabel"
       ],
       "props": {
-        "label": "GoldenTag"
+        "label": "GoldenTag",
+        "tenant_id": "__global__"
       }
     },
     {
@@ -763,51 +778,55 @@
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenNormRow\", \"name\": \"city\"}",
+      "key": "ModelField|{\"model\": \"GoldenNormRow\", \"name\": \"city\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "GoldenNormRow",
         "name": "city",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenNormRow\", \"name\": \"name\"}",
+      "key": "ModelField|{\"model\": \"GoldenNormRow\", \"name\": \"name\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "GoldenNormRow",
         "name": "name",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenNormRow\", \"name\": \"place\"}",
+      "key": "ModelField|{\"model\": \"GoldenNormRow\", \"name\": \"place\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "GoldenNormRow",
         "name": "place",
+        "tenant_id": "__global__",
         "type": "golden_models.GoldenPlace | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenPart\", \"name\": \"description\"}",
+      "key": "ModelField|{\"model\": \"GoldenPart\", \"name\": \"description\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "GoldenPart",
         "name": "description",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenPart\", \"name\": \"part_code\"}",
+      "key": "ModelField|{\"model\": \"GoldenPart\", \"name\": \"part_code\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
@@ -816,44 +835,48 @@
         "is_instance_key": true,
         "model": "GoldenPart",
         "name": "part_code",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenPlace\", \"name\": \"canonical\"}",
+      "key": "ModelField|{\"model\": \"GoldenPlace\", \"name\": \"canonical\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "GoldenPlace",
         "name": "canonical",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenPlace\", \"name\": \"country\"}",
+      "key": "ModelField|{\"model\": \"GoldenPlace\", \"name\": \"country\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "GoldenPlace",
         "name": "country",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"category\"}",
+      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"category\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "GoldenProduct",
         "name": "category",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"manufacturer\"}",
+      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"manufacturer\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
@@ -862,33 +885,36 @@
         "is_instance_key": false,
         "model": "GoldenProduct",
         "name": "manufacturer",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"parts\"}",
+      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"parts\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "GoldenProduct",
         "name": "parts",
+        "tenant_id": "__global__",
         "type": "list[golden_models.GoldenPart]"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"primary_part\"}",
+      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"primary_part\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "GoldenProduct",
         "name": "primary_part",
+        "tenant_id": "__global__",
         "type": "golden_models.GoldenPart | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"product_name\"}",
+      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"product_name\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
@@ -897,33 +923,36 @@
         "is_instance_key": false,
         "model": "GoldenProduct",
         "name": "product_name",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"spec\"}",
+      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"spec\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "GoldenProduct",
         "name": "spec",
+        "tenant_id": "__global__",
         "type": "golden_models.GoldenSpec | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"supplier_codes\"}",
+      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"supplier_codes\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "GoldenProduct",
         "name": "supplier_codes",
+        "tenant_id": "__global__",
         "type": "list[str]"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"tags\"}",
+      "key": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"tags\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
@@ -932,33 +961,36 @@
         "is_instance_key": false,
         "model": "GoldenProduct",
         "name": "tags",
+        "tenant_id": "__global__",
         "type": "list[str]"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenRow\", \"name\": \"item\"}",
+      "key": "ModelField|{\"model\": \"GoldenRow\", \"name\": \"item\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "GoldenRow",
         "name": "item",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenRow\", \"name\": \"qty\"}",
+      "key": "ModelField|{\"model\": \"GoldenRow\", \"name\": \"qty\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "GoldenRow",
         "name": "qty",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenRow\", \"name\": \"sku\"}",
+      "key": "ModelField|{\"model\": \"GoldenRow\", \"name\": \"sku\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
@@ -967,33 +999,36 @@
         "is_instance_key": false,
         "model": "GoldenRow",
         "name": "sku",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenSpec\", \"name\": \"material\"}",
+      "key": "ModelField|{\"model\": \"GoldenSpec\", \"name\": \"material\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "GoldenSpec",
         "name": "material",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenSpec\", \"name\": \"weight\"}",
+      "key": "ModelField|{\"model\": \"GoldenSpec\", \"name\": \"weight\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "GoldenSpec",
         "name": "weight",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenSupplier\", \"name\": \"supplier_code\"}",
+      "key": "ModelField|{\"model\": \"GoldenSupplier\", \"name\": \"supplier_code\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
@@ -1001,11 +1036,12 @@
         "is_instance_key": true,
         "model": "GoldenSupplier",
         "name": "supplier_code",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"GoldenSupplier\", \"name\": \"supplier_name\"}",
+      "key": "ModelField|{\"model\": \"GoldenSupplier\", \"name\": \"supplier_name\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
@@ -1014,50 +1050,55 @@
         "is_instance_key": false,
         "model": "GoldenSupplier",
         "name": "supplier_name",
+        "tenant_id": "__global__",
         "type": "str | None"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"Triple\", \"name\": \"triples\"}",
+      "key": "ModelField|{\"model\": \"Triple\", \"name\": \"triples\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "Triple",
         "name": "triples",
+        "tenant_id": "__global__",
         "type": "list[scinr.newton.models.default.triple.TripleItem]"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"TripleItem\", \"name\": \"object\"}",
+      "key": "ModelField|{\"model\": \"TripleItem\", \"name\": \"object\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "TripleItem",
         "name": "object",
+        "tenant_id": "__global__",
         "type": "str"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"TripleItem\", \"name\": \"predicate\"}",
+      "key": "ModelField|{\"model\": \"TripleItem\", \"name\": \"predicate\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "TripleItem",
         "name": "predicate",
+        "tenant_id": "__global__",
         "type": "str"
       }
     },
     {
-      "key": "ModelField|{\"model\": \"TripleItem\", \"name\": \"subject\"}",
+      "key": "ModelField|{\"model\": \"TripleItem\", \"name\": \"subject\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "ModelField"
       ],
       "props": {
         "model": "TripleItem",
         "name": "subject",
+        "tenant_id": "__global__",
         "type": "str"
       }
     },
@@ -1684,105 +1725,107 @@
       }
     },
     {
-      "key": "Theme|{\"path\": \"default\"}",
+      "key": "Theme|{\"path\": \"default\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "Theme"
       ],
       "props": {
         "name": "default",
-        "path": "default"
+        "path": "default",
+        "tenant_id": "__global__"
       }
     },
     {
-      "key": "Theme|{\"path\": \"golden_theme\"}",
+      "key": "Theme|{\"path\": \"golden_theme\", \"tenant_id\": \"__global__\"}",
       "labels": [
         "Theme"
       ],
       "props": {
         "name": "golden_theme",
-        "path": "golden_theme"
+        "path": "golden_theme",
+        "tenant_id": "__global__"
       }
     }
   ],
   "relationships": [
     {
-      "from": "CatalogModel|{\"name\": \"GoldenNormRow\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenNormRow\", \"tenant_id\": \"__global__\"}",
       "props": {
         "field_name": "place",
         "is_list": false,
         "required": false
       },
-      "to": "CatalogModel|{\"name\": \"GoldenPlace\"}",
+      "to": "CatalogModel|{\"name\": \"GoldenPlace\", \"tenant_id\": \"__global__\"}",
       "type": "AGGREGATES"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {
         "field_name": "parts",
         "is_list": true,
         "required": false
       },
-      "to": "CatalogModel|{\"name\": \"GoldenPart\"}",
+      "to": "CatalogModel|{\"name\": \"GoldenPart\", \"tenant_id\": \"__global__\"}",
       "type": "AGGREGATES"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {
         "field_name": "primary_part",
         "is_list": false,
         "required": false
       },
-      "to": "CatalogModel|{\"name\": \"GoldenPart\"}",
+      "to": "CatalogModel|{\"name\": \"GoldenPart\", \"tenant_id\": \"__global__\"}",
       "type": "AGGREGATES"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {
         "field_name": "spec",
         "is_list": false,
         "required": false
       },
-      "to": "CatalogModel|{\"name\": \"GoldenSpec\"}",
+      "to": "CatalogModel|{\"name\": \"GoldenSpec\", \"tenant_id\": \"__global__\"}",
       "type": "AGGREGATES"
     },
     {
-      "from": "CatalogModel|{\"name\": \"Triple\"}",
+      "from": "CatalogModel|{\"name\": \"Triple\", \"tenant_id\": \"__global__\"}",
       "props": {
         "field_name": "triples",
         "is_list": true,
         "required": true
       },
-      "to": "CatalogModel|{\"name\": \"TripleItem\"}",
+      "to": "CatalogModel|{\"name\": \"TripleItem\", \"tenant_id\": \"__global__\"}",
       "type": "AGGREGATES"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenNormRow\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenNormRow\", \"tenant_id\": \"__global__\"}",
       "props": {},
-      "to": "Theme|{\"path\": \"golden_theme\"}",
+      "to": "Theme|{\"path\": \"golden_theme\", \"tenant_id\": \"__global__\"}",
       "type": "BELONGS_TO_THEME"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {},
-      "to": "Theme|{\"path\": \"golden_theme\"}",
+      "to": "Theme|{\"path\": \"golden_theme\", \"tenant_id\": \"__global__\"}",
       "type": "BELONGS_TO_THEME"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenRow\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenRow\", \"tenant_id\": \"__global__\"}",
       "props": {},
-      "to": "Theme|{\"path\": \"golden_theme\"}",
+      "to": "Theme|{\"path\": \"golden_theme\", \"tenant_id\": \"__global__\"}",
       "type": "BELONGS_TO_THEME"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenSupplier\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenSupplier\", \"tenant_id\": \"__global__\"}",
       "props": {},
-      "to": "Theme|{\"path\": \"golden_theme\"}",
+      "to": "Theme|{\"path\": \"golden_theme\", \"tenant_id\": \"__global__\"}",
       "type": "BELONGS_TO_THEME"
     },
     {
-      "from": "CatalogModel|{\"name\": \"Triple\"}",
+      "from": "CatalogModel|{\"name\": \"Triple\", \"tenant_id\": \"__global__\"}",
       "props": {},
-      "to": "Theme|{\"path\": \"default\"}",
+      "to": "Theme|{\"path\": \"default\", \"tenant_id\": \"__global__\"}",
       "type": "BELONGS_TO_THEME"
     },
     {
@@ -1894,237 +1937,237 @@
       "type": "HAS_EXTRACTION"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenNormRow\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenNormRow\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "City.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenNormRow\", \"name\": \"city\"}",
+      "to": "ModelField|{\"model\": \"GoldenNormRow\", \"name\": \"city\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenNormRow\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenNormRow\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Name.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenNormRow\", \"name\": \"name\"}",
+      "to": "ModelField|{\"model\": \"GoldenNormRow\", \"name\": \"name\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenNormRow\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenNormRow\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Normalized place.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenNormRow\", \"name\": \"place\"}",
+      "to": "ModelField|{\"model\": \"GoldenNormRow\", \"name\": \"place\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenPart\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenPart\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Part description.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenPart\", \"name\": \"description\"}",
+      "to": "ModelField|{\"model\": \"GoldenPart\", \"name\": \"description\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenPart\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenPart\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Part code.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenPart\", \"name\": \"part_code\"}",
+      "to": "ModelField|{\"model\": \"GoldenPart\", \"name\": \"part_code\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenPlace\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenPlace\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Canonical place name.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenPlace\", \"name\": \"canonical\"}",
+      "to": "ModelField|{\"model\": \"GoldenPlace\", \"name\": \"canonical\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenPlace\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenPlace\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Country.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenPlace\", \"name\": \"country\"}",
+      "to": "ModelField|{\"model\": \"GoldenPlace\", \"name\": \"country\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Plain scalar.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"category\"}",
+      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"category\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Manufacturer.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"manufacturer\"}",
+      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"manufacturer\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Parts.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"parts\"}",
+      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"parts\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Main part.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"primary_part\"}",
+      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"primary_part\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Product name.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"product_name\"}",
+      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"product_name\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Specification.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"spec\"}",
+      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"spec\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Supplier codes.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"supplier_codes\"}",
+      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"supplier_codes\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Tags.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"tags\"}",
+      "to": "ModelField|{\"model\": \"GoldenProduct\", \"name\": \"tags\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenRow\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenRow\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Item.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenRow\", \"name\": \"item\"}",
+      "to": "ModelField|{\"model\": \"GoldenRow\", \"name\": \"item\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenRow\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenRow\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Quantity.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenRow\", \"name\": \"qty\"}",
+      "to": "ModelField|{\"model\": \"GoldenRow\", \"name\": \"qty\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenRow\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenRow\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "SKU.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenRow\", \"name\": \"sku\"}",
+      "to": "ModelField|{\"model\": \"GoldenRow\", \"name\": \"sku\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenSpec\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenSpec\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Material.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenSpec\", \"name\": \"material\"}",
+      "to": "ModelField|{\"model\": \"GoldenSpec\", \"name\": \"material\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenSpec\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenSpec\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Weight with units.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenSpec\", \"name\": \"weight\"}",
+      "to": "ModelField|{\"model\": \"GoldenSpec\", \"name\": \"weight\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenSupplier\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenSupplier\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Supplier code.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenSupplier\", \"name\": \"supplier_code\"}",
+      "to": "ModelField|{\"model\": \"GoldenSupplier\", \"name\": \"supplier_code\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenSupplier\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenSupplier\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "Supplier name.",
         "required": false
       },
-      "to": "ModelField|{\"model\": \"GoldenSupplier\", \"name\": \"supplier_name\"}",
+      "to": "ModelField|{\"model\": \"GoldenSupplier\", \"name\": \"supplier_name\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"TripleItem\"}",
+      "from": "CatalogModel|{\"name\": \"TripleItem\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "",
         "required": true
       },
-      "to": "ModelField|{\"model\": \"TripleItem\", \"name\": \"object\"}",
+      "to": "ModelField|{\"model\": \"TripleItem\", \"name\": \"object\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"TripleItem\"}",
+      "from": "CatalogModel|{\"name\": \"TripleItem\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "",
         "required": true
       },
-      "to": "ModelField|{\"model\": \"TripleItem\", \"name\": \"predicate\"}",
+      "to": "ModelField|{\"model\": \"TripleItem\", \"name\": \"predicate\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"TripleItem\"}",
+      "from": "CatalogModel|{\"name\": \"TripleItem\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "",
         "required": true
       },
-      "to": "ModelField|{\"model\": \"TripleItem\", \"name\": \"subject\"}",
+      "to": "ModelField|{\"model\": \"TripleItem\", \"name\": \"subject\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
-      "from": "CatalogModel|{\"name\": \"Triple\"}",
+      "from": "CatalogModel|{\"name\": \"Triple\", \"tenant_id\": \"__global__\"}",
       "props": {
         "description": "All subject-predicate-object statements extracted from the content.",
         "required": true
       },
-      "to": "ModelField|{\"model\": \"Triple\", \"name\": \"triples\"}",
+      "to": "ModelField|{\"model\": \"Triple\", \"name\": \"triples\", \"tenant_id\": \"__global__\"}",
       "type": "HAS_FIELD"
     },
     {
@@ -2434,73 +2477,73 @@
       "type": "IS_COMPOSED_OF"
     },
     {
-      "from": "EntityLabel|{\"label\": \"GoldenProductName\"}",
+      "from": "EntityLabel|{\"label\": \"GoldenProductName\", \"tenant_id\": \"__global__\"}",
       "props": {
         "from_field": "product_name",
         "to_field": "manufacturer",
         "via_model": "GoldenProduct"
       },
-      "to": "EntityLabel|{\"label\": \"GoldenManufacturer\"}",
+      "to": "EntityLabel|{\"label\": \"GoldenManufacturer\", \"tenant_id\": \"__global__\"}",
       "type": "MADE_BY"
     },
     {
       "from": "ModelDecision|{\"uid\": \"66923cc49acd1f65\"}",
       "props": {},
-      "to": "CatalogModel|{\"name\": \"GoldenRow\"}",
+      "to": "CatalogModel|{\"name\": \"GoldenRow\", \"tenant_id\": \"__global__\"}",
       "type": "MATCHED_MODEL"
     },
     {
       "from": "ModelDecision|{\"uid\": \"7a3365c834a98b49\"}",
       "props": {},
-      "to": "CatalogModel|{\"name\": \"GoldenRow\"}",
+      "to": "CatalogModel|{\"name\": \"GoldenRow\", \"tenant_id\": \"__global__\"}",
       "type": "MATCHED_MODEL"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenPart\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenPart\", \"tenant_id\": \"__global__\"}",
       "props": {
         "field_name": "part_code"
       },
-      "to": "EntityLabel|{\"label\": \"GoldenPartCode\"}",
+      "to": "EntityLabel|{\"label\": \"GoldenPartCode\", \"tenant_id\": \"__global__\"}",
       "type": "PRODUCES_ENTITY"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {
         "field_name": "manufacturer"
       },
-      "to": "EntityLabel|{\"label\": \"GoldenManufacturer\"}",
+      "to": "EntityLabel|{\"label\": \"GoldenManufacturer\", \"tenant_id\": \"__global__\"}",
       "type": "PRODUCES_ENTITY"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {
         "field_name": "product_name"
       },
-      "to": "EntityLabel|{\"label\": \"GoldenProductName\"}",
+      "to": "EntityLabel|{\"label\": \"GoldenProductName\", \"tenant_id\": \"__global__\"}",
       "type": "PRODUCES_ENTITY"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {
         "field_name": "tags"
       },
-      "to": "EntityLabel|{\"label\": \"GoldenTag\"}",
+      "to": "EntityLabel|{\"label\": \"GoldenTag\", \"tenant_id\": \"__global__\"}",
       "type": "PRODUCES_ENTITY"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenRow\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenRow\", \"tenant_id\": \"__global__\"}",
       "props": {
         "field_name": "sku"
       },
-      "to": "EntityLabel|{\"label\": \"GoldenSku\"}",
+      "to": "EntityLabel|{\"label\": \"GoldenSku\", \"tenant_id\": \"__global__\"}",
       "type": "PRODUCES_ENTITY"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenSupplier\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenSupplier\", \"tenant_id\": \"__global__\"}",
       "props": {
         "field_name": "supplier_name"
       },
-      "to": "EntityLabel|{\"label\": \"GoldenSupplierName\"}",
+      "to": "EntityLabel|{\"label\": \"GoldenSupplierName\", \"tenant_id\": \"__global__\"}",
       "type": "PRODUCES_ENTITY"
     },
     {
@@ -2536,37 +2579,37 @@
       "type": "REFERENCES"
     },
     {
-      "from": "CatalogModel|{\"name\": \"GoldenProduct\"}",
+      "from": "CatalogModel|{\"name\": \"GoldenProduct\", \"tenant_id\": \"__global__\"}",
       "props": {
         "composite": false,
         "join_via": "{\"supplier_codes\": \"supplier_code\"}",
         "via_field": "supplier_codes"
       },
-      "to": "CatalogModel|{\"name\": \"GoldenSupplier\"}",
+      "to": "CatalogModel|{\"name\": \"GoldenSupplier\", \"tenant_id\": \"__global__\"}",
       "type": "SUPPLIED_BY"
     },
     {
       "from": "ExtractionResult|{\"uid\": \"0e677afdeacd57b7\"}",
       "props": {},
-      "to": "CatalogModel|{\"name\": \"GoldenRow\"}",
+      "to": "CatalogModel|{\"name\": \"GoldenRow\", \"tenant_id\": \"__global__\"}",
       "type": "USES_PRIMARY_MODEL"
     },
     {
       "from": "ExtractionResult|{\"uid\": \"2886d834235f6e62\"}",
       "props": {},
-      "to": "CatalogModel|{\"name\": \"GoldenRow\"}",
+      "to": "CatalogModel|{\"name\": \"GoldenRow\", \"tenant_id\": \"__global__\"}",
       "type": "USES_PRIMARY_MODEL"
     },
     {
       "from": "ExtractionResult|{\"uid\": \"47727b7c7bd76cd5\"}",
       "props": {},
-      "to": "CatalogModel|{\"name\": \"GoldenRow\"}",
+      "to": "CatalogModel|{\"name\": \"GoldenRow\", \"tenant_id\": \"__global__\"}",
       "type": "USES_PRIMARY_MODEL"
     },
     {
       "from": "ExtractionResult|{\"uid\": \"e8f28eacfb0e8e71\"}",
       "props": {},
-      "to": "CatalogModel|{\"name\": \"GoldenRow\"}",
+      "to": "CatalogModel|{\"name\": \"GoldenRow\", \"tenant_id\": \"__global__\"}",
       "type": "USES_PRIMARY_MODEL"
     }
   ]

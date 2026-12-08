@@ -22,6 +22,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.expression import Select
 
 from scinr.newton.exceptions import GraphConnectionError, NavigationError
+from scinr.newton.graph.identity import decode_key
 from scinr.newton.navigation._safe import resolve_depth
 from scinr.newton.navigation.base import DEFAULT_MAX_DEPTH, INSTANCE_CONTAINMENT_DEPTH
 from scinr.newton.navigation.scope import Scope, ScopeKind
@@ -35,9 +36,14 @@ from scinr.newton.sql.retry import with_sql_retry
 from scinr.newton.sql.rows import row_to_node
 from scinr.newton.sql.scope import scope_conditions
 from scinr.newton.utils.redaction import redact_secrets
-from scinr.newton.utils.tenancy import PUBLIC_TENANT
+from scinr.newton.utils.tenancy import GLOBAL_CATALOG_TENANT, PUBLIC_TENANT
 
 __all__ = ["_SqlRuntime"]
+
+
+def _model_name(key: str) -> str:
+    """The class name of a ``CatalogModel`` from the ``dst_key`` of an edge that points to it."""
+    return decode_key("CatalogModel", key)["name"]
 
 
 class _SqlRuntime:
@@ -48,7 +54,7 @@ class _SqlRuntime:
 
     def __init__(self) -> None:
         self._dialect_obj: Dialect | None = None
-        self._key_field_counts: dict[str, int | None] = {}
+        self._key_field_counts: dict[tuple[str, str], int | None] = {}
 
     # -- lifecycle ------------------------------------------------------------
 
@@ -133,6 +139,20 @@ class _SqlRuntime:
     ) -> list[ColumnElement[bool]]:
         """Scope predicates on *table* (the SQL ``_scope_where``)."""
         return scope_conditions(scope, table, kind=kind, tenant=tenant, dialect=self._dl)
+
+    def _catalog_conditions(
+        self, table: Any, sc: Scope, *, include_inactive: bool = True
+    ) -> list[sa.ColumnElement[bool]]:
+        """Which rows of a catalogue table the scope reads: the global ones and the ones of its
+        tenants (all of them without a tenant filter), without the inactive ones unless asked.
+        A row with no ``active`` is active."""
+        conditions: list[sa.ColumnElement[bool]] = []
+        tenants = sc.catalog_tenants
+        if tenants is not None:
+            conditions.append(table.c.tenant_id.in_(tenants))
+        if not include_inactive:
+            conditions.append(self._dl.json_bool(table.c.props, "active").is_not(sa.false()))
+        return conditions
 
     def _doc_conditions(
         self,
@@ -305,18 +325,29 @@ class _SqlRuntime:
             f"({sorted(str(t) for t in held)}); pass tenant_id to pick one"
         )
 
-    async def _instance_key_field_count(self, model_class: str) -> int | None:
-        """Number of ``instance_key`` fields declared for *model_class* (memoised).
+    async def _instance_key_field_count(
+        self, model_class: str, tenant_id: str | None = None
+    ) -> int | None:
+        """Number of ``instance_key`` fields declared for *model_class* (memoised by tenant and
+        name). The model is the one of *tenant_id* when it has one, else the global one.
 
-        ``None`` when the model has no ``catalog_models`` entry at all.
+        ``None`` when no such model has a ``catalog_models`` entry at all.
         """
-        if model_class in self._key_field_counts:
-            return self._key_field_counts[model_class]
-        exists = await self._read_one(
-            sa.select(T.catalog_models.c.name).where(T.catalog_models.c.name == model_class)
+        if tenant_id in (None, PUBLIC_TENANT):  # public data only sees the global catalogue
+            tenant_id = GLOBAL_CATALOG_TENANT
+        memo_key = (tenant_id, model_class)
+        if memo_key in self._key_field_counts:
+            return self._key_field_counts[memo_key]
+        models = T.catalog_models
+        tenants = {GLOBAL_CATALOG_TENANT, tenant_id}
+        found = await self._read(
+            sa.select(models.c._key, models.c.tenant_id).where(
+                models.c.name == model_class, models.c.tenant_id.in_(tenants)
+            )
         )
         value: int | None = None
-        if exists is not None:
+        if found:
+            chosen = max(found, key=lambda r: r["tenant_id"] != GLOBAL_CATALOG_TENANT)
             fields = T.model_fields
             link = T.catalog_edges
             count = await self._read_one(
@@ -325,13 +356,13 @@ class _SqlRuntime:
                 .where(
                     link.c.type == "HAS_FIELD",
                     link.c.src_label == "CatalogModel",
-                    link.c.src_key == model_class,
+                    link.c.src_key == chosen["_key"],
                     link.c.dst_label == "ModelField",
                     prop_equals(fields, "is_instance_key", True, self._dl),
                 )
             )
             value = int((count or {}).get("n", 0) or 0)
-        self._key_field_counts[model_class] = value
+        self._key_field_counts[memo_key] = value
         return value
 
     async def _is_shell(self, node_props: Mapping[str, Any]) -> bool | None:
@@ -339,7 +370,7 @@ class _SqlRuntime:
         mc = node_props.get("model_class")
         if not mc:
             return None
-        n_keys = await self._instance_key_field_count(str(mc))
+        n_keys = await self._instance_key_field_count(str(mc), node_props.get("tenant_id"))
         if not n_keys:
             return None
         real_props = sum(1 for k in node_props if not k.startswith("_"))

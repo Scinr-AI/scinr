@@ -56,7 +56,7 @@ def test_typed_columns() -> None:
     # A role label has the columns of structure_nodes.
     assert catalog.typed_columns("Section") == TYPED_COLUMNS["structure_nodes"]
     assert "title" in catalog.typed_columns("Section")
-    assert catalog.typed_columns("Theme") == {"path"}
+    assert catalog.typed_columns("Theme") == {"path", "tenant_id"}
     with pytest.raises(KeyError):
         catalog.typed_columns("Nope")
 
@@ -68,14 +68,6 @@ def test_list_columns() -> None:
     assert catalog.list_columns("Document") == frozenset()
     with pytest.raises(KeyError):
         catalog.list_columns("Nope")
-
-
-def test_has_tenant_is_false_exactly_for_the_catalog() -> None:
-    for label in LABEL_TABLE:
-        assert catalog.has_tenant(label) is (label not in catalog.CATALOG_LABELS), label
-    assert catalog.has_tenant("Section") is True
-    with pytest.raises(KeyError):
-        catalog.has_tenant("Nope")
 
 
 def test_edge_endpoints_use_primary_labels() -> None:

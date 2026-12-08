@@ -27,7 +27,10 @@ KW = {"tenant_id": TENANT}
 A_KEY = encode_key("Document", {"tenant_id": TENANT, "path": "a.pdf", "version": 1})
 DIR_KEY = encode_key("Document", {"tenant_id": TENANT, "path": "dir", "version": 1})
 OTHER_A_KEY = encode_key("Document", {"tenant_id": OTHER, "path": "a.pdf", "version": 1})
-FIELD_KEY = encode_key("ModelField", {"name": "dose", "model": "Drug"})
+GLOBAL = "__global__"
+DRUG_KEY = encode_key("CatalogModel", {"tenant_id": GLOBAL, "name": "Drug"})
+THEME_KEY = encode_key("Theme", {"tenant_id": GLOBAL, "path": "t/default"})
+FIELD_KEY = encode_key("ModelField", {"tenant_id": GLOBAL, "name": "dose", "model": "Drug"})
 
 
 def _edge(rel, src, dst, tenant=TENANT, props=None):
@@ -45,6 +48,7 @@ def _edge(rel, src, dst, tenant=TENANT, props=None):
 
 def _catalog_edge(rel, src, dst):
     return T.catalog_edges.insert().values(
+        tenant_id=GLOBAL,
         type=rel,
         src_label=src[0],
         src_key=src[1],
@@ -111,11 +115,17 @@ async def nav(sql_backend):
     await navigator.connect()
     with get_sync_engine().begin() as c:
         for stmt in (
-            T.catalog_models.insert().values(name="Drug", props={"description": "A medicine"}),
-            T.model_fields.insert().values(_key=FIELD_KEY, name="dose", model="Drug", props={}),
-            T.themes.insert().values(path="t/default", props={"name": "Default"}),
-            _catalog_edge("HAS_FIELD", ("CatalogModel", "Drug"), ("ModelField", FIELD_KEY)),
-            _catalog_edge("BELONGS_TO_THEME", ("CatalogModel", "Drug"), ("Theme", "t/default")),
+            T.catalog_models.insert().values(
+                _key=DRUG_KEY, tenant_id=GLOBAL, name="Drug", props={"description": "A medicine"}
+            ),
+            T.model_fields.insert().values(
+                _key=FIELD_KEY, tenant_id=GLOBAL, name="dose", model="Drug", props={}
+            ),
+            T.themes.insert().values(
+                _key=THEME_KEY, tenant_id=GLOBAL, path="t/default", props={"name": "Default"}
+            ),
+            _catalog_edge("HAS_FIELD", ("CatalogModel", DRUG_KEY), ("ModelField", FIELD_KEY)),
+            _catalog_edge("BELONGS_TO_THEME", ("CatalogModel", DRUG_KEY), ("Theme", THEME_KEY)),
             _doc(DIR_KEY, TENANT, "dir", folder=True),
             _doc(A_KEY, TENANT, "a.pdf"),
             _doc(OTHER_A_KEY, OTHER, "a.pdf"),
@@ -144,11 +154,11 @@ async def nav(sql_backend):
             _edge("HAS_INFO_UNIT", ("StructureNode", "sn2"), ("InfoUnit", "iu1")),
             _edge("HAS_EXTRACTION", ("StructureNode", "sn2"), ("ExtractionResult", "er1")),
             _edge("EXTRACTED", ("ExtractionResult", "er1"), ("ModelInstance", "d1")),
-            _edge("USES_PRIMARY_MODEL", ("ExtractionResult", "er1"), ("CatalogModel", "Drug")),
+            _edge("USES_PRIMARY_MODEL", ("ExtractionResult", "er1"), ("CatalogModel", DRUG_KEY)),
             _edge(
                 "USES_PRIMARY_MODEL",
                 ("ExtractionResult", "erx"),
-                ("CatalogModel", "Drug"),
+                ("CatalogModel", DRUG_KEY),
                 tenant=OTHER,
             ),
         ):
@@ -181,8 +191,8 @@ async def test_get_node_returns_the_identity_and_respects_the_scope(nav) -> None
 
 async def test_get_node_catalogue_is_visible_to_every_scope(nav) -> None:
     for scope in ({}, KW, {"tenant_id": "nobody"}):
-        node = await nav.get_node("CatalogModel", "Drug", **scope)
-        assert (node.label, node.key) == ("CatalogModel", "Drug")
+        node = await nav.get_node("CatalogModel", DRUG_KEY, **scope)
+        assert (node.label, node.key) == ("CatalogModel", DRUG_KEY)
     field = await nav.get_node("ModelField", FIELD_KEY, tenant_id="nobody")
     assert field.key == FIELD_KEY and field.properties["name"] == "dose"
 
@@ -224,18 +234,18 @@ async def test_count_node_relationships_of_a_catalogue_node_only_sees_the_tenant
     def shape(rows):
         return [(r.type, r.direction, r.neighbor_label, r.count) for r in rows]
 
-    assert shape(await nav.count_node_relationships("CatalogModel", "Drug", **KW)) == [
+    assert shape(await nav.count_node_relationships("CatalogModel", DRUG_KEY, **KW)) == [
         ("BELONGS_TO_THEME", "out", "Theme", 1),
         ("HAS_FIELD", "out", "ModelField", 1),
         ("USES_PRIMARY_MODEL", "in", "ExtractionResult", 1),
     ]
-    assert shape(await nav.count_node_relationships("CatalogModel", "Drug")) == [
+    assert shape(await nav.count_node_relationships("CatalogModel", DRUG_KEY)) == [
         ("USES_PRIMARY_MODEL", "in", "ExtractionResult", 2),
         ("BELONGS_TO_THEME", "out", "Theme", 1),
         ("HAS_FIELD", "out", "ModelField", 1),
     ]
     assert shape(
-        await nav.count_node_relationships("CatalogModel", "Drug", tenant_id="nobody")
+        await nav.count_node_relationships("CatalogModel", DRUG_KEY, tenant_id="nobody")
     ) == [
         ("BELONGS_TO_THEME", "out", "Theme", 1),
         ("HAS_FIELD", "out", "ModelField", 1),
@@ -303,23 +313,23 @@ async def test_expand_node_filters_and_excludes_the_node_itself(nav) -> None:
 
 
 async def test_expand_node_catalogue_node_only_shows_the_tenant_neighbours(nav) -> None:
-    mine = await nav.expand_node("CatalogModel", "Drug", **KW)
+    mine = await nav.expand_node("CatalogModel", DRUG_KEY, **KW)
     assert _pairs(mine.nodes) == [
         ("ExtractionResult", "er1"),
         ("ModelField", FIELD_KEY),
-        ("Theme", "t/default"),
+        ("Theme", THEME_KEY),
     ]
     assert [(e.type, e.source_label, e.target_label) for e in mine.edges] == [
         ("HAS_FIELD", "CatalogModel", "ModelField"),  # by source, then target, then type
         ("BELONGS_TO_THEME", "CatalogModel", "Theme"),
         ("USES_PRIMARY_MODEL", "ExtractionResult", "CatalogModel"),
     ]
-    other = await nav.expand_node("CatalogModel", "Drug", tenant_id=OTHER)
+    other = await nav.expand_node("CatalogModel", DRUG_KEY, tenant_id=OTHER)
     assert ("ExtractionResult", "erx") in _pairs(other.nodes)
     assert ("ExtractionResult", "er1") not in _pairs(other.nodes)
-    nobody = await nav.expand_node("CatalogModel", "Drug", tenant_id="nobody")
-    assert _pairs(nobody.nodes) == [("ModelField", FIELD_KEY), ("Theme", "t/default")]
-    everyone = await nav.expand_node("CatalogModel", "Drug")
+    nobody = await nav.expand_node("CatalogModel", DRUG_KEY, tenant_id="nobody")
+    assert _pairs(nobody.nodes) == [("ModelField", FIELD_KEY), ("Theme", THEME_KEY)]
+    everyone = await nav.expand_node("CatalogModel", DRUG_KEY)
     assert [k for _, k in _pairs(everyone.nodes)][:2] == ["er1", "erx"] and everyone.total == 4
 
 
@@ -369,10 +379,10 @@ async def test_search_nodes_by_exact_key_and_by_field(nav) -> None:
         ("Document", A_KEY, "name")
     ]
     assert _hits(await nav.search_nodes("DEFAULT", labels=["Theme"], **KW)) == [
-        ("Theme", "t/default", "path")
+        ("Theme", THEME_KEY, "path")
     ]
     assert _hits(await nav.search_nodes("medicine", labels=["CatalogModel"], **KW)) == [
-        ("CatalogModel", "Drug", "description")
+        ("CatalogModel", DRUG_KEY, "description")
     ]
 
 
@@ -389,7 +399,7 @@ async def test_search_nodes_uses_the_info_unit_and_record_searches(nav) -> None:
 async def test_search_nodes_orders_pages_and_respects_the_scope(nav) -> None:
     drug = ["CatalogModel", "ExtractionResult", "ModelField"]
     assert _hits(await nav.search_nodes("drug", labels=drug, **KW)) == [
-        ("CatalogModel", "Drug", "name"),
+        ("CatalogModel", DRUG_KEY, "name"),
         ("ExtractionResult", "er1", "model_class"),
         ("ModelField", FIELD_KEY, "model"),
     ]
@@ -401,7 +411,7 @@ async def test_search_nodes_orders_pages_and_respects_the_scope(nav) -> None:
     )
     # the exact key comes first
     exact = _hits(await nav.search_nodes("Drug", labels=drug, **KW))
-    assert exact[0] == ("CatalogModel", "Drug", "key")
+    assert exact[0] == ("CatalogModel", DRUG_KEY, "key")
     assert await nav.search_nodes("aspirin other", **KW) == []
     assert _hits(await nav.search_nodes("aspirin other", tenant_id=OTHER))[0][:2] == (
         "ModelInstance",
@@ -428,7 +438,7 @@ async def test_a_scoped_navigator_fills_and_guards_the_scope_of_the_new_methods(
     assert (await scoped.get_node("Document", A_KEY)).key == A_KEY
     assert await scoped.count_node_relationships("Document", OTHER_A_KEY) == []
     assert (await scoped.expand_node("Document", OTHER_A_KEY)).total == 0
-    assert _pairs((await scoped.expand_node("CatalogModel", "Drug")).nodes)[0] == (
+    assert _pairs((await scoped.expand_node("CatalogModel", DRUG_KEY)).nodes)[0] == (
         "ExtractionResult",
         "er1",
     )

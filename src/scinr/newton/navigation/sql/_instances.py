@@ -21,7 +21,7 @@ from scinr.newton.navigation.models import (
     StructureNodeRef,
 )
 from scinr.newton.navigation.scope import make_scope, resolve_selector
-from scinr.newton.navigation.sql._common import _SqlRuntime
+from scinr.newton.navigation.sql._common import _model_name, _SqlRuntime
 from scinr.newton.navigation.sql._translate import translate_where
 from scinr.newton.navigation.sql._walk import UNBOUNDED_HOPS, reached, split_path, walk
 from scinr.newton.sql import tables as T
@@ -84,9 +84,9 @@ class _ModelInstancesMixin(_SqlRuntime):
             extra = extras[row["src_key"]]
             if row["type"] == "USES_PRIMARY_MODEL":
                 if extra["primary_model"] is None:
-                    extra["primary_model"] = row["dst_key"]
+                    extra["primary_model"] = _model_name(row["dst_key"])
             else:
-                extra["complementary_models"].append(row["dst_key"])
+                extra["complementary_models"].append(_model_name(row["dst_key"]))
         return extras
 
     # -- extraction results -------------------------------------------------

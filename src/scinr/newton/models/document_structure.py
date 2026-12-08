@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import logging
 from enum import Enum
 from typing import Literal
 
@@ -421,9 +420,7 @@ class Document(StrictModel):
             "Never populated by the LLM."
         ),
     )
-    raw_file_id: str = Field(
-        description=("Raw file identifier saved in the DB (not graph)")
-    )
+    raw_file_id: str = Field(description=("Raw file identifier saved in the DB (not graph)"))
     context_instructions: str | None = Field(
         default=None,
         description=(
@@ -469,18 +466,19 @@ class Document(StrictModel):
     document_structure: list[StructureNode] = Field(
         default_factory=list,
         description=(
-            "Ordered list of top-level structural nodes representing "
-            "the document's main divisions."
+            "Ordered list of top-level structural nodes representing the document's main divisions."
         ),
     )
+
+
 # No tiene sentido que sea siempre que se crea un documento, ya que cuando se crea manualmente también sale este warning y no procede.
-    # @model_validator(mode="after")
-    # def warn_if_empty_structure(self) -> Document:
-    #     """Emit a warning when the document has no top-level StructureNodes."""
-    #     if not self.document_structure:
-    #         logging.getLogger(__name__).warning(
-    #             "Document '%s' has an empty document_structure. "
-    #             "It will be ingested without any StructureNodes.",
-    #             self.document_name,
-    #         )
-    #     return self
+# @model_validator(mode="after")
+# def warn_if_empty_structure(self) -> Document:
+#     """Emit a warning when the document has no top-level StructureNodes."""
+#     if not self.document_structure:
+#         logging.getLogger(__name__).warning(
+#             "Document '%s' has an empty document_structure. "
+#             "It will be ingested without any StructureNodes.",
+#             self.document_name,
+#         )
+#     return self

@@ -39,6 +39,9 @@ class RlsDb:
     schema: str
     role_a: RlsRole
     role_b: RlsRole
+    #: Set when ``admin_url`` is the URL of an owner that is not a superuser: the URL of the
+    #: superuser that created it (it drops the schema and the owner).
+    superuser_url: str | None = None
 
     def url_for(self, role: RlsRole, password: str | None = None) -> str:
         """The ``sql_url`` of *role* (same host and database as the admin URL)."""
@@ -86,9 +89,57 @@ def provision(admin_url: str) -> RlsDb:
 
 def teardown(db: RlsDb) -> None:
     """Drop the schema (its grants go with it) and the roles."""
-    drop_pg_schema(db.admin_url, db.schema)
-    drop_role(db.admin_url, db.role_a.name)
-    drop_role(db.admin_url, db.role_b.name)
+    superuser = db.superuser_url or db.admin_url
+    drop_pg_schema(superuser, db.schema)
+    drop_role(superuser, db.role_a.name)
+    drop_role(superuser, db.role_b.name)
+    if db.superuser_url is not None:
+        owner = urlsplit(db.admin_url).username
+        with psycopg.connect(superuser, autocommit=True) as connection:
+            database = connection.execute("SELECT current_database()").fetchone()[0]
+            connection.execute(
+                sql.SQL("REVOKE ALL ON DATABASE {} FROM {}").format(
+                    sql.Identifier(database), sql.Identifier(owner)
+                )
+            )
+        drop_role(superuser, owner)
+
+
+def create_owner(superuser_url: str, name: str) -> RlsRole:
+    """A login role that is neither ``SUPERUSER`` nor ``BYPASSRLS`` and may create schemas.
+
+    The administrator of a real deployment: it owns the schema, so with ``FORCE ROW LEVEL
+    SECURITY`` its own queries (and the ones of the views it owns) go through the policies.
+    """
+    role = create_role(superuser_url, name)
+    with psycopg.connect(superuser_url, autocommit=True) as connection:
+        database = connection.execute("SELECT current_database()").fetchone()[0]
+        connection.execute(
+            sql.SQL("GRANT CREATE ON DATABASE {} TO {}").format(
+                sql.Identifier(database), sql.Identifier(name)
+            )
+        )
+    return role
+
+
+def provision_with_owner(superuser_url: str) -> RlsDb:
+    """As :func:`provision`, with a schema owned by a role that is not a superuser."""
+    token = uuid.uuid4().hex[:8]
+    schema = f"{WIPE_SCHEMA_PREFIX}rls_{token}"
+    owner = create_owner(superuser_url, f"newton_rt_{token}_o")
+    owner_url = with_credentials(superuser_url, owner.name, owner.password)
+    role_a = create_role(superuser_url, f"newton_rt_{token}_a")
+    role_b = create_role(superuser_url, f"newton_rt_{token}_b")
+    db = RlsDb(
+        admin_url=owner_url,
+        schema=schema,
+        role_a=role_a,
+        role_b=role_b,
+        superuser_url=superuser_url,
+    )
+    setup_sql_schema(owner_url, enable_rls=True, runtime_role=role_a.name, schema=schema)
+    setup_sql_schema(owner_url, enable_rls=True, runtime_role=role_b.name, schema=schema)
+    return db
 
 
 def provision_runtime_role(admin_url: str, schema: str, *, tenants: tuple[str | None, ...]) -> str:

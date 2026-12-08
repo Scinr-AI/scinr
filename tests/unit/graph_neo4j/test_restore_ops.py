@@ -27,7 +27,11 @@ class TestQueries:
 
     def test_catalog_key_with_two_fields(self):
         q = neo_restore._relationship_query("HAS_FIELD", "CatalogModel", "ModelField")
-        assert "MERGE (b:`ModelField` {name: row.to.name, model: row.to.model})" in q
+        assert (
+            "MERGE (b:`ModelField` {tenant_id: row.to.tenant_id, name: row.to.name, "
+            "model: row.to.model})" in q
+        )
+        assert "MATCH (a:`CatalogModel` {tenant_id: row.from.tenant_id, name: row.from.name})" in q
 
     def test_unknown_labels_are_rejected(self):
         with pytest.raises(FreezeError):

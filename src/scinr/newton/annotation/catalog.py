@@ -17,10 +17,12 @@ import json
 import logging
 import re as _re
 import typing
-from typing import TYPE_CHECKING
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 from scinr.newton.config import get_config
 from scinr.newton.graph import get_graph_store
+from scinr.newton.graph.identity import GLOBAL_CATALOG_TENANT
 
 if TYPE_CHECKING:
     from scinr.newton.graph.sinks import CatalogSink
@@ -111,7 +113,7 @@ def _collect_all_model_classes(seed_classes: dict[str, type]) -> dict[str, type]
     return all_models
 
 
-_VALID_REL_TYPE_RE = _re.compile(r'^[A-Z][A-Z0-9_]*$')
+_VALID_REL_TYPE_RE = _re.compile(r"^[A-Z][A-Z0-9_]*$")
 
 
 def _validate_rel_type(rel_type: str, context: str) -> bool:
@@ -123,11 +125,110 @@ def _validate_rel_type(rel_type: str, context: str) -> bool:
     if _VALID_REL_TYPE_RE.match(rel_type):
         return True
     log.warning(
-        "ensure_catalog_models: invalid rel_type %r in %s — "
-        "must match [A-Z][A-Z0-9_]*, skipping",
-        rel_type, context,
+        "ensure_catalog_models: invalid rel_type %r in %s — must match [A-Z][A-Z0-9_]*, skipping",
+        rel_type,
+        context,
     )
     return False
+
+
+@dataclass(frozen=True)
+class _Owner:
+    """Where a class is written in the catalog: its tenant and, for a specification theme, which one."""
+
+    tenant_id: str
+    theme_path: str | None = None
+    theme_version: int | None = None
+    spec_hash: str | None = None
+
+    @property
+    def versioned(self) -> bool:
+        """``True`` for a specification theme (the theme fields are written, models can go inactive)."""
+        return self.theme_path is not None
+
+    def theme_kwargs(self) -> dict[str, Any]:
+        """The ``theme_*`` keyword arguments of the sink methods (none for the global catalog)."""
+        if not self.versioned:
+            return {}
+        return {
+            "theme_path": self.theme_path,
+            "theme_version": self.theme_version,
+            "spec_hash": self.spec_hash,
+        }
+
+
+_GLOBAL_OWNER = _Owner(GLOBAL_CATALOG_TENANT)
+
+
+def _owner_of(registry: ThemeRegistry, class_name: str) -> _Owner:
+    """The catalog tenant of *class_name* and, for a specification theme, its theme and version."""
+    node = registry.theme_for_class(class_name)
+    if node is None:
+        return _GLOBAL_OWNER
+    tenant = registry.theme_tenant(node.path)
+    if tenant is None:
+        return _GLOBAL_OWNER
+    return _Owner(tenant, node.path, registry.theme_version(node.path), node.spec_hash)
+
+
+async def _stale_themes(
+    registry: ThemeRegistry, sink: CatalogSink, owners: dict[str, _Owner]
+) -> set[tuple[str, str]]:
+    """The specification themes whose catalog already holds a higher version than the one configured.
+
+    Their models are not written (nor deactivated): a process configured with version 1 that
+    starts after version 2 was written must not overwrite it. Themes without a version always
+    write; the last configuration wins.
+    """
+    stale: set[tuple[str, str]] = set()
+    seen: set[tuple[str, str]] = set()
+    for owner in owners.values():
+        if owner.theme_version is None:
+            continue
+        key = (owner.tenant_id, owner.theme_path)
+        if key in seen:
+            continue
+        seen.add(key)
+        stored = await sink.read_theme_version(owner.tenant_id, owner.theme_path)
+        if stored is not None and owner.theme_version < stored:
+            log.info(
+                "Catalog of theme '%s' (tenant %s) already holds version %d; "
+                "not overwriting it with version %d",
+                owner.theme_path,
+                owner.tenant_id,
+                stored,
+                owner.theme_version,
+            )
+            stale.add(key)
+    return stale
+
+
+async def _deactivate_missing(
+    registry: ThemeRegistry,
+    sink: CatalogSink,
+    all_models: dict[str, type],
+    owners: dict[str, _Owner],
+) -> None:
+    """Mark inactive the models and fields of each offered specification theme that it dropped.
+
+    Only themes in ``registry._themes`` (the ones offered): a theme loaded just so others
+    resolve it has only the models reached from other themes written, which says nothing
+    about what it dropped.
+    """
+    for path, node in registry._themes.items():
+        tenant = registry.theme_tenant(path)
+        if tenant is None or node.source != "spec":
+            continue
+        if not any(o.theme_path == path and o.tenant_id == tenant for o in owners.values()):
+            continue  # a stale version: left as it is
+        keep_models: set[str] = set()
+        keep_fields: set[tuple[str, str]] = set()
+        for name, owner in owners.items():
+            if owner.theme_path != path or owner.tenant_id != tenant:
+                continue
+            keep_models.add(name)
+            keep_fields.update((name, f) for f in getattr(all_models[name], "model_fields", {}))
+        await sink.deactivate_missing(tenant, path, keep_models, keep_fields)
 
 
 async def ensure_catalog_models(registry: ThemeRegistry, sink: CatalogSink) -> None:
@@ -169,24 +270,51 @@ async def ensure_catalog_models(registry: ThemeRegistry, sink: CatalogSink) -> N
     # ── 2. Recursively discover every referenced Pydantic model via BFS ───────
     all_models = _collect_all_model_classes(seed_classes)
 
+    # ── 3. Where each class is written: its tenant (and theme and version) ────
+    # Classes of a stale version of a specification theme are left out of every pass
+    # below: what is already in the catalog is newer.
+    all_owners = {name: _owner_of(registry, name) for name in all_models}
+    stale = await _stale_themes(registry, sink, all_owners)
+    owners = {
+        name: owner
+        for name, owner in all_owners.items()
+        if (owner.tenant_id, owner.theme_path) not in stale
+    }
+    known_models = all_models  # references to a model of a stale theme still resolve
+    all_models = {name: cls for name, cls in all_models.items() if name in owners}
+
     field_count = 0
     agg_count = 0
 
     # ── 4. Create / update CatalogModel nodes ─────────────────────────────────
     for model_name, cls in all_models.items():
-        description = ThemeRegistry._get_docstring_description(cls, full_docstring=get_config().full_docstring)
+        description = ThemeRegistry._get_docstring_description(
+            cls, full_docstring=get_config().full_docstring
+        )
         selectable = model_name in selectable_names
-        await sink.merge_catalog_model(model_name, description, selectable)
+        owner = owners[model_name]
+        await sink.merge_catalog_model(
+            owner.tenant_id, model_name, description, selectable, **owner.theme_kwargs()
+        )
 
     # ── 5. Create HAS_FIELD relationships ─────────────────────────────────────
     for model_name, cls in all_models.items():
         if not hasattr(cls, "model_fields"):
             continue
+        owner = owners[model_name]
         for field_name, field_info in cls.model_fields.items():
             field_type = _field_type_str(field_info.annotation)
             field_description = field_info.description or ""
             field_required = field_info.is_required()
-            await sink.merge_model_field(model_name, field_name, field_type, field_description, field_required)
+            await sink.merge_model_field(
+                owner.tenant_id,
+                model_name,
+                field_name,
+                field_type,
+                field_description,
+                field_required,
+                **owner.theme_kwargs(),
+            )
             field_count += 1
 
     # ── 6. Create AGGREGATES relationships between CatalogModel nodes ──────────
@@ -200,9 +328,17 @@ async def ensure_catalog_models(registry: ThemeRegistry, sink: CatalogSink) -> N
             required = field_info.is_required()
             for ref_cls, is_list in refs:
                 ref_name = ref_cls.__name__
-                if ref_name not in all_models:
+                if ref_name not in known_models:
                     continue  # Target not in the known model graph
-                await sink.merge_aggregates(model_name, ref_name, field_name, is_list, required)
+                await sink.merge_aggregates(
+                    owners[model_name].tenant_id,
+                    model_name,
+                    all_owners[ref_name].tenant_id,
+                    ref_name,
+                    field_name,
+                    is_list,
+                    required,
+                )
                 agg_count += 1
 
     # Pass A: Enrich ModelField nodes with json_schema_extra metadata
@@ -220,7 +356,9 @@ async def ensure_catalog_models(registry: ThemeRegistry, sink: CatalogSink) -> N
             entity_label = extra.get("entity_label")  # str or None
             if not is_instance_key and entity_label is None:
                 continue  # Nothing to enrich
-            await sink.set_field_metadata(model_name, field_name, is_instance_key, entity_label)
+            await sink.set_field_metadata(
+                owners[model_name].tenant_id, model_name, field_name, is_instance_key, entity_label
+            )
             if is_instance_key:
                 instance_key_count += 1
                 instance_key_props.add(field_name)
@@ -242,7 +380,9 @@ async def ensure_catalog_models(registry: ThemeRegistry, sink: CatalogSink) -> N
             entity_label = extra.get("entity_label")
             if entity_label is None:
                 continue
-            await sink.link_produces_entity(model_name, field_name, entity_label)
+            await sink.link_produces_entity(
+                owners[model_name].tenant_id, model_name, field_name, entity_label
+            )
             produces_entity_count += 1
 
     # Pass C: Create schema-level EntityLabel→EntityLabel edges from field_relationships
@@ -275,10 +415,18 @@ async def ensure_catalog_models(registry: ThemeRegistry, sink: CatalogSink) -> N
                 target_entity_label = to_extra.get("entity_label")
                 if target_entity_label is None:
                     continue  # to_field must also have entity_label
-                if not _validate_rel_type(rel_type, f"{model_name}.{field_name}.field_relationships"):
+                if not _validate_rel_type(
+                    rel_type, f"{model_name}.{field_name}.field_relationships"
+                ):
                     continue
                 await sink.merge_field_relationship(
-                    rel_type, source_entity_label, target_entity_label, model_name, field_name, to_field_name
+                    owners[model_name].tenant_id,
+                    rel_type,
+                    source_entity_label,
+                    target_entity_label,
+                    model_name,
+                    field_name,
+                    to_field_name,
                 )
                 field_rel_count += 1
 
@@ -300,21 +448,35 @@ async def ensure_catalog_models(registry: ThemeRegistry, sink: CatalogSink) -> N
                 rel_type = rel.get("rel_type")
                 if not target_model or not rel_type:
                     continue
-                if target_model not in all_models:
+                if target_model not in known_models:
                     log.warning(
                         "ensure_catalog_models: instance_relationship on "
                         "%s.%s references unknown target_model=%r — skipping",
-                        model_name, field_name, target_model,
+                        model_name,
+                        field_name,
+                        target_model,
                     )
                     continue
                 is_composite = len(join_via) > 1
                 join_via_json = json.dumps(join_via, sort_keys=True)
-                if not _validate_rel_type(rel_type, f"{model_name}.{field_name}.instance_relationships"):
+                if not _validate_rel_type(
+                    rel_type, f"{model_name}.{field_name}.instance_relationships"
+                ):
                     continue
                 await sink.merge_instance_relationship(
-                    rel_type, model_name, target_model, field_name, join_via_json, is_composite
+                    owners[model_name].tenant_id,
+                    rel_type,
+                    model_name,
+                    all_owners[target_model].tenant_id,
+                    target_model,
+                    field_name,
+                    join_via_json,
+                    is_composite,
                 )
                 instance_rel_count += 1
+
+    # What a specification theme no longer defines stays in the graph, marked inactive
+    await _deactivate_missing(registry, sink, all_models, owners)
 
     log.info(
         "ensure_catalog_models: %d CatalogModel nodes (%d selectable), "
@@ -347,19 +509,43 @@ async def ensure_theme_structure(registry: ThemeRegistry, sink: CatalogSink) -> 
     """
     structure = registry.get_neo4j_theme_structure()
 
+    # A specification theme whose version is lower than the one already stored is left alone
+    stale: set[str] = set()
+    for item in structure:
+        version = item["theme_version"]
+        if version is None:
+            continue
+        stored = await sink.read_theme_version(item["tenant_id"], item["path"])
+        if stored is not None and version < stored:
+            log.info(
+                "Theme '%s' (tenant %s) already holds version %d; not overwriting it with version %d",
+                item["path"],
+                item["tenant_id"],
+                stored,
+                version,
+            )
+            stale.add(item["path"])
+    structure = [item for item in structure if item["path"] not in stale]
+    tenants = {item["path"]: item["tenant_id"] for item in structure}
+
     # Create all Theme nodes
     for item in structure:
-        await sink.merge_theme(item["path"], item["name"])
+        extra: dict[str, Any] = {}
+        if item["spec_hash"] is not None:
+            extra = {"theme_version": item["theme_version"], "spec_hash": item["spec_hash"]}
+        await sink.merge_theme(item["tenant_id"], item["path"], item["name"], **extra)
 
-    # Create HAS_SUBTOPIC relationships between nested themes
+    # Create HAS_SUBTOPIC relationships between nested themes (never across tenants: a
+    # tenant's theme under a global parent would show the tenant's path to everybody)
     for item in structure:
-        if item["parent_path"]:
-            await sink.link_subtopic(item["parent_path"], item["path"])
+        parent = item["parent_path"]
+        if parent and tenants.get(parent) == item["tenant_id"]:
+            await sink.link_subtopic(item["tenant_id"], parent, item["path"])
 
     # Create BELONGS_TO_THEME relationships from CatalogModel to Theme
     for item in structure:
         for model_name in item["model_names"]:
-            await sink.link_model_to_theme(model_name, item["path"])
+            await sink.link_model_to_theme(item["tenant_id"], model_name, item["path"])
 
     log.info(
         "ensure_theme_structure: %d Theme nodes and their relationships merged",

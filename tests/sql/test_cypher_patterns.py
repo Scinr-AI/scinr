@@ -522,9 +522,9 @@ def test_wp6a_label_tests_in_expressions(cypher_s8: CypherDatabase) -> None:
     assert _bag(cypher_s8.run_cypher(query)) == _bag(expected)
 
 
-def test_wp6a_catalog_nodes_have_no_tenant(cypher_s8: CypherDatabase) -> None:
+def test_wp6a_catalog_nodes_have_a_tenant(cypher_s8: CypherDatabase) -> None:
     query = "MATCH (t:Theme) RETURN t.path, t.tenant_id, t.tenant_id IS NULL AS no_tenant"
-    expected = [(n["props"]["path"], None, True) for n in cypher_s8.nodes("Theme")]
+    expected = [(n["props"]["path"], "__global__", False) for n in cypher_s8.nodes("Theme")]
     assert expected
     assert _bag(cypher_s8.run_cypher(query)) == _bag(expected)
 
@@ -666,9 +666,9 @@ def _both(db: CypherDatabase, types: set[str] | None = None) -> list[tuple[dict,
 
 
 def _guard_tenant(node: dict[str, Any], tenants: list[str]) -> bool:
-    """The guard's predicate on a node: its tenant, or a catalog node (no tenant)."""
+    """The guard's predicate on a node: its tenant, or a global catalog node."""
     tenant = node["props"].get("tenant_id")
-    return tenant in tenants or (tenant is None and _primary(node) in _CATALOG)
+    return tenant in tenants or (tenant == "__global__" and _primary(node) in _CATALOG)
 
 
 # ── Example 3 of 00-maestro 12 (guard output) ────────────────────────────────
@@ -860,15 +860,25 @@ def test_wp6b_label_tests_on_any_node(cypher_s8: CypherDatabase) -> None:
     assert _bag(cypher_s8.run_cypher(query)) == _bag(expected)
 
 
-def test_wp6b_catalog_nodes_have_no_tenant(cypher_s8: CypherDatabase) -> None:
-    """``tenant_id`` is ``NULL`` in the catalog: the guard's ``x.tenant_id IS NULL AND x:...``."""
-    query = "MATCH (n) WHERE n.tenant_id IS NULL AND n:" + _GUARD_CATALOG + " RETURN n, n.tenant_id"
-    expected = [[_ref(n), None] for n in cypher_s8.graph["nodes"] if _primary(n) in _CATALOG]
+def test_wp6b_catalog_nodes_are_global(cypher_s8: CypherDatabase) -> None:
+    """The catalog is ``'__global__'`` (or a tenant's): the guard's ``x.tenant_id = '__global__'``."""
+    query = (
+        "MATCH (n) WHERE n.tenant_id = '__global__' AND n:"
+        + _GUARD_CATALOG
+        + " RETURN n, n.tenant_id"
+    )
+    expected = [
+        [_ref(n), "__global__"]
+        for n in cypher_s8.graph["nodes"]
+        if _primary(n) in _CATALOG and n["props"]["tenant_id"] == "__global__"
+    ]
     assert expected
     assert _bag(cypher_s8.run_cypher(query)) == _bag(expected)
     tenants = ["golden-b", "__public__"]
     query = (
-        "MATCH (n WHERE n.tenant_id IN $t OR (n.tenant_id IS NULL AND n:" + _GUARD_CATALOG + "))"
+        "MATCH (n WHERE n.tenant_id IN $t OR (n.tenant_id = '__global__' AND n:"
+        + _GUARD_CATALOG
+        + "))"
         " RETURN n"
     )
     expected = [[_ref(n)] for n in cypher_s8.graph["nodes"] if _guard_tenant(n, tenants)]

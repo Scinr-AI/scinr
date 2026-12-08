@@ -94,7 +94,7 @@ class TestRegistry:
 
     async def test_fake_async_methods_are_awaitable(self):
         fake = FakeGraphStore()
-        await fake.annotation.write_annotation("n", object(), "doc")
+        await fake.annotation.write_annotation("n", object(), "doc", catalog_tenants={})
         fake.annotation.write_annotation.assert_awaited_once()
 
 

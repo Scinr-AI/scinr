@@ -13,6 +13,7 @@ import pytest
 from scinr.newton.annotation.catalog import ensure_catalog_models, ensure_theme_structure
 from scinr.newton.annotation.models import AnnotationDecision
 from scinr.newton.entity_extraction.graph_mapper import (
+    _provenance,
     write_extraction_subgraph,
     write_triple_subgraph,
 )
@@ -25,6 +26,7 @@ from tests.golden._scenarios import TENANT_A, TENANT_B
 from ._helpers import labels, make_document, rels, twice
 
 DOC = "annot.txt"
+GLOBAL = "__global__"
 NODE_IDS = {"sec_1", "prod_a", "combo", "misc"}
 
 
@@ -111,7 +113,9 @@ class TestAnnotation:
         assert await store.count_annotated_nodes(selector()) == 0
 
         async def run():
-            await store.write_annotation(nodes["prod_a"]["full_id"], decision(), DOC)
+            await store.write_annotation(
+                nodes["prod_a"]["full_id"], decision(), DOC, catalog_tenants={}
+            )
 
         graph = await twice(dump, run)
         assert await store.count_annotated_nodes(selector()) == 1
@@ -128,7 +132,7 @@ class TestAnnotation:
         await seed(graph_store)
         with pytest.raises(RuntimeError):
             await graph_store.annotation.write_annotation(
-                f"{TENANT_A}::{DOC}::1::nope", decision(), DOC
+                f"{TENANT_A}::{DOC}::1::nope", decision(), DOC, catalog_tenants={}
             )
 
     async def test_write_manual_annotation(self, graph_store, dump):
@@ -140,7 +144,11 @@ class TestAnnotation:
         async def run():
             counts.append(
                 await store.write_manual_annotation(
-                    DOC, "GoldenSupplier", tenant_id=TENANT_A, doc_path=DOC
+                    DOC,
+                    "GoldenSupplier",
+                    tenant_id=TENANT_A,
+                    doc_path=DOC,
+                    catalog_tenant_id=GLOBAL,
                 )
             )
 
@@ -149,7 +157,7 @@ class TestAnnotation:
         assert await store.count_annotated_nodes(selector()) == 4
         assert (
             await store.write_manual_annotation(
-                DOC, "GoldenSupplier", tenant_id=TENANT_B, doc_path=DOC
+                DOC, "GoldenSupplier", tenant_id=TENANT_B, doc_path=DOC, catalog_tenant_id=GLOBAL
             )
             == 0
         )
@@ -160,7 +168,7 @@ class TestExtraction:
         nodes = by_id(await seed(store))
         await write_catalog(store)
         await store.annotation.write_manual_annotation(
-            DOC, "GoldenSupplier", tenant_id=TENANT_A, doc_path=DOC
+            DOC, "GoldenSupplier", tenant_id=TENANT_A, doc_path=DOC, catalog_tenant_id=GLOBAL
         )
         return nodes
 
@@ -169,8 +177,12 @@ class TestExtraction:
         fetch = graph_store.extraction.fetch_targets
         assert await fetch(tenant_id=TENANT_A, doc_path=DOC) == []  # nothing annotated yet
         await write_catalog(graph_store)
-        await graph_store.annotation.write_annotation(nodes["prod_a"]["full_id"], decision(), DOC)
-        await graph_store.annotation.write_annotation(nodes["misc"]["full_id"], decision(None), DOC)
+        await graph_store.annotation.write_annotation(
+            nodes["prod_a"]["full_id"], decision(), DOC, catalog_tenants={}
+        )
+        await graph_store.annotation.write_annotation(
+            nodes["misc"]["full_id"], decision(None), DOC, catalog_tenants={}
+        )
         targets = await fetch(tenant_id=TENANT_A, doc_path=DOC)
         assert [t["node_full_id"] for t in targets] == [
             nodes["prod_a"]["full_id"],
@@ -249,6 +261,43 @@ class TestExtraction:
         assert len(labels(graph, "ExtractionResult")) == 1
         assert len(labels(graph, "LabeledEntity")) == 1
         assert rels(graph, "HAS_EXTRACTION")
+
+    async def test_extraction_result_records_the_theme_that_produced_it(self, graph_store, dump):
+        nodes = await self._annotated(graph_store)
+        node = nodes["prod_a"]["full_id"]
+        async with graph_store.extraction.sink() as sink:
+            prov = _provenance(await sink.read_node_provenance(node), node)
+            await sink.create_extraction_result(
+                node,
+                "er-traced",
+                DOC,
+                "GoldenSupplier",
+                "2026-12-07T00:00:00Z",
+                prov,
+                theme_path="acme/t",
+                theme_version=3,
+                spec_hash="h3",
+            )
+
+        [result] = labels(dump(), "ExtractionResult")
+        props = result["props"]
+        assert (props["theme_path"], props["theme_version"], props["spec_hash"]) == (
+            "acme/t",
+            3,
+            "h3",
+        )
+
+    async def test_extraction_result_of_a_built_in_model_has_no_trace(self, graph_store, dump):
+        nodes = await self._annotated(graph_store)
+        supplier = resolve_model_class("GoldenSupplier")(
+            supplier_code="S-1", supplier_name="Supply Co"
+        )
+        await write_extraction_subgraph(
+            nodes["prod_a"]["full_id"], supplier, "GoldenSupplier", [], DOC, "er-plain"
+        )
+
+        [result] = labels(dump(), "ExtractionResult")
+        assert not {"theme_path", "theme_version", "spec_hash"} & set(result["props"])
 
     async def test_sink_on_missing_node_fails(self, graph_store):
         await self._annotated(graph_store)

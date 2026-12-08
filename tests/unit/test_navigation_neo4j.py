@@ -291,6 +291,7 @@ async def test_close_never_closes_a_driver_it_did_not_create() -> None:
 
 # -- G. Catalogue in use by a scope -----------------------------------------
 
+_CAT_ACME = "coalesce(cm.tenant_id, '__global__') IN $scope_catalog_tenants AND "
 _MI_ACME = "EXISTS { MATCH (mi:ModelInstance {model_class: cm.name}) WHERE mi.tenant_id = $scope_tenant }"
 _ER_ACME = "EXISTS { MATCH (er:ExtractionResult {model_class: cm.name}) WHERE er.tenant_id = $scope_tenant }"
 _MD_MATCHED_ACME = "EXISTS { MATCH (md:ModelDecision)-[:MATCHED_MODEL]->(cm) WHERE md.tenant_id = $scope_tenant }"
@@ -298,22 +299,27 @@ _MD_COMPLEMENTARY_ACME = (
     "EXISTS { MATCH (md:ModelDecision)-[:HAS_COMPLEMENTARY_MATCH]->(:ComplementaryMatch)"
     "-[:REFERS_TO_MODEL]->(cm) WHERE md.tenant_id = $scope_tenant }"
 )
+_ACTIVE = "coalesce({a}.active, true)"
 _CATALOG_ALL_FIELDS = (
-    "MATCH (cm:CatalogModel) "
-    "OPTIONAL MATCH (cm)-[hf:HAS_FIELD]->(f:ModelField) "
-    "OPTIONAL MATCH (cm)-[:BELONGS_TO_THEME]->(t:Theme) "
+    f"MATCH (cm:CatalogModel) WHERE {_ACTIVE.format(a='cm')} "
+    f"OPTIONAL MATCH (cm)-[hf:HAS_FIELD]->(f:ModelField) WHERE {_ACTIVE.format(a='f')} "
+    f"OPTIONAL MATCH (cm)-[:BELONGS_TO_THEME]->(t:Theme) WHERE {_ACTIVE.format(a='t')} "
     "RETURN cm, "
     "collect(DISTINCT {name: f.name, type: f.type, entity_label: f.entity_label, "
-    "is_instance_key: f.is_instance_key, required: hf.required, description: hf.description}) AS fields, "
-    "collect(DISTINCT t.name) AS themes ORDER BY cm.name"
+    "is_instance_key: f.is_instance_key, required: hf.required, description: hf.description, "
+    "tenant_id: f.tenant_id, active: f.active}) AS fields, "
+    "collect(DISTINCT t.name) AS themes "
+    "ORDER BY cm.name, coalesce(cm.tenant_id, '__global__')"
 )
 _CATALOG_RELATIONS = (
     "MATCH (a)-[r]->(b) "
     "WHERE (a:CatalogModel OR a:EntityLabel) AND (b:CatalogModel OR b:EntityLabel) "
     "AND NOT type(r) IN ['HAS_FIELD', 'BELONGS_TO_THEME'] "
     "RETURN labels(a)[0] AS source_kind, coalesce(a.name, a.label) AS source, "
+    "coalesce(a.tenant_id, '__global__') AS source_tenant, "
     "type(r) AS rel_type, properties(r) AS props, "
-    "labels(b)[0] AS target_kind, coalesce(b.name, b.label) AS target"
+    "labels(b)[0] AS target_kind, coalesce(b.name, b.label) AS target, "
+    "coalesce(b.tenant_id, '__global__') AS target_tenant"
 )
 
 
@@ -327,7 +333,7 @@ async def test_list_model_classes_present_tenant_query() -> None:
     q, p = _query_with(drv, "RETURN cm.name AS name ORDER BY name")
     # The OR sits inside the WHERE: a model present only through the
     # ExtractionResult branch is not dropped.
-    assert f"MATCH (cm:CatalogModel) WHERE ({_MI_ACME} OR {_ER_ACME}) RETURN" in q
+    assert f"MATCH (cm:CatalogModel) WHERE {_CAT_ACME}({_MI_ACME} OR {_ER_ACME}) RETURN" in q
     assert "ModelDecision" not in q
     assert p["scope_tenant"] == "acme"
     assert "model_classes" not in p
@@ -354,7 +360,7 @@ async def test_list_model_classes_present_model_classes_filter() -> None:
         model_classes=["A"], tenant_id="acme", presence="model_instances"
     )
     q, p = _query_with(drv, "RETURN cm.name AS name")
-    assert "WHERE cm.name IN $model_classes AND (EXISTS" in q
+    assert f"WHERE {_CAT_ACME}cm.name IN $model_classes AND (EXISTS" in q
     assert p["model_classes"] == ["A"]
 
 
@@ -369,7 +375,7 @@ async def test_list_model_classes_present_annotated_query() -> None:
     await nav.list_model_classes_present(tenant_id="acme", presence="annotated")
     q, p = _query_with(drv, "RETURN cm.name AS name")
     assert (
-        f"MATCH (cm:CatalogModel) WHERE ({_MD_MATCHED_ACME} OR {_MD_COMPLEMENTARY_ACME}) RETURN"
+        f"MATCH (cm:CatalogModel) WHERE {_CAT_ACME}({_MD_MATCHED_ACME} OR {_MD_COMPLEMENTARY_ACME}) RETURN"
         in q
     )
     assert "ModelInstance" not in q and "ExtractionResult" not in q
@@ -381,7 +387,7 @@ async def test_list_model_classes_present_defaults_to_both() -> None:
     await nav.list_model_classes_present(tenant_id="acme")
     default_q, _ = _query_with(drv, "RETURN cm.name AS name")
     assert (
-        f"WHERE (({_MI_ACME} OR {_ER_ACME}) OR ({_MD_MATCHED_ACME} OR {_MD_COMPLEMENTARY_ACME})) RETURN"
+        f"WHERE {_CAT_ACME}(({_MI_ACME} OR {_ER_ACME}) OR ({_MD_MATCHED_ACME} OR {_MD_COMPLEMENTARY_ACME})) RETURN"
         in default_q
     )
     nav, drv = _mk(_resp({"RETURN 1 AS ok": [{"ok": 1}]}))
@@ -424,18 +430,18 @@ def _in_use_responder(**overrides):
         "RETURN 1 AS ok": [{"ok": 1}],
         "MATCH (el:EntityLabel)": [{"label": "Manufacturer"}, {"label": None}],
         "MATCH (a)-[r]->(b)": [
-            {"source_kind": "CatalogModel", "source": "A", "rel_type": "AGGREGATES",
+            {"source_kind": "CatalogModel", "source": "A", "source_tenant": "__global__", "target_tenant": "__global__", "rel_type": "AGGREGATES",
              "props": {}, "target_kind": "CatalogModel", "target": "B"},
-            {"source_kind": "CatalogModel", "source": "A", "rel_type": "AGGREGATES",
+            {"source_kind": "CatalogModel", "source": "A", "source_tenant": "__global__", "target_tenant": "__global__", "rel_type": "AGGREGATES",
              "props": {}, "target_kind": "CatalogModel", "target": "Absent"},
-            {"source_kind": "CatalogModel", "source": "A", "rel_type": "SPECIFIED_IN",
+            {"source_kind": "CatalogModel", "source": "A", "source_tenant": "__global__", "target_tenant": "__global__", "rel_type": "SPECIFIED_IN",
              "props": {"via_field": "x"}, "target_kind": "EntityLabel", "target": "AbsentLabel"},
-            {"source_kind": "EntityLabel", "source": "Manufacturer", "rel_type": "MAKES",
+            {"source_kind": "EntityLabel", "source": "Manufacturer", "source_tenant": "__global__", "target_tenant": "__global__", "rel_type": "MAKES",
              "props": {}, "target_kind": "CatalogModel", "target": "B"},
         ],
         "MATCH (cm:CatalogModel)": [
-            {"cm": {"name": "A"}, "fields": [], "themes": []},
-            {"cm": {"name": "B"}, "fields": [], "themes": []},
+            {"cm": {"name": "A", "tenant_id": "__global__"}, "fields": [], "themes": []},
+            {"cm": {"name": "B", "tenant_id": "__global__"}, "fields": [], "themes": []},
         ],
     }
     mapping.update(overrides)
@@ -450,7 +456,7 @@ async def test_get_catalog_graph_in_use_filters_relationships() -> None:
     assert [(r.source, r.target) for r in g.relationships] == [("A", "B"), ("Manufacturer", "B")]
     assert g.raw == {"models": 2, "relationships": 2, "presence": "model_instances"}
     q, p = _query_with(drv, "MATCH (cm:CatalogModel)")
-    assert f"MATCH (cm:CatalogModel) WHERE ({_MI_ACME} OR {_ER_ACME}) OPTIONAL MATCH" in q
+    assert f"MATCH (cm:CatalogModel) WHERE {_CAT_ACME}({_MI_ACME} OR {_ER_ACME}) OPTIONAL MATCH" in q
     assert "HAS_FIELD" in q and p["scope_tenant"] == "acme"
     q, p = _query_with(drv, "MATCH (el:EntityLabel)")
     assert (
@@ -476,7 +482,7 @@ async def test_get_catalog_graph_in_use_annotated() -> None:
     g = await nav.get_catalog_graph_in_use(tenant_id="acme", presence="annotated")
     assert g.raw["presence"] == "annotated"
     q, _ = _query_with(drv, "MATCH (cm:CatalogModel)")
-    assert f"WHERE ({_MD_MATCHED_ACME} OR {_MD_COMPLEMENTARY_ACME}) OPTIONAL MATCH" in q
+    assert f"WHERE {_CAT_ACME}({_MD_MATCHED_ACME} OR {_MD_COMPLEMENTARY_ACME}) OPTIONAL MATCH" in q
     assert "ModelInstance" not in q
     # Labels do not depend on presence: still LabeledEntity in the scope.
     q, _ = _query_with(drv, "MATCH (el:EntityLabel)")
@@ -506,7 +512,7 @@ async def test_scoped_navigator_passes_presence_through() -> None:
     nav, drv = _mk(_resp({"RETURN 1 AS ok": [{"ok": 1}]}))
     await nav.scoped(tenant_id="acme").list_model_classes_present(presence="annotated")
     q, p = _query_with(drv, "RETURN cm.name AS name")
-    assert f"WHERE ({_MD_MATCHED_ACME} OR {_MD_COMPLEMENTARY_ACME}) RETURN" in q
+    assert f"WHERE {_CAT_ACME}({_MD_MATCHED_ACME} OR {_MD_COMPLEMENTARY_ACME}) RETURN" in q
     assert p["scope_tenant"] == "acme"
 
 
@@ -515,9 +521,12 @@ async def test_catalog_queries_unchanged() -> None:
     await nav.list_catalog_models()
     await nav.get_catalog_graph()
     queries = [q for q, _ in drv.last_queries]
-    assert "MATCH (cm:CatalogModel) RETURN cm ORDER BY cm.name" in queries
+    assert (
+        f"MATCH (cm:CatalogModel) WHERE {_ACTIVE.format(a='cm')} "
+        "RETURN cm ORDER BY cm.name, coalesce(cm.tenant_id, '__global__')"
+    ) in queries
     assert _CATALOG_ALL_FIELDS in queries
-    assert "MATCH (el:EntityLabel) RETURN el.label AS label ORDER BY label" in queries
+    assert "MATCH (el:EntityLabel) RETURN DISTINCT el.label AS label ORDER BY label" in queries
     assert _CATALOG_RELATIONS in queries
 
 

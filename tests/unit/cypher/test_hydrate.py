@@ -34,6 +34,7 @@ MI = "ModelInstance"
 #: The nonce of the references of these tests (``run_compiled`` draws one per execution) and
 #: the keys it gives: a reference is ``{"$n:<nonce>": [...]}``, never a bare ``"$n"``.
 NONCE = "0123456789abcdef" * 2
+GOLDEN_KEY = '["__global__","Golden"]'
 N, R, P = (reference_key(tag, NONCE) for tag in ("$n", "$r", "$p"))
 
 
@@ -99,15 +100,18 @@ def _graph() -> FakeConnection:
         {
             "model_instances": [_instance(f"m{i}", n=i) for i in range(4)],
             "edges": [_edge(1, "m0", "m1", w=1), _edge(2, "m1", "m2", "S"), _edge(3, "m2", "m9")],
-            "catalog_models": [{"name": "Golden", "props": {"x": 1}}],
+            "catalog_models": [
+                {"_key": GOLDEN_KEY, "tenant_id": "__global__", "name": "Golden", "props": {"x": 1}}
+            ],
             "catalog_edges": [
                 {
                     "id": 1,
                     "type": "AGGREGATES",
                     "src_label": "CatalogModel",
-                    "src_key": "Golden",
+                    "src_key": GOLDEN_KEY,
                     "dst_label": "CatalogModel",
-                    "dst_key": "Golden",
+                    "dst_key": GOLDEN_KEY,
+                    "tenant_id": "__global__",
                     "_ident": "",
                     "props": {"field_name": "self"},
                 }

@@ -10,6 +10,7 @@ To add a new prompt family:
   2. Add the new PromptFamily member to config.py
   3. Add an elif branch in each dispatcher function below
 """
+
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -41,6 +42,6 @@ def build_theme_classification_prompt(
     return _m().build_theme_classification_prompt(themes_block, document_name, theme_histogram)
 
 
-def build_annotation_decision_prompt(theme_node: "ThemeNode") -> str:
+def build_annotation_decision_prompt(theme_node: ThemeNode) -> str:
     """Build the annotation decision prompt for the configured prompt family."""
     return _m().build_annotation_decision_prompt(theme_node)

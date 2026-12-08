@@ -21,6 +21,7 @@ import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from scinr.newton.entity_extraction.state import ExtractionTarget
+from scinr.newton.graph._catalog_guard import checked_data_link
 from scinr.newton.graph.base import ExtractionOps
 from scinr.newton.graph.sql import _common as c
 from scinr.newton.graph.sql._shared import (
@@ -36,6 +37,7 @@ from scinr.newton.graph.types import Provenance, RawProvenance
 from scinr.newton.ingest.freeze import validate_identifier
 from scinr.newton.sql import tables as t
 from scinr.newton.sql.errors import async_sql_errors
+from scinr.newton.sql.keys import encode_key
 from scinr.newton.sql.retry import with_sql_retry
 from scinr.newton.utils.tenancy import tenant_key
 
@@ -178,33 +180,63 @@ class SqlExtractionSink:
         model_class: str,
         timestamp: str,
         prov: Provenance,
+        *,
+        theme_path: str | None = None,
+        theme_version: int | None = None,
+        spec_hash: str | None = None,
     ) -> None:
         """MATCH n CREATE (er:ExtractionResult {uid, node_full_id, document_name, model_class,
-        timestamp, provenance}) CREATE (n)-[:HAS_EXTRACTION]->(er)."""
+        timestamp, provenance [, theme_path, theme_version, spec_hash]}) CREATE
+        (n)-[:HAS_EXTRACTION]->(er)."""
+        # The trace of a specification model: which version of which theme it came from
+        trace: dict[str, Any] = {}
+        if theme_path is not None:
+            trace = {
+                "theme_path": theme_path,
+                "theme_version": theme_version,
+                "spec_hash": spec_hash,
+            }
         values = {
             "node_full_id": node_full_id,
             "document_name": document_name,
             "model_class": model_class,
             "timestamp": timestamp,
             **prov_values(prov),
+            **trace,
         }
         await self._tx(
             lambda: create_extraction_result(self._connection, node_full_id, uid, values)
         )
 
     @async_sql_errors()
-    async def link_catalog_model(self, er_uid: str, name: str, *, primary: bool) -> None:
-        """MATCH er MERGE (cm:CatalogModel {name}) MERGE (er)-[:USES_PRIMARY|COMPLEMENTARY_MODEL]->(cm). Retried."""
+    async def link_catalog_model(
+        self, er_uid: str, catalog_tenant_id: str, name: str, *, primary: bool
+    ) -> None:
+        """MATCH er MERGE (cm:CatalogModel {tenant_id, name}) MERGE
+        (er)-[:USES_PRIMARY|COMPLEMENTARY_MODEL]->(cm). Retried.
+
+        Raises:
+            RuntimeError: The ExtractionResult does not exist.
+            GraphConstraintError: The catalog is neither global nor the result's tenant (I6).
+        """
         rel_type = "USES_PRIMARY_MODEL" if primary else "USES_COMPLEMENTARY_MODEL"
 
         async def work() -> None:
             exists, tenant = await _tenant_of(self._connection, "ExtractionResult", er_uid)
             if not exists:
-                return
-            await self._connection.execute(c.merge_node("CatalogModel", {"name": name}))
+                raise RuntimeError(f"link_catalog_model: ExtractionResult {er_uid!r} not found")
+            checked_data_link(catalog_tenant_id, tenant)
+            await self._connection.execute(
+                c.merge_node("CatalogModel", {"tenant_id": catalog_tenant_id, "name": name})
+            )
             await self._connection.execute(
                 c.merge_edge(
-                    rel_type, "ExtractionResult", er_uid, "CatalogModel", name, tenant=tenant
+                    rel_type,
+                    "ExtractionResult",
+                    er_uid,
+                    "CatalogModel",
+                    encode_key("CatalogModel", {"tenant_id": catalog_tenant_id, "name": name}),
+                    tenant=tenant,
                 )
             )
 

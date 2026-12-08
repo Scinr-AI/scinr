@@ -43,8 +43,8 @@ from scinr.newton.utils.redaction import redact_secrets
 if TYPE_CHECKING:
     from scinr.newton.cypher.values import CypherResult
 
-#: Global catalogue labels: they carry no tenant, and are the bridge through which a free
-#: graph walk could hop from one tenant's data to another's
+#: Catalogue labels: the global catalogue and the one of each tenant. A free graph walk could
+#: hop from one tenant's data to another's through them
 #: (``ModelDecision(A) -[:MATCHED_MODEL]-> CatalogModel <-[:MATCHED_MODEL]- ModelDecision(B)``).
 _CATALOG_LABELS = ("CatalogModel", "ModelField", "EntityLabel", "Theme")
 
@@ -123,8 +123,7 @@ class _PowerMixin(_SqlRuntime):
     ) -> sa.Subquery:
         """``(label, key, role, tenant_id, user, job, users, jobs)`` of every node of the graph.
 
-        The provenance columns that a table does not have are ``NULL``. Catalogue tables have
-        no tenant either. *labels* restricts the index to the nodes with those primary labels
+        The provenance columns that a table does not have are ``NULL``. *labels* restricts the index to the nodes with those primary labels
         (at least one of them must be a known label).
         """
         text_null = sa.cast(sa.null(), sa.Text)
@@ -156,7 +155,8 @@ class _PowerMixin(_SqlRuntime):
         return sa.union_all(*parts).subquery(name)
 
     def _allowed(self, index: Any, sc: Scope) -> ColumnElement[bool] | None:
-        """Predicate "the node may be seen": a catalogue node, or a node inside the scope."""
+        """Predicate "the node may be seen": a catalogue node of the global catalogue or of a
+        tenant of the scope, or a node inside the scope."""
         parts: list[ColumnElement[bool]] = []
         if sc.tenants is not None:
             parts.append(index.c.tenant_id.in_(list(sc.tenants)))
@@ -170,7 +170,10 @@ class _PowerMixin(_SqlRuntime):
             parts.append(sa.or_(index.c.job.in_(jobs), self._dl.list_overlaps(index.c.jobs, jobs)))
         if not parts:
             return None
-        return sa.or_(index.c.label.in_(_CATALOG_LABELS), sa.and_(*parts))
+        catalog: ColumnElement[bool] = index.c.label.in_(_CATALOG_LABELS)
+        if sc.catalog_tenants is not None:
+            catalog = sa.and_(catalog, index.c.tenant_id.in_(sc.catalog_tenants))
+        return sa.or_(catalog, sa.and_(*parts))
 
     def _selector_start(self, selector: NodeSelector) -> sa.Select:
         """``(label, key)`` of the nodes a selector names (nothing for an unknown type)."""
@@ -610,7 +613,8 @@ class _PowerMixin(_SqlRuntime):
     ) -> tuple[tuple[str, str], dict[str, Any]] | None:
         """``((label, encoded key), node dict)`` of the node ``(label, key)`` inside the scope.
 
-        The scope is the one of the node's own kind (a catalogue node has none). ``None`` when
+        The scope is the one of the node's own kind (a catalogue node: the global catalogue and
+        the one of the scope's tenants). ``None`` when
         the key is malformed or the node is missing or outside the scope.
         """
         ref = browse.node_ref(label, key)
@@ -621,7 +625,9 @@ class _PowerMixin(_SqlRuntime):
         encoded = browse.encode_ref(ref)
         conditions: list[ColumnElement[bool]] = [table.c[KEY_COLUMN[label]] == encoded]
         kind = resolve_label(label).scope_kind
-        if kind is not None:
+        if kind == "catalog":
+            conditions.extend(self._catalog_conditions(table, sc))
+        else:
             conditions.extend(self._scope(table, sc, kind))
         row = await self._read_one(sa.select(table).where(*conditions).limit(1))
         if row is None:
@@ -750,10 +756,14 @@ class _PowerMixin(_SqlRuntime):
             )
             .where(*conditions)
         )
-        counted = await self._read_one(sa.select(sa.func.count()).select_from(neighbours.subquery("n")))
+        counted = await self._read_one(
+            sa.select(sa.func.count()).select_from(neighbours.subquery("n"))
+        )
         total = int(next(iter(counted.values()))) if counted else 0
         page_query = self._limit(
-            neighbours.order_by(self._dl.order_text(reached.c.label), self._dl.order_text(reached.c.key)),
+            neighbours.order_by(
+                self._dl.order_text(reached.c.label), self._dl.order_text(reached.c.key)
+            ),
             limit,
             skip,
         )
@@ -875,7 +885,9 @@ class _PowerMixin(_SqlRuntime):
         field = sa.case(*cases)
         conditions: list[ColumnElement[bool]] = [field.is_not(None)]
         kind = resolve_label(label).scope_kind
-        if kind is not None:
+        if kind == "catalog":
+            conditions.extend(self._catalog_conditions(table, sc))
+        else:
             conditions.extend(self._scope(table, sc, kind))
         statement = (
             sa.select(key_column.label("key"), field.label("field"))

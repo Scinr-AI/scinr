@@ -492,10 +492,24 @@ class _Registry:
 
             code: str = ""
 
-        self._themes = {"default": SimpleNamespace(models=[Model])}
+        self._themes = {"default": SimpleNamespace(models=[Model], path="default", source="models")}
+
+    def theme_for_class(self, class_name):
+        return None
+
+    def theme_tenant(self, path):
+        return None
+
+    def theme_version(self, path):
+        return None
 
     def get_neo4j_theme_structure(self):
-        return [{"path": "default", "name": "default", "parent_path": None, "model_names": ["M"]}]
+        return [
+            {
+                "path": "default", "name": "default", "parent_path": None, "model_names": ["M"],
+                "tenant_id": "__global__", "theme_version": None, "spec_hash": None,
+            }
+        ]
 
 
 def _decision():
@@ -659,14 +673,16 @@ _STORE_CALLS = [
     (
         "annotation.write_annotation",
         True,
-        lambda s: s.annotation.write_annotation("acme::F/doc::1::n", _decision(), "doc"),
+        lambda s: s.annotation.write_annotation(
+            "acme::F/doc::1::n", _decision(), "doc", catalog_tenants={}
+        ),
         False,
     ),
     (
         "annotation.write_manual_annotation",
         True,
         lambda s: s.annotation.write_manual_annotation(
-            "doc", "Product", tenant_id="acme", doc_path="F/doc"
+            "doc", "Product", tenant_id="acme", doc_path="F/doc", catalog_tenant_id="acme"
         ),
         False,
     ),
@@ -862,7 +878,9 @@ def failing_store(monkeypatch):
     from scinr.newton.graph.neo4j.store import Neo4jGraphStore
 
     holder: dict[str, _StatementDriver] = {}
-    cfg = SimpleNamespace(neo4j_database="neo4j", full_docstring=False)
+    cfg = SimpleNamespace(neo4j_uri="bolt://test", neo4j_database="neo4j", full_docstring=False)
+    # The catalog tenant schema was ensured: only the statements under test fail
+    monkeypatch.setattr(schema_mod, "_catalog_schema_ready", {("bolt://test", "neo4j")})
     for module in (
         annotation_mod,
         deletion_mod,
@@ -922,6 +940,12 @@ class TestStoreMethodsTranslateEngineErrors:
             assert driver.attempts >= 1
 
 
+def _link_known_result(sink):
+    # The sink knows the tenant of the ExtractionResult it created: no read before the link
+    sink._result_tenants["u"] = "acme"
+    return sink.link_catalog_model("u", "__global__", "M", primary=True)
+
+
 def _extraction_sink_calls():
     from scinr.newton.graph.types import Provenance
 
@@ -935,7 +959,7 @@ def _extraction_sink_calls():
             False,
             lambda k: k.create_extraction_result("n", "u", "doc", "M", "ts", prov),
         ),
-        ("link_catalog_model", True, lambda k: k.link_catalog_model("u", "M", primary=True)),
+        ("link_catalog_model", True, lambda k: _link_known_result(k)),
         (
             "merge_keyed_instance",
             False,

@@ -27,10 +27,26 @@ NODES: dict[str, tuple[list[str], dict[str, object], str]] = {
         {"id": "acme::a.pdf::1::5_3", "role": "section"},
         "acme::a.pdf::1::5_3",
     ),
-    "CatalogModel": (["CatalogModel"], {"name": "Drug"}, "Drug"),
-    "ModelField": (["ModelField"], {"name": "dose", "model": "Drug"}, '["dose","Drug"]'),
-    "EntityLabel": (["EntityLabel"], {"label": "ActiveSubstance"}, "ActiveSubstance"),
-    "Theme": (["Theme"], {"path": "pharma/default"}, "pharma/default"),
+    "CatalogModel": (
+        ["CatalogModel"],
+        {"tenant_id": "__global__", "name": "Drug"},
+        '["__global__","Drug"]',
+    ),
+    "ModelField": (
+        ["ModelField"],
+        {"tenant_id": "acme", "name": "dose", "model": "Drug"},
+        '["acme","dose","Drug"]',
+    ),
+    "EntityLabel": (
+        ["EntityLabel"],
+        {"tenant_id": "__global__", "label": "ActiveSubstance"},
+        '["__global__","ActiveSubstance"]',
+    ),
+    "Theme": (
+        ["Theme"],
+        {"tenant_id": "acme", "path": "pharma/default"},
+        '["acme","pharma/default"]',
+    ),
     **{
         label: ([label], {"uid": f"{label}-1", "tenant_id": "acme"}, f"{label}-1")
         for label in identity.UID_LABELS

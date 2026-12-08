@@ -30,9 +30,8 @@ Conventions
 
 Scope: tenant, user, job
 ------------------------
-Every method except the global catalogue ones (``list_catalog_models``,
-``get_catalog_graph``, ``list_themes``, ``list_relationship_types``,
-``list_node_labels``) and ``execute_raw`` takes four keyword-only filters::
+Every method except ``list_relationship_types``, ``list_node_labels`` and
+``execute_raw`` takes four keyword-only filters::
 
     tenant_id: str | None = None                            # None = all tenants
     include_public: bool = False                            # add public documents
@@ -49,6 +48,12 @@ document reports ``tenant_id == "__public__"``. See :mod:`navigation.scope`.
 Because the default is "all", an API layer that forgets to pass the tenant
 exposes everything: prefer :meth:`GraphNavigator.scoped`, which fixes the scope
 once and rejects calls that try to widen it.
+
+The catalogue methods (``list_catalog_models``, ``get_catalog_graph``, ``list_themes`` and
+the ones that report the catalogue next to the data) only use ``tenant_id``: ``None`` reads
+every catalog, ``"__public__"`` only the global one and ``"acme"`` the global one plus the
+catalog of ``acme``, where a model of ``acme`` hides the global one with the same name. Each
+ref carries its ``tenant_id`` (``"__global__"`` for the shared catalog) and ``active``.
 
 How the filters apply depends on the method:
 
@@ -1579,17 +1584,39 @@ class GraphNavigator(ABC):
     # ===================================================================
 
     @abstractmethod
-    async def list_catalog_models(self, *, include_fields: bool = False) -> list[CatalogModelRef]:
-        """Return the registered ``:CatalogModel`` nodes."""
+    async def list_catalog_models(
+        self,
+        *,
+        include_fields: bool = False,
+        include_inactive: bool = False,
+        tenant_id: str | None = None,
+        include_public: bool = False,
+        created_by_user_id: str | Sequence[str] | None = None,
+        job_id: str | Sequence[str] | None = None,
+    ) -> list[CatalogModelRef]:
+        """Return the registered ``:CatalogModel`` nodes.
+
+        Only ``tenant_id`` of the scope applies (see the module docstring). The models (and
+        fields) a newer version of their theme dropped are hidden unless *include_inactive*.
+        """
 
     @abstractmethod
     async def get_catalog_graph(
-        self, *, include_fields: bool = True, include_relationships: bool = True
+        self,
+        *,
+        include_fields: bool = True,
+        include_relationships: bool = True,
+        include_inactive: bool = False,
+        tenant_id: str | None = None,
+        include_public: bool = False,
+        created_by_user_id: str | Sequence[str] | None = None,
+        job_id: str | Sequence[str] | None = None,
     ) -> CatalogGraph:
-        """Return the whole model catalogue — ``:CatalogModel`` / ``:EntityLabel``
+        """Return the model catalogue the scope reads — ``:CatalogModel`` / ``:EntityLabel``
         nodes plus the declared relationships between them (``AGGREGATES`` and the
         domain relationship declarations with their ``join_via`` / ``via_field``
-        metadata).
+        metadata). Inactive models are hidden, with the relationships that touch them,
+        unless *include_inactive*.
         """
 
     @abstractmethod
@@ -1715,8 +1742,17 @@ class GraphNavigator(ABC):
         """Return each distinct ``StructureNode.role`` with its count."""
 
     @abstractmethod
-    async def list_themes(self) -> list[ThemeRef]:
-        """Return the themes present in the graph."""
+    async def list_themes(
+        self,
+        *,
+        include_inactive: bool = False,
+        tenant_id: str | None = None,
+        include_public: bool = False,
+        created_by_user_id: str | Sequence[str] | None = None,
+        job_id: str | Sequence[str] | None = None,
+    ) -> list[ThemeRef]:
+        """Return the themes present in the graph (the ones the scope reads; inactive ones
+        only with *include_inactive*)."""
 
     @abstractmethod
     async def list_relationship_types(self, *, structural_only: bool = True) -> list[str]:
@@ -1933,8 +1969,13 @@ class GraphNavigator(ABC):
         from scinr.newton.navigation import pages
 
         return await pages.get_structure_nodes_source_pages(
-            self, node_ids, include_images=include_images, tenant_id=tenant_id, include_public=include_public,
-            created_by_user_id=created_by_user_id, job_id=job_id,
+            self,
+            node_ids,
+            include_images=include_images,
+            tenant_id=tenant_id,
+            include_public=include_public,
+            created_by_user_id=created_by_user_id,
+            job_id=job_id,
         )
 
     async def get_info_unit_source_text(
@@ -1957,8 +1998,13 @@ class GraphNavigator(ABC):
         from scinr.newton.navigation import pages
 
         return await pages.get_info_unit_source_text(
-            self, uid, include_images=include_images, tenant_id=tenant_id, include_public=include_public,
-            created_by_user_id=created_by_user_id, job_id=job_id,
+            self,
+            uid,
+            include_images=include_images,
+            tenant_id=tenant_id,
+            include_public=include_public,
+            created_by_user_id=created_by_user_id,
+            job_id=job_id,
         )
 
     async def get_document_source_text(
@@ -1984,9 +2030,13 @@ class GraphNavigator(ABC):
         from scinr.newton.navigation import pages
 
         return await pages.get_document_source_text(
-            self, document, version=version, include_images=include_images,
+            self,
+            document,
+            version=version,
+            include_images=include_images,
             tenant_id=tenant_id,
-            include_public=include_public, created_by_user_id=created_by_user_id,
+            include_public=include_public,
+            created_by_user_id=created_by_user_id,
             job_id=job_id,
         )
 
@@ -2013,8 +2063,12 @@ class GraphNavigator(ABC):
         from scinr.newton.navigation import pages
 
         return await pages.get_document_original(
-            self, document, version=version, tenant_id=tenant_id,
-            include_public=include_public, created_by_user_id=created_by_user_id,
+            self,
+            document,
+            version=version,
+            tenant_id=tenant_id,
+            include_public=include_public,
+            created_by_user_id=created_by_user_id,
             job_id=job_id,
         )
 
@@ -2043,9 +2097,15 @@ class GraphNavigator(ABC):
         from scinr.newton.navigation import pages
 
         return await pages.get_document_images(
-            self, document, version=version, page_indexes=page_indexes, kind=kind,
-            tenant_id=tenant_id, include_public=include_public,
-            created_by_user_id=created_by_user_id, job_id=job_id,
+            self,
+            document,
+            version=version,
+            page_indexes=page_indexes,
+            kind=kind,
+            tenant_id=tenant_id,
+            include_public=include_public,
+            created_by_user_id=created_by_user_id,
+            job_id=job_id,
         )
 
     async def get_page_image(
@@ -2071,8 +2131,12 @@ class GraphNavigator(ABC):
         from scinr.newton.navigation import pages
 
         return await pages.get_page_image(
-            self, image_id, tenant_id=tenant_id, include_public=include_public,
-            created_by_user_id=created_by_user_id, job_id=job_id,
+            self,
+            image_id,
+            tenant_id=tenant_id,
+            include_public=include_public,
+            created_by_user_id=created_by_user_id,
+            job_id=job_id,
         )
 
     # ===================================================================

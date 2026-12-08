@@ -21,6 +21,9 @@ from tests.sql import _invariants as inv
 from tests.sql._dump import dump_sql
 
 TENANT = "acme"
+GLOBAL = "__global__"
+INVOICE_KEY = encode_key("CatalogModel", {"tenant_id": GLOBAL, "name": "Invoice"})
+TOTAL_KEY = encode_key("ModelField", {"tenant_id": GLOBAL, "name": "total", "model": "Invoice"})
 DOC = {"tenant_id": TENANT, "path": "a/b.pdf", "version": 1}
 DOC_KEY = encode_key("Document", DOC)
 NODE = {"id": f"{TENANT}|a/b.pdf|1|n1", "tenant_id": TENANT, "role": "section", "title": "Intro"}
@@ -51,8 +54,8 @@ def db(sql_backend):
             return key
 
         @staticmethod
-        def edge(rel_type, src, dst, tenant=TENANT, **props) -> None:
-            table = tables.edges if tenant is not None else tables.catalog_edges
+        def edge(rel_type, src, dst, tenant=TENANT, *, catalog=False, **props) -> None:
+            table = tables.catalog_edges if catalog else tables.edges
             values = {
                 "type": rel_type,
                 "src_label": src[0],
@@ -62,8 +65,7 @@ def db(sql_backend):
                 "_ident": edge_ident(rel_type, props),
                 "props": props,
             }
-            if tenant is not None:
-                values["tenant_id"] = tenant
+            values["tenant_id"] = tenant
             with engine.begin() as connection:
                 connection.execute(dialect.insert(table).values(**values))
 
@@ -87,8 +89,10 @@ def _graph(db) -> None:
         _document_key=DOC_KEY,
         _structure_node_id=NODE["id"],
     )
-    db.node("CatalogModel", {"name": "Invoice", "selectable": True})
-    db.node("ModelField", {"name": "total", "model": "Invoice", "type": "float"})
+    db.node("CatalogModel", {"tenant_id": GLOBAL, "name": "Invoice", "selectable": True})
+    db.node(
+        "ModelField", {"tenant_id": GLOBAL, "name": "total", "model": "Invoice", "type": "float"}
+    )
     db.node(
         "ModelInstance",
         {
@@ -103,12 +107,13 @@ def _graph(db) -> None:
     doc = ("Document", DOC_KEY)
     db.edge("HAS_STRUCTURE", doc, ("StructureNode", NODE["id"]))
     db.edge("HAS_INFO_UNIT", ("StructureNode", NODE["id"]), ("InfoUnit", "iu1"))
-    db.edge("MATCHED_MODEL", ("InfoUnit", "iu1"), ("CatalogModel", "Invoice"))
+    db.edge("MATCHED_MODEL", ("InfoUnit", "iu1"), ("CatalogModel", INVOICE_KEY))
     db.edge(
         "HAS_FIELD",
-        ("CatalogModel", "Invoice"),
-        ("ModelField", encode_key("ModelField", {"name": "total", "model": "Invoice"})),
-        tenant=None,
+        ("CatalogModel", INVOICE_KEY),
+        ("ModelField", TOTAL_KEY),
+        tenant=GLOBAL,
+        catalog=True,
         required=True,
     )
 
@@ -136,8 +141,8 @@ def test_dump_reads_rows_back_as_neo4j_would_return_them(db) -> None:
     rels = {(r["type"], r["from"], r["to"]) for r in dump["relationships"]}
     assert (
         "HAS_FIELD",
-        'CatalogModel|{"name": "Invoice"}',
-        'ModelField|{"model": "Invoice", "name": "total"}',
+        'CatalogModel|{"name": "Invoice", "tenant_id": "__global__"}',
+        'ModelField|{"model": "Invoice", "name": "total", "tenant_id": "__global__"}',
     ) in rels
     assert len(rels) == 4
     has_field = next(r for r in dump["relationships"] if r["type"] == "HAS_FIELD")
@@ -158,7 +163,7 @@ def test_dangling_edge_is_detected(db) -> None:
 
 def test_catalog_to_data_edge_is_detected(db) -> None:
     _graph(db)
-    db.edge("BAD", ("CatalogModel", "Invoice"), ("ModelInstance", "mi1"), tenant=None)
+    db.edge("BAD", ("CatalogModel", INVOICE_KEY), ("ModelInstance", "mi1"), GLOBAL, catalog=True)
     with pytest.raises(AssertionError, match="catalog -> data"):
         inv.no_catalog_to_data_edges(db.url, db.schema)
 
@@ -300,3 +305,56 @@ def test_stored_at_round_trips_as_utc(db) -> None:
         stored = connection.execute(sa.select(storage.raw_files.c.stored_at)).scalar_one()
     assert stored == moment and stored.utcoffset() == timedelta(0)
     assert stored.tzinfo is UTC or stored.utcoffset() == timedelta(0)
+
+
+def test_data_pointing_at_another_tenants_catalog_is_detected(db) -> None:
+    _graph(db)
+    other = db.node("CatalogModel", {"tenant_id": "beta", "name": "Invoice", "selectable": True})
+    db.edge("MATCHED_MODEL", ("InfoUnit", "iu1"), ("CatalogModel", other))
+    with pytest.raises(AssertionError, match="catalog tenant"):
+        inv.catalog_tenants_consistent(db.url, db.schema)
+
+
+def test_data_pointing_at_its_own_tenants_catalog_is_fine(db) -> None:
+    _graph(db)
+    own = db.node("CatalogModel", {"tenant_id": TENANT, "name": "Invoice", "selectable": True})
+    db.edge("MATCHED_MODEL", ("InfoUnit", "iu1"), ("CatalogModel", own))
+    inv.catalog_tenants_consistent(db.url, db.schema)
+
+
+def test_a_catalog_edge_with_the_wrong_tenant_is_detected(db) -> None:
+    _graph(db)
+    mine = db.node("CatalogModel", {"tenant_id": TENANT, "name": "Mine", "selectable": True})
+    db.edge(
+        "AGGREGATES", ("CatalogModel", mine), ("CatalogModel", INVOICE_KEY), GLOBAL, catalog=True
+    )
+    with pytest.raises(AssertionError, match="catalog tenant"):
+        inv.catalog_tenants_consistent(db.url, db.schema)
+
+
+def test_a_catalog_edge_between_two_tenants_is_detected(db) -> None:
+    _graph(db)
+    mine = db.node("CatalogModel", {"tenant_id": TENANT, "name": "Mine", "selectable": True})
+    theirs = db.node("CatalogModel", {"tenant_id": "beta", "name": "Theirs", "selectable": True})
+    db.edge("AGGREGATES", ("CatalogModel", mine), ("CatalogModel", theirs), TENANT, catalog=True)
+    with pytest.raises(AssertionError, match="catalog tenant"):
+        inv.catalog_tenants_consistent(db.url, db.schema)
+
+
+def test_a_global_model_pointing_at_a_tenant_model_is_detected(db) -> None:
+    _graph(db)
+    mine = db.node("CatalogModel", {"tenant_id": TENANT, "name": "Mine", "selectable": True})
+    db.edge(
+        "AGGREGATES", ("CatalogModel", INVOICE_KEY), ("CatalogModel", mine), TENANT, catalog=True
+    )
+    with pytest.raises(AssertionError, match="catalog tenant"):
+        inv.catalog_tenants_consistent(db.url, db.schema)
+
+
+def test_a_tenant_model_pointing_at_a_global_one_is_fine(db) -> None:
+    _graph(db)
+    mine = db.node("CatalogModel", {"tenant_id": TENANT, "name": "Mine", "selectable": True})
+    db.edge(
+        "AGGREGATES", ("CatalogModel", mine), ("CatalogModel", INVOICE_KEY), TENANT, catalog=True
+    )
+    inv.catalog_tenants_consistent(db.url, db.schema)

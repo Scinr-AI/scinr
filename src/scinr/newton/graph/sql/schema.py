@@ -23,6 +23,7 @@ KNOWN_INDEXES: frozenset[str] = frozenset(
     {
         "idx_appendix_tenant_id",
         "idx_catalog_model_name",
+        "idx_catalog_model_tenant_name",
         "idx_complementary_match_tenant_id",
         "idx_complementary_match_uid",
         "idx_document_created_by_user_id",
@@ -70,6 +71,7 @@ KNOWN_INDEXES: frozenset[str] = frozenset(
         "idx_supplementary_field_uid",
         "idx_table_tenant_id",
         "idx_theme_path",
+        "idx_theme_tenant_path",
     }
 )
 
@@ -92,6 +94,9 @@ class SqlSchemaOps(SchemaOps):
 
         with sql_errors():
             ensure_schema()
+
+    def ensure_catalog_tenant(self) -> None:
+        """Nothing to do: the schema migration of ``setup()`` already holds the catalog tenant."""
 
     def ensure_indexes(self, names: Iterable[str]) -> int:
         """Validate the index names and return ``0``: every index exists after ``setup()``.

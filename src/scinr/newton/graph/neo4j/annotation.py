@@ -16,14 +16,22 @@ from __future__ import annotations
 import hashlib
 import logging
 import re as _re
-from collections.abc import AsyncIterator, Collection
+from collections.abc import AsyncIterator, Collection, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from scinr.newton.config import get_config
+from scinr.newton.graph._catalog_guard import (
+    catalog_edge_tenant,
+    checked_catalog_tenant,
+    checked_catalog_value,
+    checked_data_link,
+)
 from scinr.newton.graph.base import AnnotationOps
+from scinr.newton.graph.identity import GLOBAL_CATALOG_TENANT
 from scinr.newton.graph.neo4j import driver as _driver
+from scinr.newton.graph.neo4j import schema as _schema
 from scinr.newton.graph.neo4j._shared import (
     delete_stale_extraction_result,
     delete_stale_model_decision,
@@ -250,63 +258,140 @@ async def _ensure_instance_key_indexes(session, props: Collection[str]) -> None:
             log.warning("Could not create index %s on ModelInstance.%s: %s", name, prop, exc)
 
 
+def _set_clause(alias: str, props: Mapping[str, Any]) -> str:
+    """``alias.a = $a, alias.b = $b`` for the properties a catalog write sets.
+
+    The tenant is the identity of a catalog node (it is in its ``MERGE`` pattern) and is
+    never set afterwards: a ``tenant_id`` among *props* is a caller bug.
+
+    Raises:
+        ValueError: *props* holds ``tenant_id``.
+    """
+    if "tenant_id" in props:
+        raise ValueError("The tenant_id of a catalog node is part of its identity; it is not set.")
+    return ", ".join(f"{alias}.{key} = ${key}" for key in props)
+
+
+def _theme_props(
+    theme_path: str | None, theme_version: int | None, spec_hash: str | None
+) -> dict[str, Any]:
+    """The properties a node of a specification theme records (none for a global theme)."""
+    if theme_path is None:
+        return {}
+    return {
+        "theme_path": theme_path,
+        "theme_version": theme_version,
+        "spec_hash": spec_hash,
+        "active": True,
+    }
+
+
 class Neo4jCatalogSink:
     """:class:`~scinr.newton.graph.sinks.CatalogSink` over one async Neo4j session.
 
-    Each method is one autocommit statement, with the Cypher the catalog and
-    theme setup always ran. Built by :meth:`Neo4jAnnotationOps.catalog_sink`.
+    Each method is one autocommit statement. Every catalog node is merged by
+    ``(tenant_id, ...)``; the tenant comes from the caller, goes through the guard of
+    :mod:`scinr.newton.graph._catalog_guard`, and no statement sets it afterwards.
+    Built by :meth:`Neo4jAnnotationOps.catalog_sink`.
     """
 
     def __init__(self, session) -> None:
         self._session = session
 
     @neo4j_errors()
-    async def merge_catalog_model(self, name: str, description: str, selectable: bool) -> None:
+    async def merge_catalog_model(
+        self,
+        tenant_id: str,
+        name: str,
+        description: str,
+        selectable: bool,
+        *,
+        theme_path: str | None = None,
+        theme_version: int | None = None,
+        spec_hash: str | None = None,
+    ) -> None:
+        tenant_id = checked_catalog_tenant(tenant_id)
+        checked_catalog_value("CatalogModel", name)
+        props = {
+            "description": description,
+            "selectable": selectable,
+            **_theme_props(theme_path, theme_version, spec_hash),
+        }
         await self._session.run(
-            """
-            MERGE (cm:CatalogModel {name: $name})
-            SET cm.description = $description,
-                cm.selectable  = $selectable
+            f"""
+            MERGE (cm:CatalogModel {{tenant_id: $tenant_id, name: $name}})
+            SET {_set_clause("cm", props)}
             """,
+            tenant_id=tenant_id,
             name=name,
-            description=description,
-            selectable=selectable,
+            **props,
         )
 
     @neo4j_errors()
     async def merge_model_field(
-        self, model_name: str, field_name: str, field_type: str, description: str, required: bool
+        self,
+        tenant_id: str,
+        model_name: str,
+        field_name: str,
+        field_type: str,
+        description: str,
+        required: bool,
+        *,
+        theme_path: str | None = None,
+        theme_version: int | None = None,
+        spec_hash: str | None = None,
     ) -> None:
+        tenant_id = checked_catalog_tenant(tenant_id)
+        checked_catalog_value("CatalogModel", model_name)
+        theme = _theme_props(theme_path, theme_version, spec_hash)
+        # A field of a specification theme follows its version: its type is rewritten.
+        # A global one keeps the type it was created with.
+        if theme:
+            on_create_or_set = f"SET {_set_clause('mf', {'type': field_type, **theme})}"
+        else:
+            on_create_or_set = "ON CREATE SET mf.type = $type"
         await self._session.run(
-            """
-            MERGE (mf:ModelField {name: $field_name, model: $model_name})
-            ON CREATE SET mf.type = $field_type
+            f"""
+            MERGE (mf:ModelField {{tenant_id: $tenant_id, name: $field_name, model: $model_name}})
+            {on_create_or_set}
             WITH mf
-            MATCH (cm:CatalogModel {name: $model_name})
+            MATCH (cm:CatalogModel {{tenant_id: $tenant_id, name: $model_name}})
             MERGE (cm)-[r:HAS_FIELD]->(mf)
             SET r.description = $description,
                 r.required    = $required
             """,
+            tenant_id=tenant_id,
             field_name=field_name,
-            field_type=field_type,
+            type=field_type,
             model_name=model_name,
             description=description,
             required=required,
+            **theme,
         )
 
     @neo4j_errors()
     async def merge_aggregates(
-        self, src_name: str, tgt_name: str, field_name: str, is_list: bool, required: bool
+        self,
+        src_tenant_id: str,
+        src_name: str,
+        tgt_tenant_id: str,
+        tgt_name: str,
+        field_name: str,
+        is_list: bool,
+        required: bool,
     ) -> None:
+        catalog_edge_tenant(src_tenant_id, tgt_tenant_id)
         await self._session.run(
             """
-            MATCH (src:CatalogModel {name: $src_name})
-            MATCH (tgt:CatalogModel {name: $tgt_name})
+            MATCH (src:CatalogModel {tenant_id: $src_tenant_id, name: $src_name})
+            MATCH (tgt:CatalogModel {tenant_id: $tgt_tenant_id, name: $tgt_name})
             MERGE (src)-[r:AGGREGATES {field_name: $field_name}]->(tgt)
             SET r.is_list  = $is_list,
                 r.required = $required
             """,
+            src_tenant_id=src_tenant_id,
             src_name=src_name,
+            tgt_tenant_id=tgt_tenant_id,
             tgt_name=tgt_name,
             field_name=field_name,
             is_list=is_list,
@@ -315,14 +400,21 @@ class Neo4jCatalogSink:
 
     @neo4j_errors()
     async def set_field_metadata(
-        self, model_name: str, field_name: str, is_instance_key: bool, entity_label: str | None
+        self,
+        tenant_id: str,
+        model_name: str,
+        field_name: str,
+        is_instance_key: bool,
+        entity_label: str | None,
     ) -> None:
+        tenant_id = checked_catalog_tenant(tenant_id)
         await self._session.run(
             """
-            MERGE (mf:ModelField {name: $field_name, model: $model_name})
+            MERGE (mf:ModelField {tenant_id: $tenant_id, name: $field_name, model: $model_name})
             SET mf.is_instance_key = $is_instance_key,
                 mf.entity_label    = $entity_label
             """,
+            tenant_id=tenant_id,
             field_name=field_name,
             model_name=model_name,
             is_instance_key=is_instance_key,
@@ -335,14 +427,19 @@ class Neo4jCatalogSink:
         await _ensure_instance_key_indexes(self._session, props)
 
     @neo4j_errors()
-    async def link_produces_entity(self, model_name: str, field_name: str, entity_label: str) -> None:
+    async def link_produces_entity(
+        self, tenant_id: str, model_name: str, field_name: str, entity_label: str
+    ) -> None:
+        tenant_id = checked_catalog_tenant(tenant_id)
+        checked_catalog_value("EntityLabel", entity_label)
         await self._session.run(
             """
-            MERGE (el:EntityLabel {label: $entity_label})
+            MERGE (el:EntityLabel {tenant_id: $tenant_id, label: $entity_label})
             WITH el
-            MATCH (cm:CatalogModel {name: $model_name})
+            MATCH (cm:CatalogModel {tenant_id: $tenant_id, name: $model_name})
             MERGE (cm)-[:PRODUCES_ENTITY {field_name: $field_name}]->(el)
             """,
+            tenant_id=tenant_id,
             entity_label=entity_label,
             model_name=model_name,
             field_name=field_name,
@@ -351,6 +448,7 @@ class Neo4jCatalogSink:
     @neo4j_errors()
     async def merge_field_relationship(
         self,
+        tenant_id: str,
         rel_type: str,
         source_label: str,
         target_label: str,
@@ -358,15 +456,19 @@ class Neo4jCatalogSink:
         from_field: str,
         to_field: str,
     ) -> None:
+        tenant_id = checked_catalog_tenant(tenant_id)
+        checked_catalog_value("EntityLabel", source_label)
+        checked_catalog_value("EntityLabel", target_label)
         # Neo4j cannot parameterise a relationship type: the domain has already
         # validated rel_type against [A-Z][A-Z0-9_]*.
         cypher = f"""
-        MERGE (el_src:EntityLabel {{label: $source_label}})
-        MERGE (el_tgt:EntityLabel {{label: $target_label}})
+        MERGE (el_src:EntityLabel {{tenant_id: $tenant_id, label: $source_label}})
+        MERGE (el_tgt:EntityLabel {{tenant_id: $tenant_id, label: $target_label}})
         MERGE (el_src)-[r:`{rel_type}` {{via_model: $via_model, from_field: $from_field, to_field: $to_field}}]->(el_tgt)
         """
         await self._session.run(
             cypher,
+            tenant_id=tenant_id,
             source_label=source_label,
             target_label=target_label,
             via_model=via_model,
@@ -377,23 +479,28 @@ class Neo4jCatalogSink:
     @neo4j_errors()
     async def merge_instance_relationship(
         self,
+        src_tenant_id: str,
         rel_type: str,
         src_name: str,
+        tgt_tenant_id: str,
         tgt_name: str,
         via_field: str,
         join_via_json: str,
         is_composite: bool,
     ) -> None:
+        catalog_edge_tenant(src_tenant_id, tgt_tenant_id)
         # Same as merge_field_relationship: rel_type is validated by the domain.
         cypher = f"""
-        MERGE (src:CatalogModel {{name: $src_name}})
-        MERGE (tgt:CatalogModel {{name: $tgt_name}})
+        MERGE (src:CatalogModel {{tenant_id: $src_tenant_id, name: $src_name}})
+        MERGE (tgt:CatalogModel {{tenant_id: $tgt_tenant_id, name: $tgt_name}})
         MERGE (src)-[r:`{rel_type}` {{via_field: $via_field, join_via: $join_via_json}}]->(tgt)
         SET r.composite = $is_composite
         """
         await self._session.run(
             cypher,
+            src_tenant_id=src_tenant_id,
             src_name=src_name,
+            tgt_tenant_id=tgt_tenant_id,
             tgt_name=tgt_name,
             via_field=via_field,
             join_via_json=join_via_json,
@@ -401,35 +508,98 @@ class Neo4jCatalogSink:
         )
 
     @neo4j_errors()
-    async def merge_theme(self, path: str, name: str) -> None:
+    async def merge_theme(
+        self,
+        tenant_id: str,
+        path: str,
+        name: str,
+        *,
+        theme_version: int | None = None,
+        spec_hash: str | None = None,
+    ) -> None:
+        tenant_id = checked_catalog_tenant(tenant_id)
+        checked_catalog_value("Theme", path)
+        props: dict[str, Any] = {"name": name}
+        if spec_hash is not None:
+            props.update(theme_version=theme_version, spec_hash=spec_hash)
         await self._session.run(
-            "MERGE (t:Theme {path: $path}) SET t.name = $name",
+            f"MERGE (t:Theme {{tenant_id: $tenant_id, path: $path}}) SET {_set_clause('t', props)}",
+            tenant_id=tenant_id,
             path=path,
-            name=name,
+            **props,
         )
 
     @neo4j_errors()
-    async def link_subtopic(self, parent_path: str, child_path: str) -> None:
+    async def link_subtopic(self, tenant_id: str, parent_path: str, child_path: str) -> None:
+        tenant_id = checked_catalog_tenant(tenant_id)
         await self._session.run(
             """
-            MATCH (parent:Theme {path: $parent_path})
-            MATCH (child:Theme {path: $child_path})
+            MATCH (parent:Theme {tenant_id: $tenant_id, path: $parent_path})
+            MATCH (child:Theme {tenant_id: $tenant_id, path: $child_path})
             MERGE (parent)-[:HAS_SUBTOPIC]->(child)
             """,
+            tenant_id=tenant_id,
             parent_path=parent_path,
             child_path=child_path,
         )
 
     @neo4j_errors()
-    async def link_model_to_theme(self, model_name: str, path: str) -> None:
+    async def link_model_to_theme(self, tenant_id: str, model_name: str, path: str) -> None:
+        tenant_id = checked_catalog_tenant(tenant_id)
+        checked_catalog_value("CatalogModel", model_name)
+        checked_catalog_value("Theme", path)
         await self._session.run(
             """
-            MERGE (cm:CatalogModel {name: $model_name})
-            MERGE (t:Theme {path: $path})
+            MERGE (cm:CatalogModel {tenant_id: $tenant_id, name: $model_name})
+            MERGE (t:Theme {tenant_id: $tenant_id, path: $path})
             MERGE (cm)-[:BELONGS_TO_THEME]->(t)
             """,
+            tenant_id=tenant_id,
             model_name=model_name,
             path=path,
+        )
+
+    @neo4j_errors()
+    async def read_theme_version(self, tenant_id: str, path: str) -> int | None:
+        tenant_id = checked_catalog_tenant(tenant_id)
+        result = await self._session.run(
+            "MATCH (t:Theme {tenant_id: $tenant_id, path: $path}) "
+            "RETURN t.theme_version AS theme_version",
+            tenant_id=tenant_id,
+            path=path,
+        )
+        versions = [row["theme_version"] for row in await result.data()]
+        stored = [v for v in versions if v is not None]
+        return max(stored) if stored else None
+
+    @neo4j_errors()
+    async def deactivate_missing(
+        self,
+        tenant_id: str,
+        theme_path: str,
+        keep_models: set[str],
+        keep_fields: set[tuple[str, str]],
+    ) -> None:
+        tenant_id = checked_catalog_tenant(tenant_id)
+        await self._session.run(
+            """
+            MATCH (cm:CatalogModel {tenant_id: $tenant_id, theme_path: $theme_path})
+            WHERE NOT cm.name IN $keep_models
+            SET cm.active = false
+            """,
+            tenant_id=tenant_id,
+            theme_path=theme_path,
+            keep_models=sorted(keep_models),
+        )
+        await self._session.run(
+            """
+            MATCH (mf:ModelField {tenant_id: $tenant_id, theme_path: $theme_path})
+            WHERE NOT [mf.model, mf.name] IN $keep_fields
+            SET mf.active = false
+            """,
+            tenant_id=tenant_id,
+            theme_path=theme_path,
+            keep_fields=[list(pair) for pair in sorted(keep_fields)],
         )
 
 
@@ -443,6 +613,7 @@ async def _open_catalog_sink() -> AsyncIterator[Neo4jCatalogSink]:
     with neo4j_errors():
         driver = _driver.get_async_driver()
         async with driver.session(database=cfg.neo4j_database) as session:
+            await _schema.aensure_catalog_tenant_schema_once(session)
             yield Neo4jCatalogSink(session)
 
 
@@ -621,6 +792,8 @@ class Neo4jAnnotationOps(AnnotationOps):
         full_node_id: str,
         decision: AnnotationDecision,
         document_name: str,
+        *,
+        catalog_tenants: Mapping[str, str],
     ) -> None:
         """
         Write an AnnotationDecision subgraph to Neo4j for a StructureNode.
@@ -646,9 +819,7 @@ class Neo4jAnnotationOps(AnnotationOps):
         decision_uid = _make_uid(
             "model_decision",
             full_node_id,
-            decision.matched_model_class
-            if decision.matched_model_class is not None
-            else "null",
+            decision.matched_model_class if decision.matched_model_class is not None else "null",
         )
         timestamp = datetime.now(UTC).isoformat()
         cfg = get_config()
@@ -656,7 +827,8 @@ class Neo4jAnnotationOps(AnnotationOps):
         async with driver.session(database=cfg.neo4j_database) as session:
             # ── Guard: verify StructureNode exists ────────────────────────────
             result = await session.run(
-                "MATCH (n:StructureNode {id: $node_id}) RETURN count(n) AS cnt",
+                "MATCH (n:StructureNode {id: $node_id}) "
+                "RETURN count(n) AS cnt, head(collect(n.tenant_id)) AS tenant_id",
                 node_id=full_node_id,
             )
             record = await result.single()
@@ -664,6 +836,16 @@ class Neo4jAnnotationOps(AnnotationOps):
                 raise RuntimeError(
                     f"write_annotation: StructureNode not found for full_node_id={full_node_id!r}"
                 )
+            # The catalog nodes it links to are global or of the node's own tenant (I6)
+            primary_tenant = catalog_tenants.get(
+                decision.matched_model_class, GLOBAL_CATALOG_TENANT
+            )
+            complementary_tenants = {
+                cm.model_class: catalog_tenants.get(cm.model_class, GLOBAL_CATALOG_TENANT)
+                for cm in decision.complementary_models
+            }
+            for catalog_tenant in (primary_tenant, *complementary_tenants.values()):
+                checked_data_link(catalog_tenant, record["tenant_id"])
 
             # ── Idempotency: delete the stale ModelDecision subtree ───────────
             await delete_stale_model_decision(session, full_node_id)
@@ -705,15 +887,18 @@ class Neo4jAnnotationOps(AnnotationOps):
                 _params = dict(
                     decision_uid=decision_uid,
                     model_name=decision.matched_model_class,
+                    catalog_tenant=primary_tenant,
                 )
-                await with_neo4j_retry(lambda: session.run(
-                    """
+                await with_neo4j_retry(
+                    lambda: session.run(
+                        """
                     MATCH (md:ModelDecision {uid: $decision_uid})
-                    MERGE (cat:CatalogModel {name: $model_name})
+                    MERGE (cat:CatalogModel {tenant_id: $catalog_tenant, name: $model_name})
                     MERGE (md)-[:MATCHED_MODEL]->(cat)
                     """,
-                    **_params,
-                ))
+                        **_params,
+                    )
+                )
 
             # ── ComplementaryMatch nodes ───────────────────────────────────────
             for cm in decision.complementary_models:
@@ -723,9 +908,11 @@ class Neo4jAnnotationOps(AnnotationOps):
                     cm_uid=cm_uid,
                     model_class=cm.model_class,
                     coverage_note=cm.coverage_note,
+                    catalog_tenant=complementary_tenants[cm.model_class],
                 )
-                await with_neo4j_retry(lambda _cm_params=_cm_params: session.run(
-                    """
+                await with_neo4j_retry(
+                    lambda _cm_params=_cm_params: session.run(
+                        """
                     MATCH (md:ModelDecision {uid: $decision_uid})
                     CREATE (comp:ComplementaryMatch {
                         uid:                $cm_uid,
@@ -737,17 +924,15 @@ class Neo4jAnnotationOps(AnnotationOps):
                     })
                     CREATE (md)-[:HAS_COMPLEMENTARY_MATCH]->(comp)
                     WITH comp
-                    MERGE (cat:CatalogModel {name: $model_class})
+                    MERGE (cat:CatalogModel {tenant_id: $catalog_tenant, name: $model_class})
                     MERGE (comp)-[:REFERS_TO_MODEL]->(cat)
                     """,
-                    **_cm_params,
-                ))
+                        **_cm_params,
+                    )
+                )
 
             # ── ProposedModel + ProposedField nodes (when no model matched) ───
-            if (
-                decision.matched_model_class is None
-                and decision.proposed_schema_name is not None
-            ):
+            if decision.matched_model_class is None and decision.proposed_schema_name is not None:
                 pm_uid = _make_uid(full_node_id, "proposed_model")
                 await session.run(
                     """
@@ -793,10 +978,7 @@ class Neo4jAnnotationOps(AnnotationOps):
                     )
 
             # ── SupplementaryField nodes (when a model matched and gaps exist) ─
-            if (
-                decision.matched_model_class is not None
-                and decision.supplementary_fields
-            ):
+            if decision.matched_model_class is not None and decision.supplementary_fields:
                 for sf in decision.supplementary_fields:
                     s_uid = _make_uid(full_node_id, "supplementary_field", sf.field_name)
                     await session.run(
@@ -843,6 +1025,7 @@ class Neo4jAnnotationOps(AnnotationOps):
         *,
         tenant_id: str | None,
         doc_path: str,
+        catalog_tenant_id: str,
     ) -> int:
         """
         Assign a manual ModelDecision with the given model class to all StructureNodes
@@ -866,12 +1049,16 @@ class Neo4jAnnotationOps(AnnotationOps):
         tenant_id, doc_path:
             Select the ``latest`` :Document to annotate: *tenant_id*'s (``None`` =
             public) document at *doc_path*.
+        catalog_tenant_id:
+            Tenant of the catalog node of *matched_model_class*: ``'__global__'`` or the
+            document's own tenant.
 
         Returns
         -------
         int
             Number of StructureNodes updated. Returns 0 if no qualifying nodes are found.
         """
+        catalog_tenant_id = checked_data_link(catalog_tenant_id, tenant_key(tenant_id))
         timestamp = datetime.now(UTC).isoformat()
         cfg = get_config()
         driver = _driver.get_async_driver()
@@ -946,11 +1133,12 @@ class Neo4jAnnotationOps(AnnotationOps):
                 await session.run(
                     """
                     MATCH (md:ModelDecision {uid: $decision_uid})
-                    MERGE (cm:CatalogModel {name: $model_name})
+                    MERGE (cm:CatalogModel {tenant_id: $catalog_tenant, name: $model_name})
                     MERGE (md)-[:MATCHED_MODEL]->(cm)
                     """,
                     decision_uid=decision_uid,
                     model_name=matched_model_class,
+                    catalog_tenant=catalog_tenant_id,
                 )
 
         log.info(

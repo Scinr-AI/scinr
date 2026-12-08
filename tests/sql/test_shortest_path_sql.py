@@ -20,6 +20,7 @@ from scinr.newton.navigation.models import NodeSelector
 from scinr.newton.navigation.sql.navigator import SqlGraphNavigator
 from scinr.newton.sql import tables as T
 from scinr.newton.sql.engine import get_sync_engine
+from scinr.newton.sql.keys import encode_key
 from scinr.newton.sql.schema import ensure_schema
 from scinr.newton.utils.tenancy import PUBLIC_TENANT
 from tests.sql._shortest_oracle import old_shortest_path
@@ -50,6 +51,13 @@ def _edge(rel_type: str, src: tuple[str, str], dst: tuple[str, str], tenant: str
     return row
 
 
+GLOBAL = "__global__"
+
+
+def _model_key(name: str) -> str:
+    return encode_key("CatalogModel", {"tenant_id": GLOBAL, "name": name})
+
+
 def _write(decisions: list[dict], models: list[str], edges: list[dict], catalog: list[dict]):
     ensure_schema()
     with get_sync_engine().begin() as connection:
@@ -58,7 +66,11 @@ def _write(decisions: list[dict], models: list[str], edges: list[dict], catalog:
         connection.execute(sa.insert(T.model_decisions), decisions)
         if models:
             connection.execute(
-                sa.insert(T.catalog_models), [{"name": m, "props": {}} for m in models]
+                sa.insert(T.catalog_models),
+                [
+                    {"_key": _model_key(m), "tenant_id": GLOBAL, "name": m, "props": {}}
+                    for m in models
+                ],
             )
         if edges:
             connection.execute(sa.insert(T.edges), edges)
@@ -93,10 +105,22 @@ def _random_graph(rng: random.Random) -> tuple[list[str], list[str]]:
     for model in models:
         for uid in rng.sample(uids, rng.randint(1, 3)):
             edges.append(
-                _edge("MATCHED_MODEL", ("ModelDecision", uid), ("CatalogModel", model), owner[uid])
+                _edge(
+                    "MATCHED_MODEL",
+                    ("ModelDecision", uid),
+                    ("CatalogModel", _model_key(model)),
+                    owner[uid],
+                )
             )
     catalog = (
-        [_edge("HAS_FIELD", ("CatalogModel", "M"), ("CatalogModel", "M1"), None)]
+        [
+            _edge(
+                "HAS_FIELD",
+                ("CatalogModel", _model_key("M")),
+                ("CatalogModel", _model_key("M1")),
+                GLOBAL,
+            )
+        ]
         if len(models) == 2
         else []
     )
@@ -186,8 +210,8 @@ async def test_inner_nodes_stay_inside_the_tenant(nav) -> None:
     edges += [
         _edge("R", ("ModelDecision", "s"), ("ModelDecision", "x"), "a"),
         _edge("R", ("ModelDecision", "x"), ("ModelDecision", "g"), "b"),
-        _edge("MATCHED_MODEL", ("ModelDecision", "s"), ("CatalogModel", "M"), "a"),
-        _edge("MATCHED_MODEL", ("ModelDecision", "x"), ("CatalogModel", "M"), "b"),
+        _edge("MATCHED_MODEL", ("ModelDecision", "s"), ("CatalogModel", _model_key("M")), "a"),
+        _edge("MATCHED_MODEL", ("ModelDecision", "x"), ("CatalogModel", _model_key("M")), "b"),
     ]
     _write(decisions, ["M"], edges, [])
     s = NodeSelector(type="ModelDecision", key="uid", value="s")

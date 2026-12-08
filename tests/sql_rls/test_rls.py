@@ -64,7 +64,7 @@ def test_setup_is_idempotent(rls_db) -> None:
         rls_db.admin_url, enable_rls=True, runtime_role=rls_db.role_a.name, schema=rls_db.schema
     )
     assert first == second
-    assert first.rls_enabled and first.rls_version == 1 and first.version >= 2
+    assert first.rls_enabled and first.rls_version == 2 and first.version >= 3
 
 
 def test_setup_without_enable_rls_does_not_turn_it_off(rls_db, caplog) -> None:
@@ -238,8 +238,10 @@ def test_grant_again_changes_the_write_flag(rls_db) -> None:
 
 
 async def test_catalog_is_shared(rls_db, store_as, navigator_as) -> None:
+    """The global catalog is written and read by every role, with no tenant grant at all (the
+    catalog of one tenant is not: ``test_catalog_rls.py``)."""
     async with store_as(rls_db.role_a).annotation.catalog_sink() as sink:
-        await sink.merge_catalog_model("SharedModel", "visible to everybody", True)
+        await sink.merge_catalog_model("__global__", "SharedModel", "visible to everybody", True)
     names = {m.name for m in await (await navigator_as(rls_db.role_b)).list_catalog_models()}
     assert "SharedModel" in names
 

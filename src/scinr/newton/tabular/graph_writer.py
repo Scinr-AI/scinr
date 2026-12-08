@@ -50,6 +50,7 @@ from scinr.newton.tabular.rows import (
     _sanitize_rel_type,
     compute_row_normalization_keys,
 )
+from scinr.newton.utils.theme_registry import catalog_tenants_for
 from scinr.newton.utils.uid import make_uid
 
 if TYPE_CHECKING:
@@ -120,7 +121,9 @@ async def write_tabular_subgraph(
 
     store = get_graph_store()
     table_node_id = f"table_{sheet_index + 1}"
-    table_composite_id = make_structure_node_id(tenant_id, doc_path, resolved_version, table_node_id)
+    table_composite_id = make_structure_node_id(
+        tenant_id, doc_path, resolved_version, table_node_id
+    )
     headers = sheet["headers"]
 
     # Step 2: delete existing subgraph if update_mode
@@ -147,7 +150,14 @@ async def write_tabular_subgraph(
         logger.info("write_tabular_subgraph: Table node created: %s", table_composite_id)
 
         # Step 4: write ModelDecision on the Table (full subgraph via write_annotation)
-        await store.annotation.write_annotation(table_composite_id, decision, document_name)
+        classes = [decision.matched_model_class] if decision.matched_model_class else []
+        classes += [cm.model_class for cm in decision.complementary_models]
+        await store.annotation.write_annotation(
+            table_composite_id,
+            decision,
+            document_name,
+            catalog_tenants=catalog_tenants_for(classes),
+        )
 
         # Step 5: compute ModelDecision UID for linking Row nodes
         decision_uid = make_uid(
@@ -552,9 +562,7 @@ async def _write_tabular_with_normalization(
             row_indices=list(range(batch_start, batch_start + len(batch))),
         )
         rows_written += len(batch)
-        logger.debug(
-            "tabular: wrote rows %d-%d with normalization", batch_start + 1, rows_written
-        )
+        logger.debug("tabular: wrote rows %d-%d with normalization", batch_start + 1, rows_written)
 
     return rows_written
 

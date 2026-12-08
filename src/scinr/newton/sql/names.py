@@ -64,13 +64,13 @@ KEY_COLUMN: dict[str, str] = {
     "ModelInstance": "uid",
     "LabeledEntity": "uid",
     "Entity": "uid",
-    "CatalogModel": "name",
+    "CatalogModel": "_key",
     "ModelField": "_key",
-    "EntityLabel": "label",
-    "Theme": "path",
+    "EntityLabel": "_key",
+    "Theme": "_key",
 }
 
-#: Labels of the global catalog (no tenant, relationships live in ``catalog_edges``).
+#: Labels of the catalog (global or of one tenant; relationships live in ``catalog_edges``).
 CATALOG_LABELS: frozenset[str] = frozenset(CATALOG_KEY_FIELDS)
 
 #: Node tables owned by one document (they carry ``_document_key``), ``documents`` included.
@@ -89,7 +89,7 @@ PER_DOCUMENT_TABLES: tuple[str, ...] = (
 #: Node tables deduplicated by content inside a tenant (list provenance columns).
 DEDUP_TABLES: tuple[str, ...] = ("model_instances", "labeled_entities", "entities")
 
-#: Global catalog node tables.
+#: Catalog node tables.
 CATALOG_TABLES: tuple[str, ...] = tuple(LABEL_TABLE[label] for label in CATALOG_KEY_FIELDS)
 
 #: Relationship type -> properties that are part of the ``MERGE`` pattern of the relationship

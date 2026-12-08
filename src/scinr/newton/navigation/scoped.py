@@ -36,8 +36,9 @@ def _as_set(value: str | Sequence[str]) -> set[str]:
 class ScopedNavigator:
     """Duck-typed :class:`~scinr.newton.navigation.GraphNavigator` with a fixed scope.
 
-    Scope-aware methods get the view's filters filled in; catalogue methods
-    (which take no scope) are passed through. ``execute_raw`` /
+    Scope-aware methods get the view's filters filled in, the catalogue ones too (they read the
+    global catalog and the one of the view's tenant); the methods that take no scope are passed
+    through. ``execute_raw`` /
     ``execute_raw_one`` / ``execute_cypher`` are refused: raw queries cannot be scoped.
     """
 
