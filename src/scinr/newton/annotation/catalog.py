@@ -91,10 +91,28 @@ def _extract_model_refs(annotation: object) -> list[tuple[type, bool]]:
     return []
 
 
+def _warn_homonyms(first: type, second: type) -> None:
+    """Log two different classes that share a name: the catalog keeps one node per name."""
+    log.warning(
+        "ensure_catalog_models: homonymous model classes %r (%s.%s) and %r (%s.%s) share the "
+        "name %r; the catalog holds one node per name, so only one of them is written. "
+        "Rename one of them.",
+        first.__name__,
+        first.__module__,
+        first.__qualname__,
+        second.__name__,
+        second.__module__,
+        second.__qualname__,
+        first.__name__,
+    )
+
+
 def _collect_all_model_classes(seed_classes: dict[str, type]) -> dict[str, type]:
     """
     BFS discovery of all Pydantic BaseModel subclasses reachable from seed_classes
     via their model fields. Returns the complete set including seeds.
+
+    Two different classes with one name are reported in the log (behaviour unchanged).
     """
     all_models: dict[str, type] = dict(seed_classes)
     queue: list[type] = list(seed_classes.values())
@@ -109,6 +127,8 @@ def _collect_all_model_classes(seed_classes: dict[str, type]) -> dict[str, type]
                 if name not in all_models:
                     all_models[name] = ref_cls
                     queue.append(ref_cls)
+                elif all_models[name] is not ref_cls:
+                    _warn_homonyms(all_models[name], ref_cls)
 
     return all_models
 
@@ -265,6 +285,8 @@ async def ensure_catalog_models(registry: ThemeRegistry, sink: CatalogSink) -> N
     for theme_node in registry._themes.values():
         for cls in theme_node.models:
             selectable_names.add(cls.__name__)
+            if cls.__name__ in seed_classes and seed_classes[cls.__name__] is not cls:
+                _warn_homonyms(seed_classes[cls.__name__], cls)
             seed_classes[cls.__name__] = cls
 
     # ── 2. Recursively discover every referenced Pydantic model via BFS ───────

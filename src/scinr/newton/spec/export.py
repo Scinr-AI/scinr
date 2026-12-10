@@ -23,6 +23,7 @@ from pydantic_core import PydanticUndefined
 from scinr.newton.exceptions import SpecError, SpecFormatError
 from scinr.newton.spec._classes import (
     is_post_model_validator,
+    is_post_record_validator,
     own_annotation_names,
     own_class_vars,
     own_members,
@@ -38,7 +39,7 @@ from scinr.newton.spec._document import (
 from scinr.newton.spec.bases import find_model_base_by_class
 from scinr.newton.spec.io import load_theme_spec
 from scinr.newton.spec.models import ThemeSpec
-from scinr.newton.spec.post import post_steps_of
+from scinr.newton.spec.post import post_steps_of, record_steps_of
 from scinr.newton.spec.types import ListOf, LiteralOf, Named, Optional_, Prim, TypeExpr, format_type
 
 if TYPE_CHECKING:
@@ -104,7 +105,8 @@ class _Exporter:
         if owner is None or owner == self.node.path:
             raise SpecError(
                 f"{cls.__module__}.{cls.__qualname__} belongs to no theme, so it cannot be "
-                f"referenced from theme {self.node.path!r}."
+                f"referenced from theme {self.node.path!r}. Translate the package as a bundle "
+                f"so that shared modules become support themes."
             )
         self.depends_on.add(owner)
         return cls.__name__
@@ -277,29 +279,46 @@ class _Exporter:
 
     def model(self, cls: type) -> dict[str, Any]:
         for name, member in own_members(cls).items():
-            if not is_post_model_validator(name, member):
+            if not (
+                is_post_model_validator(name, member) or is_post_record_validator(name, member)
+            ):
                 raise SpecError(f"methods are not supported: {cls.__name__}.{name}")
         bases = [b for b in cls.__bases__ if b is not typing.Generic]
-        if len(bases) != 1:
-            raise SpecError(f"{cls.__name__} has several base classes; only one is supported.")
-        parent = bases[0]
         base: str | None = None
-        extends: str | None = None
-        profile = find_model_base_by_class(parent)
-        if profile is not None:
-            base = profile.name
-        elif (
-            isinstance(parent, type)
-            and issubclass(parent, BaseModel)
-            and parent is not BaseModel
-            and (self._is_ours(parent) or self.owner_of(parent) not in (None, self.node.path))
-        ):
-            extends = self._reference(parent)
+        parents: list[str] = []
+        for parent in bases:
+            profile = find_model_base_by_class(parent)
+            if profile is not None:
+                if profile.name == "plain" and len(bases) > 1:
+                    continue  # next to a parent it adds nothing
+                if base is not None:
+                    raise SpecError(
+                        f"{cls.__name__} has several base profiles; only one is supported."
+                    )
+                base = profile.name
+            elif (
+                isinstance(parent, type)
+                and issubclass(parent, BaseModel)
+                and parent is not BaseModel
+                and (self._is_ours(parent) or self.owner_of(parent) not in (None, self.node.path))
+            ):
+                parents.append(self._reference(parent))
+            elif parent is BaseModel and len(bases) > 1:
+                continue
+            else:
+                raise SpecError(
+                    f"{cls.__name__} has an unregistered base class "
+                    f"{parent.__module__}.{parent.__qualname__} (register it with "
+                    "register_model_base)."
+                )
+        extends: str | list[str] | None
+        if not parents:
+            extends = None
+        elif base is None and len(parents) == 1:
+            extends = parents[0]
+            base = None
         else:
-            raise SpecError(
-                f"{cls.__name__} has an unregistered base class "
-                f"{parent.__module__}.{parent.__qualname__} (register it with register_model_base)."
-            )
+            extends = parents
         fields = {
             name: self.field(cls, name)
             for name in own_annotation_names(cls)
@@ -311,6 +330,7 @@ class _Exporter:
             doc=cls.__dict__.get("__doc__"),
             metadata=copy.deepcopy(own_class_vars(cls)),
             fields=fields,
+            post=copy.deepcopy(record_steps_of(cls)),
         )
 
 
@@ -356,6 +376,7 @@ def export_theme_spec(
         enums=enums,
         models=models,
         selectable=[cls.__name__ for cls in node.models],
+        role=node.role,
     )
     try:
         return load_theme_spec(document)

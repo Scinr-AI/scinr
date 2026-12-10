@@ -71,6 +71,11 @@ class DryRunResult(BaseModel):
 
 def _check_request(theme_path: str, page_count: int, model: str | None, max_pages: int) -> None:
     registry = get_theme_registry()
+    if theme_path in registry.support_theme_paths():
+        raise ConfigurationError(
+            f"Theme {theme_path!r} is a support theme: it has no selectable models. "
+            f"Test a theme that uses it."
+        )
     if theme_path not in registry.get_all_theme_paths():
         raise ConfigurationError(f"Unknown theme {theme_path!r}")
     if not 1 <= page_count <= max_pages:

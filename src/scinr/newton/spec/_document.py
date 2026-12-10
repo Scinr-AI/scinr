@@ -35,14 +35,17 @@ def field_document(
 def model_document(
     *,
     base: str | None,
-    extends: str | None,
+    extends: str | list[str] | None,
     doc: str | None,
     metadata: dict[str, Any],
     fields: dict[str, dict[str, Any]],
+    post: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     document: dict[str, Any] = {}
     if extends is not None:
         document["extends"] = extends
+        if isinstance(extends, list) and base is not None:
+            document["base"] = base  # several parents and a profile
     else:
         document["base"] = base
     if doc is not None:
@@ -51,6 +54,8 @@ def model_document(
         document["metadata"] = metadata
     if fields:
         document["fields"] = fields
+    if post:
+        document["post"] = post
     return document
 
 
@@ -67,10 +72,14 @@ def theme_document(
     enums: dict[str, list[str] | dict[str, Any]],
     models: dict[str, dict[str, Any]],
     selectable: list[str],
+    role: str = "selectable",
 ) -> dict[str, Any]:
+    theme: dict[str, Any] = {"path": path, "description": description, "depends_on": depends_on}
+    if role == "support":
+        theme["role"] = role  # written only for support themes: other documents keep their hash
     return {
         "spec_version": SPEC_VERSION,
-        "theme": {"path": path, "description": description, "depends_on": depends_on},
+        "theme": theme,
         "enums": enums,
         "models": models,
         "selectable": selectable,

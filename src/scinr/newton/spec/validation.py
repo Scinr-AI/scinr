@@ -31,6 +31,7 @@ from scinr.newton.spec.post import (
     PostCycleError,
     _ClearIfEmptyArgs,
     check_post_steps,
+    check_record_steps,
     clear_if_empty_order,
 )
 from scinr.newton.spec.types import (
@@ -190,41 +191,37 @@ class _Validator:
             self._types[key] = parsed
         return self._types[key]
 
-    def _resolve(self, name: str) -> _Resolved:
+    def _resolve(self, name: str, stack: tuple[str, ...] = ()) -> _Resolved:
         if name in self._resolved:
             return self._resolved[name]
-        chain: list[ModelSpec] = []
-        seen: list[str] = []
-        external: tuple[str, ...] = ()
-        base: str | None = None
-        base_known = True
+        model = self.models[name]
+        parents = model.parents()
         complete = True
-        current = name
-        while True:
-            seen.append(current)
-            model = self.models[current]
-            chain.append(model)
-            parent = model.extends
-            if parent is None:
-                base = model.base
-                break
-            if parent in seen:
-                complete = base_known = False
-                break
-            if parent in self.models:
-                current = parent
-                continue
-            if parent in self.dep_models:
-                external = self.dep_models[parent]
-            else:
-                complete = False
-            base_known = False
-            break
-        fields: dict[str, FieldSpec | None] = dict.fromkeys(external)
+        base_known = True
+        fields: dict[str, FieldSpec | None] = {}
         metadata: dict[str, Any] = {}
-        for model in reversed(chain):
-            fields.update(model.fields)
-            metadata.update(model.metadata)
+        parent_base: str | None = None
+        # the first parent is the most specific: it is applied last so its fields win
+        for parent in reversed(parents):
+            if parent == name or parent in stack:
+                complete = base_known = False
+            elif parent in self.models:
+                resolved_parent = self._resolve(parent, (*stack, name))
+                fields.update(resolved_parent.fields)
+                metadata.update(resolved_parent.metadata)
+                complete = complete and resolved_parent.complete
+                base_known = base_known and resolved_parent.base_known
+                parent_base = resolved_parent.base
+            elif parent in self.dep_models:
+                fields.update(dict.fromkeys(self.dep_models[parent]))
+                base_known = False
+            else:
+                complete = base_known = False
+        fields.update(model.fields)
+        metadata.update(model.metadata)
+        if model.base not in (None, "plain"):
+            complete = False  # a profile brings fields (and code) this validator cannot see
+        base = model.base if (model.base is not None or not parents) else parent_base
         resolved = _Resolved(fields, metadata, base, base_known, complete)
         self._resolved[name] = resolved
         return resolved
@@ -255,7 +252,7 @@ class _Validator:
         self._check_selectable()
         self._check_depth()
         self._check_reachability()
-        if not any(
+        if self.spec.theme.role != "support" and not any(
             field.graph and field.graph.entity_label
             for model in self.models.values()
             for field in model.fields.values()
@@ -408,8 +405,6 @@ class _Validator:
                 f"{name!r} is already used by a model or enum of another theme.",
                 path,
             )
-        if "post" in model.model_fields_set:
-            self.add("post_not_supported", "The post key of a model is reserved.", f"{path}.post")
         if model.doc is None:
             self.warn("missing_description", f"Model {name!r} has no doc.", f"{path}.doc")
         if len(model.fields) > self.limits.max_fields_per_model:
@@ -424,49 +419,155 @@ class _Validator:
         for field_name, field in model.fields.items():
             self._check_field(name, field_name, field, resolved)
         self._check_post_cycles(name, resolved)
+        if model.post:
+            self._check_record_post(model, resolved, path)
+
+    def _enum_values(self) -> dict[str, tuple[str, ...]]:
+        return {name: tuple(spec.values) for name, spec in self.enums.items()}
+
+    def _check_record_post(self, model: ModelSpec, resolved: _Resolved, path: str) -> None:
+        fields: dict[str, Any] | None = None
+        if resolved.complete:
+            fields = {
+                field_name: self._type_of_field(field) if field is not None else None
+                for field_name, field in resolved.fields.items()
+            }
+        problems = check_record_steps(
+            model.post or [],
+            fields,
+            enum_names=set(self.enums) | self.all_enums,
+            enum_values=self._enum_values(),
+        )
+        for index, code, message in problems:
+            post_path = f"{path}.post"
+            self.add(code, message, post_path if index is None else f"{post_path}.{index}")
+
+    def _type_of_field(self, field: FieldSpec) -> TypeExpr | None:
+        if not isinstance(field.type, str):
+            return None
+        try:
+            return parse_type(field.type)
+        except TypeSyntaxError:
+            return None
 
     def _check_inheritance(self, name: str, model: ModelSpec, path: str) -> _Resolved:
-        if (model.base is None) == (model.extends is None):
+        parents = model.parents()
+        is_list = isinstance(model.extends, list)
+        if is_list and not parents:
+            self.add(
+                "base_and_extends", f"Model {name!r} extends an empty list.", f"{path}.extends"
+            )
+        elif model.extends is None and model.base is None:
             self.add(
                 "base_and_extends",
                 f"Model {name!r} must declare exactly one of base and extends.",
                 path,
             )
-        if model.extends is not None:
-            parent = model.extends
+        elif model.extends is not None and model.base is not None and not is_list:
+            self.add(
+                "base_and_extends",
+                f"Model {name!r} declares base and extends; base can only accompany a list of "
+                "parents in extends.",
+                path,
+            )
+        for index, parent in enumerate(parents):
+            where = f"{path}.extends[{index}]" if is_list else f"{path}.extends"
             if parent not in self.models and parent not in self.dep_models:
                 if parent in self.all_models:
                     self.add(
                         "reference_not_in_depends_on",
                         f"Model {parent!r} belongs to a theme that is not in depends_on.",
-                        f"{path}.extends",
+                        where,
                     )
                 else:
-                    self.add(
-                        "unknown_extends", f"Model {parent!r} does not exist.", f"{path}.extends"
-                    )
-            elif parent in self.models and self._extends_cycle_starts_at(name):
+                    self.add("unknown_extends", f"Model {parent!r} does not exist.", where)
+        if self._extends_cycle_starts_at(name):
+            self.add(
+                "extends_cycle",
+                f"Model {name!r} extends itself through {', '.join(map(repr, parents))}.",
+                f"{path}.extends",
+            )
+        elif len(parents) + (1 if model.base is not None and is_list else 0) > 1:
+            if self._mro(name) is None:
                 self.add(
-                    "extends_cycle",
-                    f"Model {name!r} extends itself through {parent!r}.",
+                    "invalid_mro",
+                    f"The parents of model {name!r} cannot be put in a consistent order.",
                     f"{path}.extends",
                 )
-        elif model.base is not None and model.base not in self.bases:
+        if model.base is not None and model.base not in self.bases:
             self.add("unknown_base", f"Base profile {model.base!r} does not exist.", f"{path}.base")
         return self._resolve(name)
 
     def _extends_cycle_starts_at(self, name: str) -> bool:
         """True when ``name`` is in a cycle of ``extends`` and is its first model in the document."""
-        chain = [name]
-        current = self.models[name].extends
-        while current in self.models:
-            if current == name:
-                return min(chain, key=list(self.models).index) == name
-            if current in chain:
-                return False
-            chain.append(current)
-            current = self.models[current].extends
+        reach: set[str] = set()
+        pending = [p for p in self.models[name].parents() if p in self.models]
+        while pending:
+            current = pending.pop()
+            if current in reach:
+                continue
+            reach.add(current)
+            pending.extend(p for p in self.models[current].parents() if p in self.models)
+        if name not in reach:
+            return False
+        order = list(self.models)
+        members = [m for m in reach if self._reaches(m, name)] + [name]
+        return min(members, key=order.index) == name
+
+    def _reaches(self, start: str, target: str) -> bool:
+        seen: set[str] = set()
+        pending = [start]
+        while pending:
+            current = pending.pop()
+            if current == target:
+                return True
+            if current in seen or current not in self.models:
+                continue
+            seen.add(current)
+            pending.extend(self.models[current].parents())
         return False
+
+    def _mro(self, name: str) -> list[str] | None:
+        """C3 linearisation of a model; a profile counts as one parent. None: no consistent order."""
+
+        def parents_of(node: str) -> list[str]:
+            if node not in self.models:
+                return []
+            model = self.models[node]
+            found = model.parents()
+            if isinstance(model.extends, list) and model.base is not None:
+                found = [*found, f"profile:{model.base}"]
+            return found
+
+        def merge(sequences: list[list[str]]) -> list[str] | None:
+            result: list[str] = []
+            sequences = [s for s in sequences if s]
+            while sequences:
+                for sequence in sequences:
+                    head = sequence[0]
+                    if not any(head in other[1:] for other in sequences):
+                        break
+                else:
+                    return None
+                result.append(head)
+                sequences = [s[1:] if s[0] == head else s for s in sequences]
+                sequences = [s for s in sequences if s]
+            return result
+
+        def linear(node: str, stack: tuple[str, ...]) -> list[str] | None:
+            if node in stack:
+                return None
+            parents = parents_of(node)
+            parts: list[list[str]] = []
+            for parent in parents:
+                one = linear(parent, (*stack, node))
+                if one is None:
+                    return None
+                parts.append(one)
+            merged = merge([*parts, parents])
+            return None if merged is None else [node, *merged]
+
+        return linear(name, ())
 
     def _check_metadata(self, name: str, model: ModelSpec, resolved: _Resolved, path: str) -> None:
         for key in model.metadata:
@@ -625,12 +726,16 @@ class _Validator:
         for index, rel in enumerate(graph.instance_relationships or []):
             rel_path = f"{graph_path}.instance_relationships.{index}"
             known, target_fields = self._target_fields(rel.target_model)
-            if rel.target_model in self.all_models and not (
+            # A model of a visible theme that is not in depends_on: the relationship is resolved by
+            # name when documents are ingested (graph_mapper only uses the name), so it is allowed.
+            by_name = rel.target_model in self.all_models and not (
                 rel.target_model in self.models or rel.target_model in self.dep_models
-            ):
-                self.add(
-                    "reference_not_in_depends_on",
-                    f"Model {rel.target_model!r} belongs to a theme that is not in depends_on.",
+            )
+            if by_name:
+                self.warn(
+                    "graph_reference_by_name",
+                    f"Model {rel.target_model!r} belongs to a theme that is not in depends_on: the "
+                    "relationship is resolved by name when documents are ingested.",
                     f"{rel_path}.target_model",
                 )
             if not known:
@@ -652,6 +757,7 @@ class _Validator:
                         "graph_unknown_field",
                         f"Field {target!r} does not exist in model {rel.target_model!r}.",
                         join_path,
+                        "warning" if by_name else "error",
                     )
             self._check_rel_type(rel.rel_type, f"{rel_path}.rel_type")
         sources = graph.normalization_source_fields
@@ -736,6 +842,7 @@ class _Validator:
             steps,
             expr,
             enum_names=set(self.enums) | self.all_enums,
+            enum_values=self._enum_values(),
             field_name=name,
             model_fields=set(resolved.fields) if resolved.complete else None,
         )
@@ -799,10 +906,27 @@ class _Validator:
     # --- selectable and reachability ----------------------------------------------------
 
     def _check_selectable(self) -> None:
+        if self.spec.theme.role == "support":
+            if self.spec.selectable:
+                self.add(
+                    "support_has_selectable",
+                    "A support theme cannot have selectable models; list them in the themes "
+                    "that use it.",
+                    "selectable",
+                )
+            return
         if not self.spec.selectable:
             self.add("selectable_empty", "At least one model must be selectable.", "selectable")
         for index, name in enumerate(self.spec.selectable):
-            if name not in self.models:
+            if name in self.models or name in self.dep_models:
+                continue  # own model, or re-exported from a dependency
+            if name in self.all_models:
+                self.add(
+                    "reference_not_in_depends_on",
+                    f"Model {name!r} belongs to a theme that is not listed in depends_on.",
+                    f"selectable.{index}",
+                )
+            else:
                 self.add(
                     "unknown_selectable",
                     f"Model {name!r} is not defined in this theme.",
@@ -810,6 +934,8 @@ class _Validator:
                 )
 
     def _check_reachability(self) -> None:
+        if self.spec.theme.role == "support":
+            return  # every model of a support theme is there to be used by other themes
         reached: set[str] = set()
         pending = [n for n in self.spec.selectable if n in self.models]
         while pending:
@@ -818,9 +944,7 @@ class _Validator:
                 continue
             reached.add(name)
             pending.extend(self._model_edges(name))
-            parent = self.models[name].extends
-            if parent in self.models:
-                pending.append(parent)  # type: ignore[arg-type]
+            pending.extend(p for p in self.models[name].parents() if p in self.models)
         for name in self.models:
             if name not in reached:
                 self.warn(
@@ -878,7 +1002,11 @@ def _enums_in(annotation: Any, found: set[str]) -> None:
 
 
 def available_themes_from_classes(
-    path: str, classes: Iterable[type[BaseModel]], *, depends_on: Iterable[str] = ()
+    path: str,
+    classes: Iterable[type[BaseModel]],
+    *,
+    depends_on: Iterable[str] = (),
+    extra_enums: Iterable[str] = (),
 ) -> AvailableTheme:
     """
     Describe a loaded theme for :func:`validate_theme_spec`.
@@ -887,16 +1015,57 @@ def available_themes_from_classes(
         path: The theme path.
         classes: Every model class of the theme, not only the selectable ones.
         depends_on: The paths of the themes it depends on.
+        extra_enums: Names of enums the theme defines even if none of its models uses them.
 
     Returns:
         The models with their field names and the enums used in their annotations.
     """
     models: dict[str, tuple[str, ...]] = {}
-    enums: set[str] = set()
+    enums: set[str] = set(extra_enums)
     for cls in classes:
         models[cls.__name__] = tuple(cls.model_fields)
         for field in cls.model_fields.values():
             _enums_in(field.annotation, enums)
     return AvailableTheme(
         path=path, models=models, enums=tuple(sorted(enums)), depends_on=tuple(depends_on)
+    )
+
+
+def _models_of_spec(
+    spec: ThemeSpec, external: Mapping[str, tuple[str, ...]]
+) -> dict[str, tuple[str, ...]]:
+    models = spec.models
+
+    def names(name: str, seen: frozenset[str]) -> tuple[str, ...]:
+        model = models.get(name)
+        if model is None or name in seen:
+            return tuple(external.get(name, ()))
+        inherited: tuple[str, ...] = ()
+        for parent in reversed(model.parents()):  # the first parent is applied last
+            inherited += tuple(n for n in names(parent, seen | {name}) if n not in inherited)
+        own = tuple(key for key in model.fields if key not in inherited)
+        return inherited + own
+
+    return {name: names(name, frozenset()) for name in models}
+
+
+def available_theme_from_spec(
+    spec: ThemeSpec, others: Mapping[str, AvailableTheme]
+) -> AvailableTheme:
+    """
+    Describe a theme that is not loaded (a draft, a theme of a bundle) for the themes that use it.
+
+    Each model comes with its field names, the inherited ones first: ``extends`` is followed
+    inside the theme, and a parent in another theme gives its names through ``others``.
+    Models that ``selectable`` re-exports from a dependency are not part of this theme.
+    """
+    external: dict[str, tuple[str, ...]] = {}
+    for dependency in spec.theme.depends_on:
+        if dependency in others:
+            external.update(others[dependency].models)
+    return AvailableTheme(
+        path=spec.theme.path,
+        models=_models_of_spec(spec, external),
+        enums=tuple(spec.enums),
+        depends_on=tuple(spec.theme.depends_on),
     )

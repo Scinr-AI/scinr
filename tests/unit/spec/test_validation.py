@@ -524,13 +524,42 @@ def test_join_via_target_in_other_available_theme():
     assert "graph_unknown_field" in codes(run(data, available_themes=deps))
 
 
-def test_target_model_not_in_depends_on():
+def test_target_model_not_in_depends_on_is_a_reference_by_name():
     deps = {"dep": theme(models={"Remote": ("id",)})}
     issues = run(instance_rel({"extra": "id"}, "Remote"), available_themes=deps)
-    issue = find(issues, "reference_not_in_depends_on")
-    assert issue.severity == "error"
+    issue = find(issues, "graph_reference_by_name")
+    assert issue.severity == "warning"
     assert issue.path.endswith("instance_relationships.0.target_model")
+    assert "Remote" in issue.message
+    assert "reference_not_in_depends_on" not in codes(issues)
     assert "unknown_target_model" not in codes(issues)
+    assert not has_errors(issues)
+
+
+def test_join_via_target_missing_in_a_reference_by_name_is_a_warning():
+    deps = {"dep": theme(models={"Remote": ("id",)})}
+    issues = run(instance_rel({"extra": "nope"}, "Remote"), available_themes=deps)
+    issue = find(issues, "graph_unknown_field")
+    assert issue.severity == "warning"
+    assert issue.path.endswith("join_via.extra")
+    assert not has_errors(issues)
+
+
+def test_join_via_target_missing_inside_depends_on_is_still_an_error():
+    deps = {"dep": theme(models={"Remote": ("id",)})}
+    data = instance_rel({"extra": "nope"}, "Remote")
+    data["theme"]["depends_on"] = ["dep"]
+    issue = find(run(data, available_themes=deps), "graph_unknown_field")
+    assert issue.severity == "error"
+
+
+def test_join_via_source_missing_in_a_reference_by_name_is_still_an_error():
+    deps = {"dep": theme(models={"Remote": ("id",)})}
+    issue = find(
+        run(instance_rel({"ghost": "id"}, "Remote"), available_themes=deps), "graph_unknown_field"
+    )
+    assert issue.severity == "error"
+    assert issue.path.endswith("join_via.ghost")
 
 
 def test_unknown_target_model_is_a_warning():
@@ -718,11 +747,13 @@ def post_field(type_, steps, **extra) -> dict:
     return with_field(type=type_, post=steps, **extra)
 
 
-def test_post_in_model_is_reserved_even_if_null():
+def test_post_in_model_is_a_list_of_record_steps():
     data = edit(make(), ["models", "A", "post"], None)
-    assert find(run(data), "post_not_supported").path == "models.A.post"
+    assert "post_not_supported" not in codes(run(data))
     data = edit(make(), ["models", "A", "post"], [{"fn": "trim"}])
-    assert "post_not_supported" in codes(run(data))
+    assert find(run(data), "post_wrong_level").path == "models.A.post.0"
+    data = edit(make(), ["models", "A", "post"], [{"fn": "nope"}])
+    assert find(run(data), "unknown_post_function").path == "models.A.post.0"
 
 
 def test_valid_post_chain():
@@ -1010,3 +1041,14 @@ def test_available_themes_from_classes():
 def test_available_themes_from_classes_empty():
     info = available_themes_from_classes("t", [])
     assert info.models == {} and info.enums == () and info.depends_on == ()
+
+
+def test_normalization_source_of_a_profile_field_is_not_judged():
+    """A profile (not ``plain``) brings fields the validator cannot see: its sources are not checked."""
+    data = normalization_spec("Sub", ["name", "ghost"])
+    data["models"]["A"]["base"] = "ctd"
+    data["models"]["A"]["metadata"] = {"NTA_SECTIONS": ["x"]}
+    assert not [i for i in run(data) if i.code == "unknown_normalization_source"]
+    data["models"]["A"]["base"] = "plain"
+    data["models"]["A"].pop("metadata", None)
+    assert [i for i in run(data) if i.code == "unknown_normalization_source"]

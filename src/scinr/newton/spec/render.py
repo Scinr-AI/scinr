@@ -23,6 +23,7 @@ from scinr.newton.spec.types import (
     TypeExpr,
     format_type,
     parse_type,
+    referenced_names,
 )
 
 _INDENT = "    "
@@ -77,6 +78,11 @@ class _Renderer:
         """A name of a model or enum: local, or imported from the dependency that defines it."""
         if name in self.local:
             return name
+        self.dep_imports.setdefault(self.owner_of(name), set()).add(name)
+        return name
+
+    def owner_of(self, name: str) -> str:
+        """The dependency that defines *name*."""
         owners = [p for p in self.spec.theme.depends_on if name in self.dependencies.get(p, ())]
         if not owners and len(self.spec.theme.depends_on) == 1:
             owners = list(self.spec.theme.depends_on)
@@ -84,8 +90,7 @@ class _Renderer:
             raise SpecError(
                 f"Cannot tell which dependency defines {name!r}: pass dependencies={{path: names}}."
             )
-        self.dep_imports.setdefault(owners[0], set()).add(name)
-        return name
+        return owners[0]
 
     # -- types ------------------------------------------------------------------------
 
@@ -117,7 +122,16 @@ class _Renderer:
         self.typing.add("Annotated")
         self.scinr.add("post_validator")
         steps = [step.model_dump(exclude_unset=True) for step in field.post]
-        return f"Annotated[{text}, post_validator({_py(steps)}, {_string(field.type)})]"
+        extra = ""
+        if any(step["fn"] == "enum" for step in steps):
+            # the `enum` function needs the values of the enums the field names
+            used = {
+                n: self.spec.enums[n].values
+                for n in referenced_names(parse_type(field.type))
+                if n in self.spec.enums
+            }
+            extra = f", {_py(used)}"
+        return f"Annotated[{text}, post_validator({_py(steps)}, {_string(field.type)}{extra})]"
 
     # -- fields -----------------------------------------------------------------------
 
@@ -161,8 +175,14 @@ class _Renderer:
 
     def parent(self, model: ModelSpec) -> str:
         if model.extends is not None:
-            return self.reference(model.extends)
-        profile = model.base or "plain"
+            parents = [self.reference(p) for p in model.parents()]
+            if model.base is not None:
+                parents.append(self.profile_class(model.base))
+            return ", ".join(parents)
+        return self.profile_class(model.base or "plain")
+
+    def profile_class(self, profile: str) -> str:
+        """The class name of a base profile, imported where the file needs it."""
         if profile == "plain":
             self.pyd.add("BaseModel")
             return "BaseModel"
@@ -189,6 +209,14 @@ class _Renderer:
             if body:
                 body.append("")
             body.extend(self.field_line(f, spec) for f, spec in model.fields.items())
+        if model.post:
+            self.scinr.add("post_record_validator")
+            if body:
+                body.append("")
+            body.append(
+                f"{_INDENT}scinr_post_before = post_record_validator("
+                f"{_py([step.model_dump(exclude_unset=True) for step in model.post])})"
+            )
         if self._has_model_step(model):
             self.scinr.add("post_model_validator")
             body.append(f"{_INDENT}scinr_post_after = post_model_validator()")
@@ -206,7 +234,7 @@ class _Renderer:
     def _earlier_models(self, name: str) -> list[str]:
         """Local models that must be defined before *name*: its parent and its default factories."""
         model = self.spec.models[name]
-        needed = [model.extends] if model.extends in self.spec.models else []
+        needed = [p for p in model.parents() if p in self.spec.models]
         for field in model.fields.values():
             if field.has_default() and field.default == {} and isinstance(field.type, str):
                 expr = parse_type(field.type)
@@ -280,13 +308,31 @@ class _Renderer:
 
     def catalog_file(self) -> str:
         selectable = self.spec.selectable
+        own = [name for name in selectable if name in self.spec.models]
+        reexported: dict[str, list[str]] = {}
         for name in selectable:
             if name not in self.spec.models:
-                raise SpecError(f"Selectable model {name!r} is not defined in the theme.")
+                if name in self.spec.enums:
+                    raise SpecError(f"Selectable model {name!r} is not defined in the theme.")
+                try:
+                    owner = self.owner_of(name)
+                except SpecError:
+                    raise SpecError(
+                        f"Selectable model {name!r} is not defined in the theme."
+                    ) from None
+                reexported.setdefault(owner, []).append(name)
         lines = ["from __future__ import annotations", ""]
-        if selectable:
-            lines += [f"from .models import {', '.join(selectable)}", ""]
+        imports = []
+        if own:
+            imports.append(f"from .models import {', '.join(own)}")
+        for dep in sorted(reexported):
+            module = ".".join([_DEPENDENCY_MODULE, *dep.split("/")])
+            imports.append(f"from {module} import {', '.join(sorted(reexported[dep]))}")
+        if imports:
+            lines += [*imports, ""]
         lines.append(f"THEME_DESCRIPTION: str = {_string(self.spec.theme.description)}")
+        if self.spec.theme.role == "support":
+            lines.append('THEME_ROLE: str = "support"')
         lines.append(f"SELECTABLE_MODELS: list[type] = [{', '.join(selectable)}]")
         return "\n".join(lines) + "\n"
 

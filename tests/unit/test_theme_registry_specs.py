@@ -417,3 +417,76 @@ def test_theme_for_class_finds_a_class_of_a_subtheme(tmp_path):
     node = registry.theme_for_class("ChildOnlyModel")
     assert node is not None and node.path == "parent/child"
     assert registry.catalog_tenant_for_class("ChildOnlyModel") == "__global__"
+
+
+# --- support themes: loaded for resolution only ---------------------------------------------
+
+SUPPORT_CORE = {
+    "spec_version": 1,
+    "theme": {"path": "onto/core", "description": "Shared concepts.", "role": "support"},
+    "models": {
+        "Organization": {
+            "base": "plain",
+            "doc": "An organization.",
+            "fields": {"name": {"type": "str | None", "default": None, "description": "Name."}},
+        }
+    },
+}
+SUPPORT_CARE = {
+    "spec_version": 1,
+    "theme": {"path": "onto/care", "description": "Clinical care.", "depends_on": ["onto/core"]},
+    "models": {
+        "Visit": {
+            "base": "plain",
+            "doc": "A visit.",
+            "fields": {
+                "site": {"type": "Organization | None", "default": None, "description": "Where."}
+            },
+        }
+    },
+    "selectable": ["Visit", "Organization"],
+}
+
+
+def _configure_support(specs, **extra):
+    configure(**NEO, user_theme_specs=specs, spec_namespace="org_x", spec_tenant_id="x", **extra)
+    return get_theme_registry()
+
+
+def test_support_theme_not_offered():
+    registry = _configure_support([SUPPORT_CORE, SUPPORT_CARE])
+    assert "onto/core" not in registry.get_all_theme_paths()
+    assert "onto/core" not in registry.get_theme_list_for_prompt()
+    assert "onto/care" in registry.get_all_theme_paths()
+    assert registry.support_theme_paths() == ["onto/core"]
+
+
+def test_support_classes_resolve():
+    registry = _configure_support([SUPPORT_CORE, SUPPORT_CARE])
+    assert resolve_model_class("Organization").__name__ == "Organization"
+    assert registry.catalog_tenant_for_class("Organization") == "x"
+
+
+def test_enabled_list_ignores_support():
+    registry = _configure_support(
+        [SUPPORT_CORE, SUPPORT_CARE], enabled_user_themes=["onto/care", "onto/core"]
+    )
+    assert "onto/care" in registry.get_all_theme_paths()
+    assert "onto/core" not in registry.get_all_theme_paths()
+
+
+def test_enabled_empty_keeps_support_for_resolution():
+    registry = _configure_support([SUPPORT_CORE, SUPPORT_CARE], enabled_user_themes=[])
+    assert "onto/care" not in registry.get_all_theme_paths()
+    assert resolve_model_class("Organization").__name__ == "Organization"
+
+
+def test_name_clash_with_support_theme():
+    with pytest.raises(ConfigurationError, match="onto/core"):
+        _configure_support([SUPPORT_CORE, spec("other", "Organization")])
+
+
+def test_spec_order_independent():
+    registry = _configure_support([SUPPORT_CARE, SUPPORT_CORE])
+    assert registry.support_theme_paths() == ["onto/core"]
+    assert "onto/care" in registry.get_all_theme_paths()

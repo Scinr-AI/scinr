@@ -331,3 +331,20 @@ async def test_convert_file_to_pages_without_pages_is_a_conversion_error(
     monkeypatch.setattr(dry_run_module, "convert_single_file", fake_convert)
     with pytest.raises(ConversionError):
         await convert_file_to_pages(source)
+
+
+def test_dry_run_rejects_support_theme():
+    support = {
+        "spec_version": 1,
+        "theme": {"path": "onto/core", "description": "Shared.", "role": "support"},
+        "models": {
+            "Organization": {
+                "base": "plain",
+                "doc": "d",
+                "fields": {"name": {"type": "str | None", "default": None, "description": "n"}},
+            }
+        },
+    }
+    configure(**NEO, user_theme_specs=[support], spec_namespace="org_t", spec_tenant_id="t")
+    with pytest.raises(ConfigurationError, match="support theme"):
+        dry_run_module._check_request("onto/core", 1, None, 5)

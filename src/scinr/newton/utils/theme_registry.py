@@ -58,6 +58,10 @@ class ThemeNode:
     package: str | None = (
         None  # module name of the theme without ".catalog" (None for specifications)
     )
+    role: str = "selectable"  # "selectable" | "support"
+    enums: dict[str, type] = field(
+        default_factory=dict
+    )  # enums defined by the theme (a specification may define some no model uses)
 
     def __repr__(self) -> str:
         model_names = [m.__name__ for m in self.models]
@@ -98,6 +102,12 @@ class ThemeRegistry:
 
     A folder is a theme iff it contains a catalog.py.
     Nested theme folders (sub-themes) are supported to any depth.
+
+    Support themes (specifications with ``theme.role: support``) are not offered:
+    ``get_theme_list_for_prompt``, ``get_all_theme_paths`` and
+    ``build_theme_section_for_extraction_prompt`` do not include them and they cannot be
+    enabled. Their classes still resolve references (``get_resolution_classes``,
+    ``theme_for_class``, ``catalog_tenant_for_class``).
     """
 
     def __init__(
@@ -121,6 +131,8 @@ class ThemeRegistry:
         # their classes still resolve references (decision I-13) but are not offered.
         self._spec_paths: set[str] = set()
         self._resolution_only: dict[str, ThemeNode] = {}
+        # Support themes (role "support"): always resolution-only, never offered or enabled.
+        self._support_paths: set[str] = set()
         # Catalog tenant and version of each specification theme. They live here and not in
         # the ThemeNode because the build cache shares one node between configurations.
         self._theme_tenants: dict[str, str] = {}
@@ -139,6 +151,15 @@ class ThemeRegistry:
         self._register_specs(user_theme_specs, spec_namespace, spec_tenant_id, user_theme_versions)
 
         if enabled_user_themes is not None:
+            ignored = [t for t in enabled_user_themes if t in self._support_paths]
+            if ignored:
+                log.warning(
+                    "Support themes are loaded only for their dependents; "
+                    "ignoring %s in enabled_user_themes",
+                    ignored,
+                )
+                # An all-support list is not "empty": the user themes stay filtered as asked.
+                enabled_user_themes = [t for t in enabled_user_themes if t not in ignored]
             self._apply_enabled_filter(enabled_user_themes, scope="user")
 
         log.info(
@@ -321,14 +342,15 @@ class ThemeRegistry:
 
         for spec in self._sort_specs(by_path):
             path = spec.theme.path
-            if path in self._themes:
+            existing = self._themes.get(path) or self._resolution_only.get(path)
+            if existing is not None:
                 raise ConfigurationError(
                     f"Theme specification '{path}' clashes with an existing theme "
-                    f"(source: {self._themes[path].source}). Rename one of them."
+                    f"(source: {existing.source}). Rename one of them."
                 )
             dependencies: dict[str, ThemeNode] = {}
             for dep_path in spec.theme.depends_on:
-                dep = self._themes.get(dep_path)
+                dep = self._themes.get(dep_path) or self._resolution_only.get(dep_path)
                 if dep is None:
                     raise ConfigurationError(
                         f"Theme '{path}' depends on '{dep_path}', which is not loaded."
@@ -336,9 +358,13 @@ class ThemeRegistry:
                 dependencies[dep_path] = dep
             self._check_name_clashes(spec)
             node = build_theme_from_spec(spec, namespace=spec_namespace, dependencies=dependencies)
-            self._themes[path] = node
-            self._user_theme_paths.add(path)
-            self._spec_paths.add(path)
+            if node.role == "support":
+                self._resolution_only[path] = node
+                self._support_paths.add(path)
+            else:
+                self._themes[path] = node
+                self._user_theme_paths.add(path)
+                self._spec_paths.add(path)
             self._theme_tenants[path] = spec_tenant_id
             version = (user_theme_versions or {}).get(path)
             if version is not None:
@@ -381,7 +407,7 @@ class ThemeRegistry:
         from scinr.newton.spec.validation import available_themes_from_classes
 
         taken: dict[str, str] = {}
-        for other_path, node in self._themes.items():
+        for other_path, node in [*self._themes.items(), *self._resolution_only.items()]:
             described = available_themes_from_classes(other_path, node.all_models)
             for name in (*described.models, *described.enums):
                 taken.setdefault(name, other_path)
@@ -879,6 +905,10 @@ class ThemeRegistry:
         for node in [*self._themes.values(), *self._resolution_only.values()]:
             classes.extend(node.all_models or node.models)
         return classes
+
+    def support_theme_paths(self) -> list[str]:
+        """The paths of the support themes (loaded for resolution only), sorted."""
+        return sorted(self._support_paths)
 
     def theme_tenant(self, path: str) -> str | None:
         """The catalog tenant of the theme at *path*; ``None`` means the global catalog.

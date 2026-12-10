@@ -530,9 +530,26 @@ def test_catalog():
     assert set(names) == {
         "trim", "case", "replace", "extract", "map", "null_if", "number", "round",
         "date", "boolean", "split", "join", "pad", "clear_if_empty",
+        "enum", "key", "slug", "unique", "first", "label_key",
+        "derive", "clear_values", "split_fields", "slug_fields",
     }  # fmt: skip
     info = get_post_function_info("clear_if_empty")
     assert info.stage == "model" and info.output_kind is None
     assert info.args_schema["properties"]["fields"]["x-scinr-widget"] == "model_fields"
     assert get_post_function_info("trim").stage == "value"
+    record = {f.name for f in list_post_functions() if f.stage == "record"}
+    assert record == {"derive", "clear_values", "split_fields", "slug_fields"}
     assert get_post_function_info("nope") is None
+
+
+def test_record_functions_declare_the_field_widgets():
+    """The editor shows a field picker for every argument that names fields of the model."""
+    expected = {
+        "derive": {"target": "model_field", "from": "model_fields"},
+        "clear_values": {"fields": "model_fields"},
+        "split_fields": {"fields": "model_fields"},
+        "slug_fields": {"fields": "model_fields"},
+    }
+    for name, widgets in expected.items():
+        properties = get_post_function_info(name).args_schema["properties"]
+        assert {k: properties[k]["x-scinr-widget"] for k in widgets} == widgets, name
