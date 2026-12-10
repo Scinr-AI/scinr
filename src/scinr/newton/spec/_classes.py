@@ -4,7 +4,7 @@ import dataclasses
 import inspect
 from typing import Any
 
-from scinr.newton.spec.post import POST_MODEL_VALIDATOR_NAME
+from scinr.newton.spec.post import POST_MODEL_VALIDATOR_NAME, POST_RECORD_VALIDATOR_NAME
 
 
 def own_annotation_names(cls: type) -> list[str]:
@@ -48,6 +48,11 @@ def own_members(cls: type) -> dict[str, Any]:
                 if name in vars(cls) and str(getattr(decorator, "cls_ref", "")).startswith(prefix):
                     members.setdefault(name, getattr(decorator, "func", None))
     return members
+
+
+def is_post_record_validator(name: str, member: Any) -> bool:
+    """True for the validator that :func:`post_record_validator` adds to a class."""
+    return name == POST_RECORD_VALIDATOR_NAME and hasattr(member, "__scinr_post_record__")
 
 
 def is_post_model_validator(name: str, member: Any) -> bool:

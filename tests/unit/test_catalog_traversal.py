@@ -63,7 +63,11 @@ class _Parent(BaseModel):
         description="the child",
         json_schema_extra={
             "instance_relationships": [
-                {"target_model": "_Child", "rel_type": "HAS_CHILD", "join_via": {"a": "b", "c": "d"}},
+                {
+                    "target_model": "_Child",
+                    "rel_type": "HAS_CHILD",
+                    "join_via": {"a": "b", "c": "d"},
+                },
                 {"target_model": "Unknown", "rel_type": "HAS_UNKNOWN", "join_via": {"a": "b"}},
                 {"target_model": "_Child", "rel_type": "lower", "join_via": {"a": "b"}},
             ]
@@ -114,12 +118,23 @@ class TestEnsureCatalogModels:
 
         assert sink.calls == [
             # CatalogModel nodes: seeds first, then the discovered models
-            ("merge_catalog_model", (G, "_Parent", "A model with a key, an entity label, a nested model and relationships.", True)),
+            (
+                "merge_catalog_model",
+                (
+                    G,
+                    "_Parent",
+                    "A model with a key, an entity label, a nested model and relationships.",
+                    True,
+                ),
+            ),
             ("merge_catalog_model", (G, "_Child", "A nested model.", False)),
             # HAS_FIELD, model by model, field by field
             ("merge_model_field", (G, "_Parent", "code", "str", "", True)),
             ("merge_model_field", (G, "_Parent", "name", "str", "", False)),
-            ("merge_model_field", (G, "_Parent", "child", f"{__name__}._Child | None", "the child", False)),
+            (
+                "merge_model_field",
+                (G, "_Parent", "child", f"{__name__}._Child | None", "the child", False),
+            ),
             ("merge_model_field", (G, "_Parent", "others", f"list[{__name__}._Child]", "", False)),
             ("merge_model_field", (G, "_Child", "label", "str", "", False)),
             # AGGREGATES
@@ -135,10 +150,43 @@ class TestEnsureCatalogModels:
             ("link_produces_entity", (G, "_Parent", "name", "Name")),
             ("link_produces_entity", (G, "_Child", "label", "Label")),
             # Pass C: the invalid and unresolvable relationships are skipped
-            ("merge_field_relationship", (G, "IDENTIFIED_BY", "Name", "Code", "_Parent", "name", "code")),
+            (
+                "merge_field_relationship",
+                (G, "IDENTIFIED_BY", "Name", "Code", "_Parent", "name", "code"),
+            ),
             # Pass D: unknown target and invalid type are skipped
-            ("merge_instance_relationship", (G, "HAS_CHILD", "_Parent", G, "_Child", "child", '{"a": "b", "c": "d"}', True)),
+            (
+                "merge_instance_relationship",
+                (G, "HAS_CHILD", "_Parent", G, "_Child", "child", '{"a": "b", "c": "d"}', True),
+            ),
         ]
+
+    async def test_homonymous_classes_are_reported_in_the_log(self, caplog):
+        """Two different classes with one name collapse into one catalog node: say so (do not fail)."""
+
+        def make(doc):
+            return type(
+                "Twin",
+                (BaseModel,),
+                {"__doc__": doc, "__module__": "theme_a" if doc == "a" else "theme_b"},
+            )
+
+        first, second = make("a"), make("b")
+        registry = _registry(models=[first, second])
+        sink = _RecordingSink()
+
+        with caplog.at_level("WARNING", logger=catalog_mod.log.name):
+            await catalog_mod.ensure_catalog_models(registry, sink)
+
+        messages = [r.getMessage() for r in caplog.records]
+        assert any("Twin" in m and "theme_a" in m and "theme_b" in m for m in messages)
+        assert [c for c in sink.calls if c[0] == "merge_catalog_model"]  # still writes (no error)
+
+    async def test_the_same_class_twice_is_not_reported(self, caplog):
+        registry = _registry(models=[_Child, _Child])
+        with caplog.at_level("WARNING", logger=catalog_mod.log.name):
+            await catalog_mod.ensure_catalog_models(registry, _RecordingSink())
+        assert not [r for r in caplog.records if "homonym" in r.getMessage().lower()]
 
     async def test_instance_key_indexes_are_requested_once_even_without_keys(self):
         sink = _RecordingSink()
@@ -197,7 +245,9 @@ class TestMemoizedWrappers:
                 sinks.append(sink)
                 yield sink
 
-        monkeypatch.setattr(catalog_mod, "get_graph_store", lambda: SimpleNamespace(annotation=_Annotation()))
+        monkeypatch.setattr(
+            catalog_mod, "get_graph_store", lambda: SimpleNamespace(annotation=_Annotation())
+        )
         catalog_mod.reset_catalog_memoization()
         yield sinks
         catalog_mod.reset_catalog_memoization()
@@ -248,7 +298,10 @@ class TestCatalogTenants:
 
         await catalog_mod.ensure_catalog_models(_spec_registry(), sink)
 
-        assert ("merge_aggregates", (G, "_Parent", "acme", "_Child", "child", False, False)) in sink.calls
+        assert (
+            "merge_aggregates",
+            (G, "_Parent", "acme", "_Child", "child", False, False),
+        ) in sink.calls
 
     async def test_entity_labels_and_set_metadata_go_under_the_tenant_of_their_model(self):
         sink = _RecordingSink()
@@ -320,10 +373,12 @@ class TestThemeStructureTenants:
 
         await catalog_mod.ensure_theme_structure(registry, sink)
 
-        assert sink.calls[0] == (
-            "read_theme_version", ("acme", "acme/t")
-        )
-        assert ("merge_theme", ("acme", "acme/t", "t"), {"theme_version": 3, "spec_hash": "h"}) in sink.calls
+        assert sink.calls[0] == ("read_theme_version", ("acme", "acme/t"))
+        assert (
+            "merge_theme",
+            ("acme", "acme/t", "t"),
+            {"theme_version": 3, "spec_hash": "h"},
+        ) in sink.calls
         assert ("link_model_to_theme", ("acme", "M", "acme/t")) in sink.calls
 
     async def test_stale_version_is_skipped(self):

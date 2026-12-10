@@ -31,8 +31,10 @@ from scinr.newton.spec.io import load_theme_spec, spec_hash
 from scinr.newton.spec.models import FieldSpec, ModelSpec, OneOfSpec, ThemeSpec
 from scinr.newton.spec.post import (
     POST_MODEL_VALIDATOR_NAME,
+    POST_RECORD_VALIDATOR_NAME,
     get_post_function_info,
     post_model_validator,
+    post_record_validator,
     post_validator,
 )
 from scinr.newton.spec.types import (
@@ -122,6 +124,9 @@ class _Builder:
             dep_classes.extend(node.all_models or node.models)
         self.dep_models: dict[str, type] = {cls.__name__: cls for cls in dep_classes}
         self.enums: dict[str, type[enum.Enum]] = _enum_classes(dep_classes)
+        for node in dependencies.values():  # enums no model of the dependency uses are only on the node
+            self.enums.update(getattr(node, "enums", {}))
+        self.own_enums: dict[str, type[enum.Enum]] = {}
         self.classes: dict[str, type] = {}
 
     # -- enums ------------------------------------------------------------------------
@@ -137,6 +142,7 @@ class _Builder:
             if enum_spec.doc is not None:
                 cls.__doc__ = enum_spec.doc  # the JSON Schema takes the enum description from it
             self.enums[name] = cls
+            self.own_enums[name] = cls
 
     # -- types ------------------------------------------------------------------------
 
@@ -166,7 +172,8 @@ class _Builder:
             return Annotated[union, Field(discriminator=field.type.discriminator)]
         annotation = self.annotation(parse_type(field.type))
         if field.post:
-            return Annotated[annotation, post_validator(field.post, field.type)]
+            enum_values = {n: [m.value for m in cls] for n, cls in self.enums.items()}
+            return Annotated[annotation, post_validator(field.post, field.type, enum_values)]
         return annotation
 
     # -- fields -----------------------------------------------------------------------
@@ -214,9 +221,9 @@ class _Builder:
             if name in done:
                 return
             done.add(name)
-            parent = self.spec.models[name].extends
-            if parent in self.spec.models:
-                visit(parent)
+            for parent in self.spec.models[name].parents():
+                if parent in self.spec.models:
+                    visit(parent)
             ordered.append(name)
 
         for name in self.spec.models:
@@ -233,9 +240,11 @@ class _Builder:
 
     def build_model(self, name: str, model: ModelSpec) -> type:
         if model.extends is not None:
-            parent = self.classes.get(model.extends) or self.dep_models[model.extends]
+            parents = [self.classes.get(p) or self.dep_models[p] for p in model.parents()]
+            if model.base is not None:  # a profile next to several parents goes last
+                parents.append(get_model_base(model.base))
         else:
-            parent = get_model_base(model.base or "plain")
+            parents = [get_model_base(model.base or "plain")]
         annotations: dict[str, Any] = {}
         namespace: dict[str, Any] = {
             "__module__": self.module,
@@ -250,9 +259,16 @@ class _Builder:
         for field_name, field in model.fields.items():
             annotations[field_name] = self.field_annotation(field)
             namespace[field_name] = self.field_info(field)
+        if model.post:
+            namespace[POST_RECORD_VALIDATOR_NAME] = post_record_validator(model.post)
         if self._has_model_step(model):
             namespace[POST_MODEL_VALIDATOR_NAME] = post_model_validator()
-        return type(name, (parent,), namespace)
+        try:
+            return type(name, tuple(parents), namespace)
+        except TypeError as exc:  # no consistent method resolution order
+            raise SpecError(
+                f"Model {name!r} cannot extend {', '.join(model.parents())}: {exc}"
+            ) from exc
 
     def build(self) -> list[type]:
         self.build_enums()
@@ -317,15 +333,21 @@ def build_theme_from_spec(
         return cached
 
     available = {
-        dep_path: available_themes_from_classes(dep_path, node.all_models or node.models)
+        dep_path: available_themes_from_classes(
+            dep_path, node.all_models or node.models, extra_enums=getattr(node, "enums", {})
+        )
         for dep_path, node in deps.items()
     }
     issues = validate_theme_spec(theme_spec, available_themes=available)
     if has_errors(issues):
         raise SpecValidationError(_issues_message(issues), issues)
 
-    classes = _Builder(theme_spec, namespace, deps).build()
+    builder = _Builder(theme_spec, namespace, deps)
+    classes = builder.build()
     by_name = {cls.__name__: cls for cls in classes}
+    for dep in deps.values():
+        for cls in dep.all_models or dep.models:
+            by_name.setdefault(cls.__name__, cls)  # a dependency model re-exported in selectable
     node = ThemeNode(
         path=path,
         name=path.rsplit("/", 1)[-1],
@@ -335,6 +357,8 @@ def build_theme_from_spec(
         all_models=classes,
         source="spec",
         spec_hash=key[2],
+        role=theme_spec.theme.role,
+        enums=dict(builder.own_enums),
     )
     _CACHE[key] = node
     while len(_CACHE) > _CACHE_MAX_ENTRIES:

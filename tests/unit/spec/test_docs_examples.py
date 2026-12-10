@@ -13,6 +13,7 @@ from scinr.newton.spec import (
     has_errors,
     list_post_functions,
     load_theme_spec,
+    validate_theme_bundle,
     validate_theme_spec,
 )
 from scinr.newton.spec.bases import _reset_model_bases_for_tests, register_model_base
@@ -69,6 +70,22 @@ POST_SAMPLES: dict[str, list[tuple[str, dict, dict]]] = {
             {"units": ["a", "b"]},
         ),
         ("Lot", {"serial_number": "", "units": ["a"]}, {"units": []}),
+    ],
+    "products": [
+        # Record steps: placeholders go, the cell is split, the key is derived from the name...
+        (
+            "Product",
+            {"name": "Café Bayer", "aliases": "Cafe; N/A; Bayer"},
+            {"name": "Café Bayer", "aliases": ["Cafe", "Bayer"], "product_key": "cafe bayer"},
+        ),
+        # ...or from the first alias when there is no name.
+        (
+            "Product",
+            {"name": "N/A", "aliases": ["Aspirin X"]},
+            {"name": None, "product_key": "aspirin x"},
+        ),
+        # A key that is already there is kept (idempotent).
+        ("Product", {"name": "Café", "product_key": "kept"}, {"product_key": "kept"}),
     ],
 }
 
@@ -160,9 +177,8 @@ def test_post_examples_have_samples():
         path
         for path, block in SPECS.items()
         if any(
-            field.post
+            model.post or any(field.post for field in model.fields.values())
             for model in load_theme_spec(block).models.values()
-            for field in model.fields.values()
         )
     }
     assert with_post, "the guide has no example with post"
@@ -191,3 +207,13 @@ def test_function_table_lists_every_function():
     names = _function_table_names()
     assert sorted(names) == sorted(info.name for info in list_post_functions())
     assert len(names) == len(set(names))
+
+
+def test_bundle_examples_validate():
+    """The multi-theme examples of the guide (they start with ``bundle_version:``) have no errors."""
+    text = GUIDE.read_text(encoding="utf-8")
+    blocks = re.findall(r"^```yaml\n(.*?)^```", text, flags=re.MULTILINE | re.DOTALL)
+    bundles = [block for block in blocks if block.startswith("bundle_version:")]
+    assert bundles, "the guide has no bundle example"
+    for block in bundles:
+        assert validate_theme_bundle(block).has_errors() is False

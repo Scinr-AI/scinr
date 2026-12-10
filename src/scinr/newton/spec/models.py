@@ -6,7 +6,7 @@ models the annotator can choose. Every model forbids unknown keys, so a typo in
 a document is an error instead of being ignored.
 """
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 from pydantic.json_schema import JsonSchemaValue
@@ -73,14 +73,26 @@ class FieldSpec(_SpecBase):
 
 
 class ModelSpec(_SpecBase):
-    """One extraction model."""
+    """
+    One extraction model.
+
+    ``base`` names a profile; ``extends`` names a model of the theme or of a dependency, or a
+    list of them (several parents). A list of parents may be given together with ``base``: the
+    class then has the parents first and the profile last.
+    """
 
     base: str | None = None
-    extends: str | None = None
+    extends: str | list[str] | None = None
     doc: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
     fields: dict[str, FieldSpec] = Field(default_factory=dict)
-    post: Any = None  # reserved (model functions): its presence is an error in validation
+    post: list[PostStep] | None = None  # record steps: run before the fields are validated
+
+    def parents(self) -> list[str]:
+        """The models this one extends, in the order the document gives them."""
+        if self.extends is None:
+            return []
+        return [self.extends] if isinstance(self.extends, str) else list(self.extends)
 
 
 class EnumSpec(_SpecBase):
@@ -111,12 +123,23 @@ class EnumSpec(_SpecBase):
         return {"anyOf": [{"type": "array", "items": {"type": "string"}}, object_form]}
 
 
+ThemeRole = Literal["selectable", "support"]
+
+
 class ThemeInfo(_SpecBase):
-    """Identity of the theme."""
+    """
+    Identity of the theme.
+
+    ``role`` says how the theme is used. ``selectable`` (the default) is a theme the annotator
+    can choose: it lists the models to offer in ``selectable``. ``support`` is a theme of shared
+    models and enums with no selectable models: it is loaded only when another theme depends on
+    it, and it is not offered. The role is written to the document only when it is ``support``.
+    """
 
     path: str
     description: str
     depends_on: list[str] = Field(default_factory=list)
+    role: ThemeRole = "selectable"
 
 
 class ThemeSpec(_SpecBase):
@@ -127,3 +150,14 @@ class ThemeSpec(_SpecBase):
     enums: dict[str, EnumSpec] = Field(default_factory=dict)
     models: dict[str, ModelSpec] = Field(default_factory=dict)
     selectable: list[str] = Field(default_factory=list)
+
+
+SUPPORTED_BUNDLE_VERSIONS = (1,)
+
+
+class ThemeBundle(_SpecBase):
+    """Several theme specifications created together; each item is a whole ``ThemeSpec``."""
+
+    bundle_version: int
+    description: str | None = None
+    themes: list[ThemeSpec] = Field(min_length=1)

@@ -1,12 +1,13 @@
 """Equivalence of two model classes: same schema, same graph keys, same behaviour declarations."""
 
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from pydantic import BaseModel
 
 from scinr.newton.spec._classes import own_class_vars, own_members
 from scinr.newton.spec.bases import find_model_base_by_class
-from scinr.newton.spec.post import post_steps_of
+from scinr.newton.spec.post import post_steps_of, record_steps_of
 
 _MISSING = object()
 _EMPTY_DEFAULTS = ([], {})
@@ -95,4 +96,51 @@ def compare_model_classes(a: type[BaseModel], b: type[BaseModel]) -> list[str]:
         steps_b = post_steps_of(b.model_fields[name]) if name in b.model_fields else None
         if (steps_a or []) != (steps_b or []):
             differences.append(f"field {name}: post steps differ ({steps_a!r} != {steps_b!r})")
+    record_a, record_b = record_steps_of(a), record_steps_of(b)
+    if (record_a or []) != (record_b or []):
+        differences.append(f"record post steps differ ({record_a!r} != {record_b!r})")
+    return differences
+
+
+def _validated(
+    cls: type[BaseModel], sample: Mapping[str, Any]
+) -> tuple[dict[str, Any] | None, str | None]:
+    try:
+        return cls.model_validate(dict(sample)).model_dump(mode="json"), None
+    except Exception as exc:  # noqa: BLE001 - any failure is part of the behaviour
+        return None, type(exc).__name__
+
+
+def compare_model_behaviour(
+    a: type[BaseModel], b: type[BaseModel], samples: Sequence[Mapping[str, Any]]
+) -> list[str]:
+    """
+    Compare what two model classes do with the same inputs.
+
+    Each sample is validated with both classes and the results (``model_dump(mode="json")``)
+    are compared field by field. A sample that one class rejects and the other accepts, or
+    that they reject with different exception types, is a difference too. Use it to check that
+    a class built from a specification behaves like a hand-written one.
+
+    Returns:
+        The differences, in English (``sample 0: product_key: 'cafe bayer' != None``). An empty
+        list means both classes behave the same on every sample.
+    """
+    differences: list[str] = []
+    for index, sample in enumerate(samples):
+        dump_a, error_a = _validated(a, sample)
+        dump_b, error_b = _validated(b, sample)
+        if error_a is not None or error_b is not None:
+            if error_a != error_b:
+                differences.append(
+                    f"sample {index}: raises {error_a or 'nothing'} != raises {error_b or 'nothing'}"
+                )
+            continue
+        assert dump_a is not None and dump_b is not None
+        for name in sorted(set(dump_a) | set(dump_b)):
+            left, right = dump_a.get(name, _MISSING), dump_b.get(name, _MISSING)
+            if left != right:
+                shown_a = "<missing>" if left is _MISSING else repr(left)
+                shown_b = "<missing>" if right is _MISSING else repr(right)
+                differences.append(f"sample {index}: {name}: {shown_a} != {shown_b}")
     return differences

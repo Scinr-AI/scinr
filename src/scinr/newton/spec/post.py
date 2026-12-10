@@ -13,16 +13,24 @@ function: it is declared in the field's ``post`` but runs in a ``model_validator
 
 If a step fails, the whole chain of that field is dropped and the received value is kept
 (a warning is logged, without the value, which may be client data).
+
+Record steps (``model.post``) are a third level: functions that look at the whole record
+(``derive``, ``clear_values``, ``split_fields``, ``slug_fields``). They run in a
+``model_validator(mode="before")`` named :data:`POST_RECORD_VALIDATOR_NAME`
+(:func:`post_record_validator`), before the fields are validated. A failing record step is
+skipped and the record is kept as it was.
 """
 
 import logging
 import math
 import re
+import unicodedata
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
+from enum import Enum
 from typing import Any, Literal, get_args, get_origin
 from weakref import WeakKeyDictionary
 
@@ -62,6 +70,11 @@ MAX_VALUE_CHARS = 10_000
 MAX_TRACE = 200
 MAX_PATTERN_CHARS = 500
 POST_MODEL_VALIDATOR_NAME = "scinr_post_after"
+POST_RECORD_VALIDATOR_NAME = "scinr_post_before"
+# Texts that sources print instead of data: they never become keys or list items.
+PLACEHOLDERS = frozenset(
+    {"n/a", "no data", "nodata", "not applicable", "not available", "(b)(4)", "(b)(6)", "null"}
+)
 
 _PRIMITIVE_KINDS: dict[str, PostKind] = {
     "str": "text",
@@ -92,9 +105,16 @@ class PostTarget:
     is_list: bool
     is_int: bool = False
     is_datetime: bool = False
+    is_enum: bool = False  # the values come from an enum or a ``Literal`` of texts
+    enum_values: tuple[str, ...] = ()
 
 
-def post_target_for(expr: TypeExpr, *, enum_names: Collection[str] = ()) -> PostTarget | None:
+def post_target_for(
+    expr: TypeExpr,
+    *,
+    enum_names: Collection[str] = (),
+    enum_values: Mapping[str, Sequence[str]] | None = None,
+) -> PostTarget | None:
     """
     What a normalization chain would apply to for a field of type ``expr``.
 
@@ -115,13 +135,16 @@ def post_target_for(expr: TypeExpr, *, enum_names: Collection[str] = ()) -> Post
             is_datetime=inner.name == "datetime",
         )
     if isinstance(inner, Named):
-        return PostTarget("text", is_list) if inner.name in enum_names else None
+        if inner.name not in enum_names:
+            return None
+        known = tuple((enum_values or {}).get(inner.name, ()))
+        return PostTarget("text", is_list, is_enum=True, enum_values=known)
     if isinstance(inner, LiteralOf):
         values = inner.values
         if all(isinstance(v, bool) for v in values):
             return PostTarget("boolean", is_list)
         if all(isinstance(v, str) for v in values):
-            return PostTarget("text", is_list)
+            return PostTarget("text", is_list, is_enum=True, enum_values=tuple(values))
         if all(isinstance(v, int) and not isinstance(v, bool) for v in values):
             return PostTarget("number", is_list)
     return None
@@ -140,15 +163,16 @@ class PostFunctionInfo:
     input_kind: PostKind | None
     output_kind: PostKind | None
     applies_to: Literal["any", "list", "scalar"]
-    stage: Literal["value", "model"] = "value"
+    stage: Literal["value", "model", "record"] = "value"
 
 
 @dataclass(frozen=True)
 class _PostFunction:
     info: PostFunctionInfo
     args_model: type[BaseModel]
-    make: Callable[[Any, PostTarget | None], Callable[[Any], Any]]
+    make: Callable[[Any, Any], Callable[[Any], Any]]
     guard: bool = True
+    whole_list: bool = False  # on a list field it receives the whole list, not each item
 
 
 _FUNCTIONS: dict[str, _PostFunction] = {}
@@ -166,13 +190,14 @@ def _register(
     name: str,
     description: str,
     args_model: type[BaseModel],
-    make: Callable[[Any, PostTarget | None], Callable[[Any], Any]],
+    make: Callable[[Any, Any], Callable[[Any], Any]],
     *,
     input_kind: PostKind | None,
     output_kind: PostKind | None,
     applies_to: Literal["any", "list", "scalar"] = "any",
-    stage: Literal["value", "model"] = "value",
+    stage: Literal["value", "model", "record"] = "value",
     guard: bool = True,
+    whole_list: bool = False,
 ) -> None:
     info = PostFunctionInfo(
         name=name,
@@ -183,7 +208,7 @@ def _register(
         applies_to=applies_to,
         stage=stage,
     )
-    _FUNCTIONS[name] = _PostFunction(info, args_model, make, guard)
+    _FUNCTIONS[name] = _PostFunction(info, args_model, make, guard, whole_list)
 
 
 def list_post_functions() -> list[PostFunctionInfo]:
@@ -310,6 +335,8 @@ def _make_null_if(args: _NullIfArgs, target: PostTarget | None) -> Callable[[Any
 # number
 class _NumberArgs(_Args):
     decimal: Literal[".", ","] = "."
+    min: float | None = None  # a number below it becomes null
+    max: float | None = None  # a number above it becomes null
 
 
 _NUMBER_RE = re.compile(r"[-+]?\d[\d.,' ]*")
@@ -319,7 +346,7 @@ def _make_number(args: _NumberArgs, target: PostTarget | None) -> Callable[[Any]
     drop = "'. " if args.decimal == "," else "', "
     is_int = bool(target and target.is_int)
 
-    def number(v: str) -> int | float:
+    def number(v: str) -> int | float | None:
         match = _NUMBER_RE.search(v)
         if not match:
             raise PostFunctionError("No number found in the text")
@@ -334,11 +361,16 @@ def _make_number(args: _NumberArgs, target: PostTarget | None) -> Callable[[Any]
             raise PostFunctionError("The text is not a valid number") from None
         if not math.isfinite(result):
             raise PostFunctionError("The number is out of range")
+        value: int | float = result
         if is_int:
             if not result.is_integer():
                 raise PostFunctionError("The number has decimals but the field is an integer")
-            return int(result)
-        return result
+            value = int(result)
+        if (args.min is not None and value < args.min) or (
+            args.max is not None and value > args.max
+        ):
+            return None
+        return value
 
     return number
 
@@ -468,6 +500,167 @@ def _make_pad(args: _PadArgs, target: PostTarget | None) -> Callable[[Any], Any]
     return lambda v: v.ljust(args.length, args.char)
 
 
+# --- Text helpers shared by key, slug and the record functions ---------------------------
+
+
+def _strip_accents(text: str) -> str:
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(c for c in decomposed if not unicodedata.combining(c))
+
+
+def _alnum(text: str) -> str:
+    """Upper-case letters and digits of a text, accents removed: ``"Class IIa"`` -> ``"CLASSIIA"``."""
+    return re.sub(r"[^A-Z0-9]", "", _strip_accents(text).upper())
+
+
+def _is_placeholder(value: Any) -> bool:
+    return isinstance(value, str) and value.strip().lower() in PLACEHOLDERS
+
+
+def _is_filled(value: Any) -> bool:
+    """A non-blank, non-placeholder text, a list with something filled, or any other value."""
+    if value is None:
+        return False
+    if isinstance(value, str):
+        return bool(value.strip()) and not _is_placeholder(value)
+    if isinstance(value, list | tuple | set):
+        return any(_is_filled(v) for v in value)
+    if isinstance(value, dict):
+        return bool(value)
+    return True
+
+
+# enum
+class _EnumArgs(_Args):
+    other_fallback: bool = False  # an unknown text becomes ``other`` when the enum has it
+    unknown_to_none: bool = False  # an unknown text becomes null
+
+
+def _make_enum(args: _EnumArgs, target: PostTarget | None) -> Callable[[Any], Any]:
+    if target is None or not target.is_enum:
+        raise ValueError("enum needs a field whose type is an enum")
+    lookup = {_alnum(v): v for v in target.enum_values}
+    other = lookup.get("OTHER")
+
+    def to_member(v: str) -> Any:
+        key = _alnum(v)
+        if not key:
+            return v
+        found = lookup.get(key)
+        if found is not None:
+            return found
+        if args.unknown_to_none:
+            return None
+        if args.other_fallback and other is not None:
+            return other
+        return v
+
+    return to_member
+
+
+# key
+class _KeyArgs(_Args):
+    case: Literal["lower", "upper", "keep"] = "lower"
+    accents: Literal["strip", "keep"] = "strip"
+    punctuation: Literal["remove", "space", "keep"] = "space"
+    spaces: Literal["collapse", "underscore", "remove"] = "collapse"
+    drop_placeholders: bool = True
+
+
+def _make_key(args: _KeyArgs, target: PostTarget | None) -> Callable[[Any], Any]:
+    def key(v: str) -> str | None:
+        if args.drop_placeholders and _is_placeholder(v):
+            return None
+        text = _strip_accents(v) if args.accents == "strip" else v
+        if args.case == "lower":
+            text = text.lower()
+        elif args.case == "upper":
+            text = text.upper()
+        if args.punctuation != "keep":
+            fill = " " if args.punctuation == "space" else ""
+            text = "".join(c if (c.isalnum() or c.isspace()) else fill for c in text)
+        words = text.split()
+        if args.spaces == "underscore":
+            text = "_".join(words)
+        elif args.spaces == "remove":
+            text = "".join(words)
+        else:
+            text = " ".join(words)
+        if args.drop_placeholders and _is_placeholder(text):
+            return None
+        return text or None
+
+    return key
+
+
+# slug
+class _SlugArgs(_Args):
+    separator: str = Field(default="-", min_length=1, max_length=3)
+
+
+def _slug(text: str, separator: str) -> str | None:
+    ascii_text = _strip_accents(text).lower()
+    slug = re.sub(r"[^a-z0-9]+", separator, ascii_text).strip(separator)
+    return slug or None
+
+
+def _make_slug(args: _SlugArgs, target: PostTarget | None) -> Callable[[Any], Any]:
+    return lambda v: _slug(v, args.separator)
+
+
+# unique (the whole list)
+class _UniqueArgs(_Args):
+    pass
+
+
+def _make_unique(args: _UniqueArgs, target: PostTarget | None) -> Callable[[Any], Any]:
+    def unique(v: Any) -> Any:
+        if not isinstance(v, list):
+            return v
+        seen: list[Any] = []
+        for item in v:
+            if item is None or (isinstance(item, str) and not item.strip()):
+                continue
+            if item not in seen:
+                seen.append(item)
+        return seen
+
+    return unique
+
+
+# first (a list into one value)
+class _FirstArgs(_Args):
+    pass
+
+
+def _make_first(args: _FirstArgs, target: PostTarget | None) -> Callable[[Any], Any]:
+    def first(v: Any) -> Any:
+        if not isinstance(v, list):
+            return v
+        for item in v:
+            if item is not None and not (isinstance(item, str) and not item.strip()):
+                return item
+        return None
+
+    return first
+
+
+# label_key (a fallback key made from a label; also a step of derive)
+class _LabelKeyArgs(_Args):
+    language_field: str | None = None  # a field of the record that holds the language
+
+
+def _label_key(text: str, language: Any) -> str | None:
+    if not text.strip() or _is_placeholder(text):
+        return None
+    lang = language.strip().lower() if isinstance(language, str) and language.strip() else "und"
+    return f"LBL:{lang}:{' '.join(text.split()).lower()}"
+
+
+def _make_label_key(args: _LabelKeyArgs, target: PostTarget | None) -> Callable[[Any], Any]:
+    return lambda v: _label_key(v, None)  # without a record there is no language
+
+
 # clear_if_empty (model function, I-21)
 class _ClearIfEmptyArgs(_Args):
     fields: list[str] = Field(
@@ -517,6 +710,20 @@ _register("join", "Join a list into one text.", _JoinArgs, _make_join,
           input_kind="text", output_kind="text", applies_to="scalar", guard=False)  # fmt: skip
 _register("pad", "Pad the text to a length with a character.", _PadArgs, _make_pad,
           input_kind="text", output_kind="text")  # fmt: skip
+_register("enum", "Match a text with the values of the field's enum, ignoring case, accents and punctuation.",
+          _EnumArgs, _make_enum, input_kind="text", output_kind="text")  # fmt: skip
+_register("key", "Turn a text into a key: lower case, no accents, no punctuation.", _KeyArgs,
+          _make_key, input_kind="text", output_kind="text")  # fmt: skip
+_register("slug", "Turn a text into a slug such as 'bayer-ag-de'.", _SlugArgs, _make_slug,
+          input_kind="text", output_kind="text")  # fmt: skip
+_register("unique", "Drop repeated and empty items of a list, keeping the order.", _UniqueArgs,
+          _make_unique, input_kind=None, output_kind=None, applies_to="list",
+          guard=False, whole_list=True)  # fmt: skip
+_register("first", "Keep the first non-empty item of a list in a single-value field.", _FirstArgs,
+          _make_first, input_kind=None, output_kind=None, applies_to="scalar",
+          guard=False)  # fmt: skip
+_register("label_key", "Make 'LBL:<language>:<label>' from a label (language from a field of the record inside derive).",
+          _LabelKeyArgs, _make_label_key, input_kind="text", output_kind="text")  # fmt: skip
 _register("clear_if_empty", "Leave the field empty when other fields of the record are empty.",
           _ClearIfEmptyArgs, _make_clear_if_empty, input_kind=None, output_kind=None,
           stage="model")  # fmt: skip
@@ -540,6 +747,7 @@ def check_post_steps(
     enum_names: Collection[str] = (),
     field_name: str | None = None,
     model_fields: Collection[str] | None = None,
+    enum_values: Mapping[str, Sequence[str]] | None = None,
 ) -> list[Problem]:
     """
     Check a normalization chain against the type of the field it is declared on.
@@ -549,12 +757,21 @@ def check_post_steps(
     enables checking the names a ``clear_if_empty`` step lists.
     """
     problems: list[Problem] = []
-    target = post_target_for(expr, enum_names=enum_names)
+    target = post_target_for(expr, enum_names=enum_names, enum_values=enum_values)
 
     def stage_of(step: PostStep) -> str:
         function = _FUNCTIONS.get(step.fn)
         return function.info.stage if function else "value"
 
+    for i, step in enumerate(steps):
+        if stage_of(step) == "record":
+            problems.append(
+                (
+                    i,
+                    "post_wrong_level",
+                    f"{step.fn} works on the whole record: declare it in the post of the model",
+                )
+            )
     value_indexes = [i for i, s in enumerate(steps) if stage_of(s) == "value"]
     model_indexes = [i for i, s in enumerate(steps) if stage_of(s) == "model"]
 
@@ -571,6 +788,8 @@ def check_post_steps(
         if function is None:
             problems.append((i, "unknown_post_function", f"Unknown function {step.fn!r}"))
             continue
+        if function.info.stage == "record":
+            continue  # reported above as post_wrong_level
         try:
             parsed = function.args_model.model_validate(step.args)
             function.make(parsed, target)
@@ -594,7 +813,11 @@ def check_post_steps(
     for previous, current in zip(known_values, known_values[1:], strict=False):
         before = _FUNCTIONS[steps[previous].fn].info
         after = _FUNCTIONS[steps[current].fn].info
-        if after.input_kind != before.output_kind:
+        if (
+            after.input_kind is not None
+            and before.output_kind is not None
+            and after.input_kind != before.output_kind
+        ):
             problems.append(
                 (
                     current,
@@ -681,13 +904,19 @@ def trace_post_changes() -> Iterator[list[dict]]:
 
 
 def _record(
-    model: str | None, field: str | None, before: Any, after: Any, error: str | None
+    model: str | None,
+    field: str | None,
+    before: Any,
+    after: Any,
+    error: str | None,
+    fn: str | None = None,
 ) -> None:
     trace = _POST_TRACE.get()
     if trace is not None and len(trace) < MAX_TRACE:
-        trace.append(
-            {"model": model, "field": field, "before": before, "after": after, "error": error}
-        )
+        entry = {"model": model, "field": field, "before": before, "after": after, "error": error}
+        if fn is not None:
+            entry["fn"] = fn  # only record steps say which function changed the field
+        trace.append(entry)
 
 
 def _too_long(value: Any) -> bool:
@@ -703,7 +932,9 @@ def _normalize_steps(steps: Sequence[PostStep | Mapping[str, Any]]) -> list[Post
 
 
 def post_validator(
-    steps: Sequence[PostStep | Mapping[str, Any]], field_type: str
+    steps: Sequence[PostStep | Mapping[str, Any]],
+    field_type: str,
+    enum_values: Mapping[str, Sequence[str]] | None = None,
 ) -> BeforeValidator:
     """
     A Pydantic ``BeforeValidator`` that applies a normalization chain to one field.
@@ -717,27 +948,36 @@ def post_validator(
     expr = parse_type(field_type)
     # A name here is treated as an enum: value functions on a model field are rejected earlier.
     enum_names = referenced_names(expr)
-    problems = check_post_steps(parsed_steps, expr, enum_names=enum_names)
+    problems = check_post_steps(parsed_steps, expr, enum_names=enum_names, enum_values=enum_values)
     if problems:
         raise SpecError("; ".join(message for _, _, message in problems))
-    target = post_target_for(expr, enum_names=enum_names)
+    target = post_target_for(expr, enum_names=enum_names, enum_values=enum_values)
 
-    functions: list[tuple[str, Callable[[Any], Any]]] = []
+    functions: list[tuple[str, Callable[[Any], Any], bool]] = []
     for step in parsed_steps:
         function = _FUNCTIONS[step.fn]
         if function.info.stage != "value":
             continue
         made = function.make(function.args_model.model_validate(step.args), target)
-        functions.append((step.fn, _guarded(function, made)))
+        functions.append((step.fn, _guarded(function, made), function.whole_list))
     is_list = bool(target and target.is_list)
 
-    def apply_chain(value: Any, current: list[str]) -> Any:
-        for name, function in functions:
+    def apply_chain(value: Any, current: list[str], steps_: list[Any]) -> Any:
+        for name, function, _ in steps_:
             current[0] = name
             value = function(value)
             if value is None:
                 return None
         return value
+
+    # On a list field the item functions run on each item; a whole-list function (unique)
+    # closes a segment and runs on the list built so far.
+    segments: list[tuple[bool, list[Any]]] = []
+    for entry in functions:
+        if segments and segments[-1][0] == entry[2] and not entry[2]:
+            segments[-1][1].append(entry)
+        else:
+            segments.append((entry[2], [entry]))
 
     def run(value: Any, info: ValidationInfo) -> Any:
         if value is None or not functions or _too_long(value):
@@ -745,16 +985,21 @@ def post_validator(
         current = [""]
         try:
             if is_list:
-                items = value if isinstance(value, list) else [value]
-                result: Any = []
-                for item in items:
-                    out = apply_chain(item, current)
-                    if isinstance(out, list):
-                        result.extend(x for x in out if x is not None)
-                    elif out is not None:
-                        result.append(out)
+                result: Any = value if isinstance(value, list) else [value]
+                for whole, group in segments:
+                    if whole:
+                        result = apply_chain(result, current, group)
+                        continue
+                    built: list[Any] = []
+                    for item in result:
+                        out = apply_chain(item, current, group)
+                        if isinstance(out, list):
+                            built.extend(x for x in out if x is not None)
+                        elif out is not None:
+                            built.append(out)
+                    result = built
             else:
-                result = apply_chain(value, current)
+                result = apply_chain(value, current, functions)
         except Exception as exc:
             _report_failure(info, current[0], exc, value)
             return value
@@ -918,3 +1163,458 @@ def post_model_validator() -> Any:
 
     scinr_post_after.__scinr_post_model__ = True  # type: ignore[attr-defined]
     return model_validator(mode="after")(scinr_post_after)
+
+
+# --- Record steps (``model.post``) --------------------------------------------------------
+
+
+class _RecordContext:
+    """What a record function knows about the class it runs on."""
+
+    def __init__(self, targets: Mapping[str, PostTarget | None]) -> None:
+        self._targets = targets
+
+    def target_of(self, name: str) -> PostTarget | None:
+        return self._targets.get(name)
+
+
+def _scalar_text(value: Any) -> str | None:
+    """The first filled text of a value (a list gives its first filled item), or ``None``."""
+    if isinstance(value, list | tuple):
+        for item in value:
+            found = _scalar_text(item)
+            if found is not None:
+                return found
+        return None
+    if value is None or isinstance(value, bool | dict):
+        return None
+    text = value if isinstance(value, str) else str(value)
+    return text if _is_filled(text) else None
+
+
+class _DeriveArgs(_Args):
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    target: str = Field(min_length=1, json_schema_extra={"x-scinr-widget": "model_field"})
+    from_: list[str] = Field(
+        alias="from", min_length=1, json_schema_extra={"x-scinr-widget": "model_fields"}
+    )
+    join: str | None = None
+    steps: list[PostStep] = Field(default_factory=list)
+    prefix: str | None = None
+    when: Literal["empty", "always"] = "empty"
+    default: Any = None
+
+
+def _derive_chain(
+    args: _DeriveArgs, target: PostTarget | None
+) -> list[Callable[[Any, dict[str, Any]], Any]]:
+    chain: list[Callable[[Any, dict[str, Any]], Any]] = []
+    step_target = target if target is not None and not target.is_list else PostTarget("text")
+    for step in args.steps:
+        function = _FUNCTIONS[step.fn]
+        parsed = function.args_model.model_validate(step.args)
+        if step.fn == "label_key":
+            language_field = parsed.language_field
+
+            def label(value: Any, record: dict[str, Any], _lf: str | None = language_field) -> Any:
+                if not isinstance(value, str):
+                    return value
+                return _label_key(value, record.get(_lf) if _lf else None)
+
+            chain.append(label)
+            continue
+        made = _guarded(function, function.make(parsed, step_target))
+        chain.append(lambda value, record, _m=made: _m(value))
+    return chain
+
+
+def _make_derive(args: _DeriveArgs, ctx: _RecordContext) -> Callable[[dict], dict]:
+    chain = _derive_chain(args, ctx.target_of(args.target))
+
+    def derive(data: dict) -> dict:
+        if args.when == "empty" and _is_filled(data.get(args.target)):
+            return data
+        parts: list[str] = []
+        for source in args.from_:
+            value: Any = _scalar_text(data.get(source))
+            if value is None:
+                continue
+            for step in chain:
+                value = step(value, data)
+                if value is None or value == "":
+                    break
+            if value is not None and value != "":
+                parts.append(value if isinstance(value, str) else str(value))
+        if args.join is not None:
+            result: Any = args.join.join(parts) if len(parts) == len(args.from_) else None
+        else:
+            result = parts[0] if parts else None
+        if result is not None and args.prefix:
+            result = f"{args.prefix}{result}"
+        if result is None or result == "":
+            result = args.default
+        if result is None:
+            return data
+        return {**data, args.target: result}
+
+    return derive
+
+
+class _ClearValuesArgs(_Args):
+    fields: list[str] | Literal["*"] = Field(json_schema_extra={"x-scinr-widget": "model_fields"})
+    values: list[str] = Field(min_length=1)
+    ignore_case: bool = True
+
+
+def _make_clear_values(args: _ClearValuesArgs, ctx: _RecordContext) -> Callable[[dict], dict]:
+    def norm(text: str) -> str:
+        text = text.strip()
+        return text.lower() if args.ignore_case else text
+
+    markers = {norm(v) for v in args.values}
+
+    def is_marker(value: Any) -> bool:
+        return isinstance(value, str) and norm(value) in markers
+
+    def clear(data: dict) -> dict:
+        names = list(data) if args.fields == "*" else args.fields
+        out = data
+        for name in names:
+            if name not in data:
+                continue
+            value = data[name]
+            if is_marker(value):
+                new: Any = None
+            elif isinstance(value, list) and any(is_marker(v) for v in value):
+                new = [v for v in value if not is_marker(v)]
+            else:
+                continue
+            if out is data:
+                out = dict(data)
+            out[name] = new
+        return out
+
+    return clear
+
+
+class _SplitFieldsArgs(_Args):
+    fields: list[str] = Field(min_length=1, json_schema_extra={"x-scinr-widget": "model_fields"})
+    separators: str = Field(default=";|\n", min_length=1)
+
+
+def _make_split_fields(args: _SplitFieldsArgs, ctx: _RecordContext) -> Callable[[dict], dict]:
+    pattern = re.compile("[" + re.escape(args.separators) + "]")
+
+    def pieces(value: Any) -> list[Any]:
+        if not isinstance(value, str):
+            return [value]
+        if _is_placeholder(value):
+            return []
+        items = (re.sub(r"\s+", " ", p).strip() for p in pattern.split(value))
+        return [p for p in items if p and not _is_placeholder(p)]
+
+    def split(data: dict) -> dict:
+        out = data
+        for name in args.fields:
+            value = data.get(name)
+            if value is None:
+                continue
+            items = value if isinstance(value, list) else [value]
+            new = [piece for item in items for piece in pieces(item)]
+            if new != value:
+                if out is data:
+                    out = dict(data)
+                out[name] = new
+        return out
+
+    return split
+
+
+class _SlugFieldsArgs(_Args):
+    fields: list[str] = Field(min_length=1, json_schema_extra={"x-scinr-widget": "model_fields"})
+    separator: str = Field(default="-", min_length=1, max_length=3)
+
+
+def _make_slug_fields(args: _SlugFieldsArgs, ctx: _RecordContext) -> Callable[[dict], dict]:
+    def slugs(data: dict) -> dict:
+        out = data
+        for name in args.fields:
+            value = data.get(name)
+            if not isinstance(value, str):
+                continue
+            new = _slug(value, args.separator)
+            if new != value:
+                if out is data:
+                    out = dict(data)
+                out[name] = new
+        return out
+
+    return slugs
+
+
+_register("derive", "Write a field from other fields of the record (a key, an id).", _DeriveArgs,
+          _make_derive, input_kind=None, output_kind=None, stage="record", guard=False)  # fmt: skip
+_register("clear_values", "Turn placeholder texts such as 'N/A' into empty values in the record.",
+          _ClearValuesArgs, _make_clear_values, input_kind=None, output_kind=None,
+          stage="record", guard=False)  # fmt: skip
+_register("split_fields", "Split cells that pack several items ('a; b') into lists.",
+          _SplitFieldsArgs, _make_split_fields, input_kind=None, output_kind=None,
+          stage="record", guard=False)  # fmt: skip
+_register("slug_fields", "Turn the listed fields into slugs.", _SlugFieldsArgs,
+          _make_slug_fields, input_kind=None, output_kind=None, stage="record",
+          guard=False)  # fmt: skip
+
+
+def check_record_steps(
+    steps: Sequence[PostStep],
+    fields: Mapping[str, TypeExpr | None] | None = None,
+    *,
+    enum_names: Collection[str] = (),
+    enum_values: Mapping[str, Sequence[str]] | None = None,
+) -> list[Problem]:
+    """
+    Check the record steps of a model.
+
+    ``fields`` maps each field of the model (inherited included) to its parsed type, or to
+    ``None`` when only the name is known; ``None`` instead of a mapping skips every check
+    that needs the fields. Returns ``(step index or None, code, message)`` for every problem.
+    """
+    problems: list[Problem] = []
+    if len(steps) > MAX_POST_STEPS:
+        problems.append((None, "invalid_post_args", f"At most {MAX_POST_STEPS} steps are allowed"))
+    derived: dict[str, str] = {}  # target -> the `when` of its first derive
+
+    def need_field(i: int, step: str, name: str) -> TypeExpr | None | bool:
+        """The type of a field, ``None`` when unknown, ``False`` (and a problem) when absent."""
+        if fields is None:
+            return None
+        if name not in fields:
+            problems.append((i, "invalid_post_args", f"{step}: unknown field {name!r}"))
+            return False
+        return fields[name]
+
+    for i, step in enumerate(steps):
+        function = _FUNCTIONS.get(step.fn)
+        if function is None:
+            problems.append((i, "unknown_post_function", f"Unknown function {step.fn!r}"))
+            continue
+        if function.info.stage != "record":
+            problems.append(
+                (
+                    i,
+                    "post_wrong_level",
+                    f"{step.fn} works on one field: declare it in the field's post",
+                )
+            )
+            continue
+        try:
+            parsed = function.args_model.model_validate(step.args)
+        except ValidationError as exc:
+            problems.append((i, "invalid_post_args", f"{step.fn}: {_first_error(exc)}"))
+            continue
+        if isinstance(parsed, _DeriveArgs):
+            problems.extend(_check_derive(i, parsed, derived, need_field, enum_names, enum_values))
+        elif isinstance(parsed, _ClearValuesArgs):
+            if parsed.fields != "*":
+                for name in parsed.fields:
+                    need_field(i, step.fn, name)
+        elif isinstance(parsed, _SplitFieldsArgs | _SlugFieldsArgs):
+            for name in parsed.fields:
+                expr = need_field(i, step.fn, name)
+                if expr is False or expr is None:
+                    continue
+                target = post_target_for(expr, enum_names=enum_names)  # type: ignore[arg-type]
+                wants_list = isinstance(parsed, _SplitFieldsArgs)
+                if target is None or target.kind != "text" or target.is_list != wants_list:
+                    kind = "a list of texts" if wants_list else "a text"
+                    problems.append(
+                        (i, "post_type_mismatch", f"{step.fn}: field {name!r} must be {kind}")
+                    )
+    return problems
+
+
+def _check_derive(
+    i: int,
+    args: _DeriveArgs,
+    derived: dict[str, str],
+    need_field: Callable[[int, str, str], TypeExpr | None | bool],
+    enum_names: Collection[str],
+    enum_values: Mapping[str, Sequence[str]] | None,
+) -> list[Problem]:
+    problems: list[Problem] = []
+    if args.target in derived and "always" in (derived[args.target], args.when):
+        problems.append((i, "invalid_post_args", f"derive: {args.target} is derived twice"))
+    derived.setdefault(args.target, args.when)
+    if args.target in args.from_:
+        problems.append((i, "invalid_post_args", "derive: the target cannot be one of its sources"))
+    for name in args.from_:
+        need_field(i, "derive", name)
+    expr = need_field(i, "derive", args.target)
+    for step in args.steps:
+        function = _FUNCTIONS.get(step.fn)
+        if function is not None and function.info.stage == "model":
+            problems.append(
+                (i, "invalid_post_args", f"derive: {step.fn} cannot be a step of derive")
+            )
+    if args.steps:
+        if expr is False:
+            return problems
+        for step in args.steps:
+            if step.fn == "label_key":
+                language = step.args.get("language_field")
+                if isinstance(language, str):
+                    need_field(i, "derive", language)
+        if expr is None:
+            return problems
+        for _, code, message in check_post_steps(
+            args.steps,
+            expr,
+            enum_names=enum_names,
+            enum_values=enum_values,  # type: ignore[arg-type]
+        ):
+            problems.append((i, code, f"derive: {message}"))
+    elif expr not in (None, False):
+        target = post_target_for(expr, enum_names=enum_names, enum_values=enum_values)  # type: ignore[arg-type]
+        if target is None or target.kind != "text" or target.is_list:
+            problems.append(
+                (i, "post_type_mismatch", f"derive: {args.target} must be a text field")
+            )
+    return problems
+
+
+def _target_from_annotation(annotation: Any) -> PostTarget | None:
+    """The :class:`PostTarget` of a Python annotation, or ``None`` when no function applies."""
+    is_list = False
+    current = annotation
+    for _ in range(4):
+        origin = get_origin(current)
+        args = [a for a in get_args(current) if a is not type(None)]
+        if origin is list and len(args) == 1:
+            is_list = True
+            current = args[0]
+        elif origin is not None and origin is not Literal and len(args) == 1:
+            current = args[0]  # Optional[X] / X | None
+        else:
+            break
+    if get_origin(current) is Literal:
+        values = get_args(current)
+        if values and all(isinstance(v, str) for v in values):
+            return PostTarget("text", is_list, is_enum=True, enum_values=tuple(values))
+        if values and all(isinstance(v, bool) for v in values):
+            return PostTarget("boolean", is_list)
+        return None
+    if isinstance(current, type):
+        if issubclass(current, Enum):
+            return PostTarget(
+                "text", is_list, is_enum=True, enum_values=tuple(str(m.value) for m in current)
+            )
+        if issubclass(current, bool):
+            return PostTarget("boolean", is_list)
+        if issubclass(current, str):
+            return PostTarget("text", is_list)
+        if issubclass(current, int):
+            return PostTarget("number", is_list, is_int=True)
+        if issubclass(current, float):
+            return PostTarget("number", is_list)
+        if issubclass(current, datetime):
+            return PostTarget("date", is_list, is_datetime=True)
+        if issubclass(current, date):
+            return PostTarget("date", is_list)
+    return None
+
+
+def _own_record_function(cls: type) -> Any:
+    member = cls.__dict__.get(POST_RECORD_VALIDATOR_NAME)
+    return getattr(member, "__func__", member)
+
+
+def record_steps_of(cls: type) -> list[dict] | None:
+    """The record steps a class declares itself (not inherited) through :func:`post_record_validator`."""
+    steps = getattr(_own_record_function(cls), "__scinr_post_record__", None)
+    return [dict(s) for s in steps] if steps is not None else None
+
+
+_RECORD_PLANS: WeakKeyDictionary[type, list[tuple[str, Callable[[dict], dict]]]] = (
+    WeakKeyDictionary()
+)
+
+
+def _record_plan(cls: type[BaseModel]) -> list[tuple[str, Callable[[dict], dict]]]:
+    cached = _RECORD_PLANS.get(cls)
+    if cached is not None:
+        return cached
+    ctx = _RecordContext(
+        {name: _target_from_annotation(info.annotation) for name, info in cls.model_fields.items()}
+    )
+    plan: list[tuple[str, Callable[[dict], dict]]] = []
+    seen: set[int] = set()
+    # The steps of the parents run first, then those of the class: the class's own validator
+    # replaces the inherited one under the same name, so the chain is rebuilt from the MRO.
+    for klass in reversed(cls.__mro__):
+        function = _own_record_function(klass)
+        steps = getattr(function, "__scinr_post_record__", None)
+        if steps is None or id(function) in seen:
+            continue
+        seen.add(id(function))
+        for step in steps:
+            known = _FUNCTIONS.get(step.get("fn", ""))
+            if known is None or known.info.stage != "record":
+                continue
+            try:
+                parsed = known.args_model.model_validate(step.get("args", {}))
+                plan.append((step["fn"], known.make(parsed, ctx)))
+            except (ValidationError, ValueError, KeyError) as exc:
+                logger.warning(
+                    "Ignoring record step %s on %s: %s", step.get("fn"), cls.__name__, exc
+                )
+    _RECORD_PLANS[cls] = plan
+    return plan
+
+
+def post_record_validator(steps: Sequence[PostStep | Mapping[str, Any]]) -> Any:
+    """
+    The model validator that runs the record steps (``model.post``) before the fields are validated.
+
+    Set it in a class body as ``scinr_post_before = post_record_validator([...])`` (the name is
+    :data:`POST_RECORD_VALIDATOR_NAME`; fields starting with ``scinr_`` are reserved). A class
+    that extends another with record steps runs the parent's steps first and then its own.
+    A step that fails is skipped and the record goes on as it was.
+
+    Raises:
+        SpecError: A step has an unknown function or invalid arguments.
+    """
+    parsed_steps = _normalize_steps(steps)
+    problems = check_record_steps(parsed_steps)
+    if problems:
+        raise SpecError("; ".join(message for _, _, message in problems))
+
+    def scinr_post_before(cls: Any, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        title = cls.model_config.get("title") or cls.__name__
+        try:
+            plan = _record_plan(cls)
+        except Exception as exc:
+            logger.warning("Record steps of %s not run: %s", title, type(exc).__name__)
+            return data
+        current = data
+        for name, function in plan:
+            try:
+                changed = function(current)
+            except Exception as exc:
+                logger.warning("record step %s failed on %s: %s", name, title, type(exc).__name__)
+                _record(title, None, None, None, f"{name}: {type(exc).__name__}", fn=name)
+                continue
+            if changed is not current:
+                for key in changed.keys() | current.keys():
+                    before, after = current.get(key), changed.get(key)
+                    if before != after:
+                        _record(title, key, before, after, None, fn=name)
+                current = changed
+        return current
+
+    scinr_post_before.__scinr_post_record__ = [  # type: ignore[attr-defined]
+        s.model_dump(exclude_unset=True) for s in parsed_steps
+    ]
+    return model_validator(mode="before")(classmethod(scinr_post_before))
