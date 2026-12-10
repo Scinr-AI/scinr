@@ -43,7 +43,7 @@ enums:
 
 `enums.<Name>.values.<index>` is the path of a repeated value in the object form (`enums.<Name>.<index>` in the list form). The translators keep the description: `export_theme_spec` and `translate_python_theme` read the docstring of the enum, and `render_theme_python` writes it.
 
-A model has `base` (a [base profile](#base-profiles)) **or** `extends` (another model, of this theme or of a dependency), never both and never neither. It may also have `doc` (the docstring, which the LLM reads to choose the model), `metadata` (values that become `ClassVar`s) and `fields`.
+A model has `base` (a [base profile](#base-profiles)) **or** `extends` (another model, of this theme or of a dependency), never both and never neither, except that `extends` may be a list of models (`extends: [A, B]`) and then `base` may accompany it (the profile goes last in the class). It may also have `doc` (the docstring, which the LLM reads to choose the model), `metadata` (values that become `ClassVar`s) and `fields`.
 
 A field has `type`, `default`, `description` (the text the LLM reads to fill the field), `graph` (see [Graph options](#graph-options)) and `post` (see [Normalization functions](#normalization-functions)).
 
@@ -174,6 +174,13 @@ order_number:
         rel_type: FULFILS
 ```
 
+`target_model` is usually a model of this theme or of a theme in `depends_on`. It may also name a model of another
+visible theme that is not in `depends_on`: the relationship is then resolved **by name** when documents are ingested
+(warning `graph_reference_by_name`). Use it when the dependency would close a cycle (the other theme already depends on
+this one). The target theme is not loaded for that reason: if a job does not select it, the related nodes stay as
+empty nodes with only the `join_via` keys. A `join_via` field missing in such a target is only a warning, because the
+other theme can change on its own.
+
 `rel_type` must already be in the form scinr uses for relationship types (capital letters and underscores); a value that scinr would rewrite is an error.
 
 `normalization_model` and `normalization_source_fields` ask scinr to fill a structured model from other fields of the record with the LLM. The type of the field must be a model (`Model`, `Model | None` or `list[Model]`):
@@ -280,7 +287,7 @@ Each function only acts on values of its input kind (`text` is a string, `number
 | `extract` | `pattern` (1 to 500 characters), `group` (number or name, default `0`), `ignore_case`, `if_no_match`: `keep` (default) or `null` | text to text | any | `pattern: '\d{4}-\d{2}-\d{2}'`: `"Issued 2023-04-15 by QA"` becomes `"2023-04-15"` |
 | `map` | `values` (1 to 1000 pairs), `case_sensitive` (default `false`), `default`: `keep` (default) or `null` | text to text | any | `values: { IA: IAIN, IN: IAIN }`: `"ia"` becomes `"IAIN"` |
 | `null_if` | `values` (1 to 100 texts), `case_sensitive` (default `false`) | text to text | any | `values: ["N/A", "-"]`: `"n/a"` becomes `None` |
-| `number` | `decimal`: `"."` (default) or `","` | text to number | any | `decimal: ","`: `"1.234,5 mg"` becomes `1234.5` |
+| `number` | `decimal`: `"."` (default) or `","`; `min`, `max`: a number outside the range becomes `None` | text to number | any | `decimal: ","`: `"1.234,5 mg"` becomes `1234.5`; `max: 100`: `"500"` becomes `None` |
 | `round` | `digits` (0 to 10, default `0`) | number to number | any | `digits: 1`: `12.34` becomes `12.3` |
 | `date` | `formats`: up to 20 `strptime` formats (default: `%Y-%m-%d`, `%d/%m/%Y`, `%d-%m-%Y`, `%d.%m.%Y` and two with a time) | text to date | any | `{ fn: date }`: `"15/04/2023"` becomes `"2023-04-15"` |
 | `boolean` | `true_values` and `false_values` (defaults: `true yes y si sí 1` and `false no n 0`) | text to boolean | any | `{ fn: boolean }`: `"Sí"` becomes `true` |
@@ -288,8 +295,20 @@ Each function only acts on values of its input kind (`text` is a string, `number
 | `join` | `separator` (default `", "`) | list to text | non-list fields | `separator: "; "`: `["A", "B"]` becomes `"A; B"` |
 | `pad` | `length` (1 to 100), `char` (default `"0"`), `side`: `left` (default) or `right` | text to text | any | `length: 5`: `"42"` becomes `"00042"` |
 | `clear_if_empty` | `fields` (1 to 10 fields of the same model), `when`: `any` (default) or `all` | the whole record | any | see [Conditional clearing](#conditional-clearing) |
+| `enum` | `other_fallback` (default `false`): an unknown text becomes `other` if the enum has it; `unknown_to_none` (default `false`) | text to text | enum fields | `"WITHDRAWN "` becomes `"withdrawn"`; an unknown text such as `"gone"` is left as it is (the type rejects it) |
+| `key` | `case`: `lower` (default), `upper` or `keep`; `accents`: `strip` (default) or `keep`; `punctuation`: `space` (default), `remove` or `keep`; `spaces`: `collapse` (default), `underscore` or `remove`; `drop_placeholders` (default `true`) | text to text | any | `"  Café  Bayer-AG "` becomes `"cafe bayer ag"`; `spaces: underscore`: `"cafe_bayer_ag"`; `"N/A"` becomes `None` |
+| `slug` | `separator` (default `"-"`) | text to text | any | `"Bayer AG (DE)"` becomes `"bayer-ag-de"` |
+| `unique` | none | list to list | list fields | `["a", "b", "a"]` becomes `["a", "b"]` (empty items are dropped too) |
+| `first` | none | list to one value | fields that are not lists | `[null, "", "x"]` becomes `"x"` |
+| `label_key` | `language_field`: a field of the record that holds the language (only inside `derive`) | text to text | any | `"Asma"` with language `es` becomes `"LBL:es:asma"` (`und` without language) |
+| `derive` | `target`, `from` (1 or more fields), `join`, `steps`, `prefix`, `when`: `empty` (default) or `always`, `default` | the record (**model `post`**) | n/a | see [Record steps](#record-steps) |
+| `clear_values` | `fields` (a list or `"*"`), `values` (1 or more texts), `ignore_case` (default `true`) | the record (**model `post`**) | n/a | `values: ["N/A", "-"]`: `"n/a"` becomes `None`; in a list, the item is dropped |
+| `split_fields` | `fields`, `separators` (default `";|\n"`, one character each) | the record (**model `post`**) | n/a | `"a; b"` becomes `["a", "b"]`; placeholders and empty pieces are dropped |
+| `slug_fields` | `fields`, `separator` (default `"-"`) | the record (**model `post`**) | n/a | `"Asthma Care 2024"` becomes `"asthma-care-2024"` |
 
 `number` takes the first number in the text, drops the thousands separators and reads `decimal` as the decimal mark. In an `int` field it returns an `int`, and a value with decimals is a failure. `date` writes ISO text (`YYYY-MM-DD`, or the full timestamp in a `datetime` field).
+
+`derive`, `clear_values`, `split_fields` and `slug_fields` work on the whole record: they are written in the `post` of a **model**, never of a field (and the other functions never in a model: that is the error `post_wrong_level`). `unique` and `first` work on a whole list, so on a list field `unique` closes the group of item functions before it and runs on the list built so far.
 
 ### Chains and types
 
@@ -388,6 +407,63 @@ class BatchRecord(BaseModel):
 ```
 
 The second argument is the type of the field as it would appear in a spec; scinr uses it to check the chain when the class is defined.
+
+### Record steps
+
+The `post` of a **model** is a list of steps that look at the whole record. They run in order, **before** the fields are validated and before the `post` of any field, so a step sees the input as the LLM or the table gave it (use `trim` or `key` in `steps` when you need it clean). Like the field chains, they are deterministic and run on documents, tabular ingestion and the dry run alike.
+
+```yaml
+spec_version: 1
+theme:
+  path: products
+  description: "Products with a key derived from their name"
+models:
+  Product:
+    base: plain
+    doc: "A product as printed on a leaflet."
+    post:
+      - fn: clear_values               # "N/A" and "-" become empty in every field
+        args: { fields: "*", values: ["N/A", "-"] }
+      - fn: split_fields               # "a; b" becomes ["a", "b"]
+        args: { fields: [aliases] }
+      - fn: derive                     # the key comes from the name when it is missing
+        args: { target: product_key, from: [name], steps: [{ fn: key }] }
+      - fn: derive                     # ...and from the first alias when there is no name
+        args: { target: product_key, from: [aliases], steps: [{ fn: key }] }
+    fields:
+      name: { type: "str | None", default: null, description: "Name of the product." }
+      product_key: { type: "str | None", default: null, description: "Key of the product." }
+      aliases: { type: "list[str]", default: [], description: "Other names." }
+selectable: [Product]
+```
+
+How `derive` works:
+
+- It takes the first value of `from` that is not empty or a placeholder (`"N/A"`, `"no data"`, `"null"`...). With `join` it needs **all** the sources and joins them (`join: "|"` gives `subject|predicate|object`). Each value goes through `steps` first, so `steps` apply to every source before the join; `label_key` reads the language from `language_field`. `prefix` is added in front of the result.
+- With `when: empty` (the default) it writes `target` only when the field is empty, so a key that is already there is never replaced and applying the step twice gives the same result. `when: always` overwrites and is **not** idempotent: use it only on purpose.
+- If the result is empty it writes `default` (nothing when `default` is not given).
+- Two `derive` for the same target are a fallback chain (the second only runs when the first left the field empty). If either one is `always` it is an error, because one would overwrite the other.
+
+A record step that fails is skipped: the record goes on as it was and the next step runs. It is logged and listed in `post_changes` of the dry run (`fn` names the step), never with the value.
+
+A model that extends another runs the steps of the parent first and then its own. In Python, the same steps are written with `post_record_validator` in a class attribute named `scinr_post_before` (the name is reserved, like `scinr_post_after`):
+
+```python
+from pydantic import BaseModel, Field
+
+from scinr.newton.spec import post_record_validator
+
+
+class Product(BaseModel):
+    name: str | None = Field(default=None, description="Name of the product.")
+    product_key: str | None = Field(default=None, description="Key of the product.")
+
+    scinr_post_before = post_record_validator(
+        [{"fn": "derive", "args": {"target": "product_key", "from": ["name"], "steps": [{"fn": "key"}]}}]
+    )
+```
+
+`compare_model_behaviour(a, b, samples)` validates the same inputs with two classes (for example a hand-written one and the one built from a spec) and lists every field that comes out different, so you can check that a spec reproduces the validators of a Python class.
 
 ### Conditional clearing
 
@@ -548,9 +624,115 @@ selectable: [Contract]
 ```
 
 - Dependency paths are unique and the dependencies cannot form a cycle (a theme cannot depend on itself).
-- A dependency must exist and must not be archived. Using a model of a theme that is not in `depends_on` is the error `reference_not_in_depends_on`.
+- A dependency must exist and must not be archived. Using a model of a theme that is not in `depends_on` is the error `reference_not_in_depends_on`, except as the `target_model` of a graph relationship (resolved by name, warning `graph_reference_by_name`).
 - Model and enum names are unique across **all** the themes available to the user, because scinr resolves models by class name. A model that has the name of another theme's model is the error `model_name_conflict`.
 - `configure()` builds the dependencies before the themes that use them (see [Using specs in the pipeline](#using-specs-in-the-pipeline)); give it the spec of every dependency in `user_theme_specs`.
+
+---
+
+## Support themes
+
+Models that several themes share (an `Organization`, a `Place`, a base record) do not belong to any theme the user can pick. Put them in a **support theme**: a spec with `theme.role: support`.
+
+```yaml
+spec_version: 1
+theme:
+  path: onto/core
+  description: "Concepts shared by the clinical themes."
+  role: support
+models:
+  Organization:
+    base: plain
+    doc: "An organization."
+    fields:
+      name:
+        type: "str | None"
+        default: null
+        description: "Name."
+        graph: { entity_label: Organization }
+```
+
+- A support theme has **no** `selectable` list (listing models is the error `support_has_selectable`). It does not get `selectable_empty`, `unreachable_model` or `no_entity_label`, because its models are used by the themes that depend on it.
+- It is built and kept **for resolution only**: its classes are found by name (`get_resolution_classes`, `theme_for_class`), but it is not in `get_theme_list_for_prompt` or `get_all_theme_paths`, and it cannot be enabled. If it appears in `enabled_user_themes` it is ignored with a warning in the log.
+- A theme loads it with `depends_on`, like any other dependency. Pass its spec to `configure(user_theme_specs=...)` together with the themes that use it.
+- `dry_run_extraction` rejects a support theme: test a theme that uses it.
+- The role is written to the document only when it is `support`, so the `spec_hash` of a spec without it does not change.
+
+## Selecting models of a dependency
+
+`selectable` can list models defined in a theme of `depends_on` (a *re-exported* model). The built theme offers the very same class as the dependency, not a copy.
+
+```yaml
+spec_version: 1
+theme:
+  path: onto/care
+  description: "Clinical care."
+  depends_on: [onto/core]
+models:
+  Visit:
+    base: plain
+    doc: "A visit."
+    fields:
+      site:
+        type: "Organization | None"
+        default: null
+        description: "Where."
+selectable: [Visit, Organization]
+```
+
+A name that belongs to a theme that is not in `depends_on` is the error `reference_not_in_depends_on`; a name that exists nowhere is `unknown_selectable`.
+
+## Theme bundles
+
+A **bundle** holds several theme specs in one document so they are validated and created together. Each item of `themes` is a whole `ThemeSpec`, identical to the same theme in its own file (so it has the same `spec_hash`). The order of the list does not matter: themes are validated dependencies first, so they can see each other.
+
+```yaml
+bundle_version: 1
+description: "Clinical care and its shared concepts"
+themes:
+  - spec_version: 1
+    theme:
+      path: onto/core
+      description: "Concepts shared by the clinical themes."
+      role: support
+    models:
+      Organization:
+        base: plain
+        doc: "An organization."
+        fields:
+          name:
+            type: "str | None"
+            default: null
+            description: "Name."
+            graph: { entity_label: Organization }
+  - spec_version: 1
+    theme:
+      path: onto/care
+      description: "Clinical care."
+      depends_on: [onto/core]
+    models:
+      Visit:
+        base: plain
+        doc: "A visit."
+        fields:
+          site:
+            type: "Organization | None"
+            default: null
+            description: "Where."
+    selectable: [Visit, Organization]
+```
+
+```python
+from scinr.newton.spec import load_theme_bundle, validate_theme_bundle
+
+bundle = load_theme_bundle(open("bundle.yaml").read())
+result = validate_theme_bundle(bundle)
+print(result.order)           # theme paths, dependencies first
+print(result.has_errors())    # True if the bundle or any theme has an error
+print(result.issues)          # {theme path: [SpecIssue, ...]}
+```
+
+`validate_theme_bundle` adds the bundle codes `unknown_bundle_version`, `bundle_duplicate_path`, `bundle_path_taken` and `bundle_dependency_cycle` (a cycle of `depends_on`, written as `a -> b -> a`). A theme that depends on a theme that failed is not validated on its own. `dump_theme_bundle` and `theme_bundle_json_schema` write a bundle and its JSON Schema; `BundleLimits` bounds the number of themes.
 
 ---
 
@@ -586,23 +768,24 @@ The first argument is a `ThemeSpec`, a mapping or YAML or JSON text. A document 
 | `model_name_conflict` | A model or enum named like one of another available theme. |
 | `invalid_type` | A `type` that does not follow the grammar (the message gives the position). |
 | `unknown_type_reference` | A type names something that is not an enum or model of this theme or its dependencies. |
-| `reference_not_in_depends_on` | A type, `extends`, `one_of` or `target_model` uses a model of a theme that is not in `depends_on`. |
+| `reference_not_in_depends_on` | A type, `extends`, `one_of` or `selectable` uses a model of a theme that is not in `depends_on`. |
 | `invalid_discriminator` | In a `one_of`: an option that does not exist, a discriminator that is not a field of every option, or one that is not a `Literal`. |
-| `base_and_extends` | A model with both `base` and `extends`, or with neither. |
+| `base_and_extends` | A model with both `base` and `extends` (unless `extends` is a list), with neither, or with an empty list. |
+| `invalid_mro` | The parents in `extends` cannot be put in a consistent order (as Python's C3 rule). |
 | `unknown_base` | `base` is not a registered profile. |
 | `missing_metadata` | The profile requires metadata (also through `extends`) that the model does not give. |
 | `invalid_metadata` | A required metadata whose value does not fit its type. |
 | `unknown_extends` / `extends_cycle` | `extends` names a model that does not exist / the inheritance is circular. |
-| `graph_unknown_field` | `to_field` is not a field of the model, or `join_via` names a field that does not exist in the source or the target model. |
+| `graph_unknown_field` | `to_field` is not a field of the model, or `join_via` names a field that does not exist in the source or the target model. In a relationship resolved by name, a missing target field is a warning. |
 | `invalid_rel_type` | A `rel_type` that scinr would change when normalizing it. It is a **warning** (the message gives the value Newton will write, e.g. `Q&A_X` becomes `Q_A_X`); it is an error only when the value has no letters or digits. |
 | `normalization_target_not_model` | `normalization_model` on a field whose type is not a model. |
 | `unknown_normalization_source` | A `normalization_source_fields` name that is not a field of the model, or is the field itself. |
 | `unknown_dependency` / `archived_dependency` | A theme in `depends_on` that does not exist / is archived. |
 | `dependency_cycle` | The theme depends on itself, directly or not. |
-| `post_not_supported` | `post` on a model (reserved; it goes on fields). |
+| `post_wrong_level` | A function in the wrong `post`: a record function (`derive`, `clear_values`, `split_fields`, `slug_fields`) on a field, or a field function in the `post` of a model. |
 | `post_unsupported_field` | A value function on a field whose type does not admit it (a model, a union, `list[list[...]]`, a mixed `Literal`). |
 | `unknown_post_function` | A `fn` that is not in the catalog. |
-| `invalid_post_args` | Arguments that do not fit the function (an extra key, a wrong type or range, a regular expression that does not compile), more than 10 steps, or a misplaced `clear_if_empty`. |
+| `invalid_post_args` | Arguments that do not fit the function (an extra key, a wrong type or range, a regular expression that does not compile), more than 10 steps, a misplaced `clear_if_empty`, `enum` on a field that is not an enum, or a record step that names a field the model does not have or derives the same field twice with `when: always`. |
 | `post_type_mismatch` | A step that does not follow the previous one, a result that does not fit the field, `split` outside a list or `join` in one, or `clear_if_empty` on a field that takes neither `null` nor a list. |
 | `post_dependency_cycle` | The `clear_if_empty` rules of a model depend on each other in a circle. |
 | `selectable_empty` / `unknown_selectable` | `selectable` is empty / names a model that does not exist. |
@@ -613,6 +796,7 @@ The first argument is a `ThemeSpec`, a mapping or YAML or JSON text. A document 
 | Code | When |
 | :--- | :--- |
 | `unknown_target_model` | `target_model` is not a model of any available theme. scinr creates an empty node as a forward reference; it fills in if that model is ever extracted. |
+| `graph_reference_by_name` | `target_model` is a model of a visible theme that is not in `depends_on`: the relationship is resolved by name at ingestion. |
 | `missing_description` | A model without `doc` or a field without `description`: the LLM has less to go on. |
 | `unreachable_model` | A model that no selectable model reaches through its types, `one_of` or `extends`. |
 | `no_entity_label` | No field of the theme has `entity_label`: it will create no entities in the graph. |
@@ -715,6 +899,46 @@ by_name = {cls.__name__: cls for cls in built.all_models}
 for original in node.all_models:
     assert compare_model_classes(original, by_name[original.__name__]) == []
 ```
+
+---
+
+## Translating a package of themes
+
+`translate_python_bundle_zip(data, profiles=...)` (and `translate_python_bundle(files, ...)` for files in memory) reads a whole Python package that contains many themes and returns a `BundleTranslationResult`: a `ThemeBundle` plus the issues of each theme. Like the single-theme translators it only parses the syntax tree: **nothing is imported or run**.
+
+```python
+from scinr.newton.spec import dump_theme_bundle, translate_python_bundle_zip, validate_theme_bundle
+
+PROFILES = {"ontology.base:ExtractionModel": "ontology_extraction"}   # "<module>:<Class>" -> profile name
+result = translate_python_bundle_zip(open("ontology.zip", "rb").read(), profiles=PROFILES)
+print(result.has_errors(), [(t.path, t.role) for t in result.themes])
+validation = validate_theme_bundle(result.bundle)
+print(dump_theme_bundle(result.bundle))
+```
+
+- **Units.** Every folder with a `catalog.py` is a *theme* (the deepest catalog owns each file). The files that no catalog owns are *shared modules*: each folder of them becomes a **support theme**.
+- **Paths.** A theme path is `"<prefix>/<folder relative to the package root>"`. The prefix is the root folder of the zip, or the `path_prefix` argument (without a root folder and without `path_prefix`, `bundle_prefix_required`). A shared folder that is the parent of a theme, or the root, gets the path `"<folder>/shared"`. `package` is the dotted name of the root, used to match `profiles`.
+- **Names are global.** Imports between units are resolved by class name, so a class name defined twice in the package is the error `duplicate_class`. Each import of a class of another unit becomes an entry in `depends_on`, and a model of another unit listed in `SELECTABLE_MODELS` becomes a re-exported selectable.
+- **Profiles.** Base classes with code (validators, `model_post_init`) cannot be translated. Register them as base profiles in the service and pass `profiles` (qualified name to profile name) so models can extend them with `base:`. A base with code that is not a registered profile gives the warning `base_class_with_code`.
+- **Cycles.** A shared module that only re-exports its sub-themes is dropped (`aggregator_module_dropped`); the selectables a parent lists from its own sub-theme are dropped too (`descendant_selectable_dropped`), also when its `SELECTABLE_MODELS` joins the lists imported from the catalogs of its sub-themes (`_A + _B`, `[*_A]`). A parent left with no selectable model for that reason becomes a support theme with its own models (`theme_demoted_to_support`). A cycle made only of shared modules is merged into one support theme. Any other cycle is `bundle_dependency_cycle`.
+- **Archive limits.** `ArchiveLimits` is applied **before** any content is read: unpacked size (25 MB), number of files (2000), compression ratio per file (100), path length (255) and number of themes (200). Absolute paths, `..`, backslashes, symbolic links, encrypted files and nested zips are refused or ignored.
+
+## Lenient translation
+
+`translate_python_theme`, `translate_python_zip` and the bundle translators accept `mode="lenient"` (the default of the bundle translators; the single-theme functions keep `mode="strict"`). Lenient mode keeps a model that has code and reports what it could not express as a **warning**; a model that cannot be translated at all is still an error.
+
+| Code | What is lost |
+| :--- | :--- |
+| `code_dropped` | Methods, validators, class decorators and other statements of a class: the model keeps the fields only. |
+| `model_config_dropped` | `model_config` (including its `json_schema_extra`, such as ontology IRIs): the model keeps the configuration of its base profile. |
+| `module_code_dropped` | Functions, statements and imports of a module that only that code used. |
+| `field_template_approximated` | A field helper with statements besides its assignments and its `return Field(...)`: they are ignored when it is expanded. |
+| `field_value_approximated` | A call that is not a `Field` and is not a helper that returns one: only the type and the description are kept. |
+| `graph_key_dropped` | `json_schema_extra` keys the format has no place for. |
+| `metadata_dropped` | A `ClassVar` whose value is not a literal. |
+| `base_class_with_code` | A base class with code that is not a registered profile. |
+
+A helper such as `def _text(description, extra=None): return Field(default=None, description=description, json_schema_extra=extra)` is expanded where it is called, so `_text("...")` and `_text("...", {...})` give a normal field.
 
 ---
 

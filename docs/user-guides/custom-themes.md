@@ -606,7 +606,7 @@ registry.find_best_theme("my_theme")  # exact match → parent theme
 
 A theme does not have to be Python code. A **theme spec** is a YAML or JSON document that describes the same enums, models, fields and graph options; scinr validates it and builds the classes itself, without running anything you wrote. Pass specs to `configure(user_theme_specs=[...], spec_namespace=..., spec_tenant_id=...)` and they register as user themes, filtered by `enabled_user_themes` like any other.
 
-Use a spec when the theme comes from a user or a tool that cannot ship code; keep a Python theme when you need validators, methods or a `model_config` of your own. The translators (`export_theme_spec`, `translate_python_theme`, `render_theme_python`) convert between the two when the code fits what a spec can say. See the [Theme Specs](theme-specs.md) guide for the format, the normalization functions, validation and the dry run.
+Use a spec when the theme comes from a user or a tool that cannot ship code; keep a Python theme when you need validators, methods or a `model_config` of your own (the lenient translation drops them with a warning, and the logic of a base class can stay in a registered base profile that the specs name with `base:`). The translators (`export_theme_spec`, `translate_python_theme`, `render_theme_python`) convert between the two when the code fits what a spec can say. See the [Theme Specs](theme-specs.md) guide for the format, the normalization functions, validation and the dry run. To bring a whole Python package of themes, see [Translating a package of themes](theme-specs.md#translating-a-package-of-themes); for models shared between themes, see [Support themes](theme-specs.md#support-themes).
 
 ---
 
