@@ -5,6 +5,97 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.7.1] - 2026-12-10
+
+A whole ontology can now be uploaded as several themes. Shared models live in **support themes** (loaded only for
+the themes that use them), a theme can select models of its dependencies, several themes travel together in a
+**bundle** document, and a tolerant translator turns a Python package with nested themes into a bundle without
+running it. Existing specs, hashes and the single-theme functions keep working as before.
+
+### Added
+
+- Generic normalization functions. The `post` of a **model** now holds *record steps*, which run in a
+  `model_validator(mode="before")` named `scinr_post_before` (`post_record_validator`, `record_steps_of`) before the
+  fields are validated: `derive` (a key or id made from other fields, with `join`, `prefix`, `steps`, `when` and
+  `default`), `clear_values`, `split_fields` and `slug_fields`. A child model runs the steps of its parent first.
+  New field functions: `enum`, `key`, `slug`, `unique`, `first`, `label_key` (a step of `derive`), and `min`/`max` for
+  `number`. A function in the wrong `post` gives the new issue `post_wrong_level`; the old `post_not_supported` no
+  longer exists. `compare_model_behaviour(a, b, samples)` compares what two classes do with the same inputs. The
+  `spec_hash` of specs without `post` in their models does not change.
+- Support themes: a theme spec can declare `theme.role: support` (`ThemeRole`, `ThemeInfo.role`, `ThemeNode.role`).
+  A support theme holds models and enums shared by other themes and has no selectable models: validation accepts
+  it without `selectable` (new code `support_has_selectable`), it is loaded only for the themes that depend on it,
+  and `ThemeRegistry.support_theme_paths()` lists them. The role is written to a document only when it is `support`,
+  so the `spec_hash` of existing specs does not change.
+- Theme bundles: `ThemeBundle` (`bundle_version`, `description`, `themes`: a list of whole `ThemeSpec`, each with the
+  same `spec_hash` as when it is read alone) with `load_theme_bundle`, `dump_theme_bundle`, `theme_bundle_json_schema`
+  and `SUPPORTED_BUNDLE_VERSIONS`. `validate_theme_bundle` validates the themes together, dependencies first, so they
+  see each other (re-exports, name clashes); it adds `unknown_bundle_version`, `bundle_duplicate_path`,
+  `bundle_path_taken` and `bundle_dependency_cycle` (`bundle_order`, `BundleLimits`, `BundleValidation`).
+  `available_theme_from_spec` describes a spec that is not loaded for the themes that depend on it.
+- A theme can list in `selectable` the models of the themes in its `depends_on` (re-exported models). A name that
+  belongs to a theme that is not in `depends_on` gives the new issue `reference_not_in_depends_on`.
+- Python themes: `catalog.py` can set `THEME_ROLE = "support"` and can import models of its dependencies in
+  `SELECTABLE_MODELS`; `translate_python_theme`, `render_theme_python` and `export_theme_spec` handle both.
+- Bundle translator: `translate_python_bundle_zip` and `translate_python_bundle` turn a Python package with nested
+  themes, shared modules and base classes with code into a `ThemeBundle` without running anything. Every folder with
+  a `catalog.py` is a theme; the shared modules of each folder become support themes; imports between themes become
+  `depends_on` and re-exported selectables (`BundleTranslationResult`, `BundleThemeTranslation`). Shared modules that
+  only re-export their sub-themes are dropped, and cycles made only of shared modules are merged into one support
+  theme. The zip is read with `ArchiveLimits` (size, files, compression ratio, unsafe paths and links) before any
+  content is read.
+- Lenient translation: `translate_python_theme` and `translate_python_zip` accept `profiles` (qualified name to base
+  profile) and `mode="lenient"`, which keeps a model that has methods, validators or `model_config` and reports what
+  it dropped as warnings (`code_dropped`, `model_config_dropped`, `module_code_dropped`, `field_value_approximated`,
+  `field_template_approximated`, `graph_key_dropped`, `metadata_dropped`). The default stays `"strict"`.
+
+- Multiple inheritance in specs: `extends` accepts a list of models (`extends: [A, B]`) and a list can be combined
+  with `base` (the profile goes last in the class). A single name is still written and hashed as before, so the
+  `spec_hash` of existing specs does not change. Validation reports `unknown_extends` at `extends[i]` and the new
+  code `invalid_mro` when the order of the parents cannot be linearised; build, render, export and the translators
+  handle several parents (`ModelSpec.parents()`).
+- Bundle translator: classes with the same name in different themes are renamed by appending the PascalCase theme
+  name (`KeyDateLawAndJustice`; the shared unit nearest the root keeps its name) with the warning
+  `class_renamed_for_uniqueness` (`class_rename_conflict` if the new name is taken). `target_model` of graph
+  relationships written as strings adds the owner theme to `depends_on` with the warning `depends_on_inferred`.
+- `ensure_catalog_models` and the catalog traversal log a warning when two different classes share a name
+  (the last one is still the one that is written).
+
+### Changed
+
+- Bundle translator: a graph relationship whose `target_model` is defined by another theme adds that theme to
+  `depends_on` (`depends_on_inferred`), unless the dependency would close a cycle that includes a selectable theme;
+  then the relationship is kept without the dependency and resolved by name (warning `graph_reference_by_name`).
+  It is dropped with the warning `graph_reference_dropped` only when its target is ambiguous (a class name that
+  several themes define), when the theme of its target could not be translated, or when it is kept by name and
+  `join_via` names a field the target does not have. Re-importing an ontology may bring back relationships that
+  were dropped before. In lenient mode an enum member that is not a text literal is dropped with
+  `enum_member_dropped`.
+- Validation: a graph relationship (`instance_relationships`) may target a model of a visible theme that is not in
+  `depends_on`: it is resolved by name at ingestion and gives the warning `graph_reference_by_name` instead of the
+  error `reference_not_in_depends_on`; a `join_via` field missing in that target is a warning too. Types, `extends`,
+  `one_of` and `selectable` still need `depends_on`.
+- Validation: the fields a base profile (other than `plain`) brings are not visible to the validator, so the source
+  fields of a normalization (`normalization_source_fields`, `join_via` targets) are not judged for a model that has one.
+- Lenient translation keeps a field whose `description` or `json_schema_extra` cannot be evaluated and drops only
+  that part (`field_description_dropped`, `field_extra_dropped`); several base profiles keep the first one
+  (`base_profile_dropped`); a `NamedTuple` is left out (`named_tuple_dropped`). Strict mode is unchanged.
+- Spec themes with role `support` are loaded for resolution only: they are not in `get_theme_list_for_prompt`
+  or `get_all_theme_paths`, they cannot be enabled (`enabled_user_themes` ignores them with a warning), and
+  `dry_run_extraction` rejects them.
+
+### Fixed
+
+- A theme built from a specification can use an enum that its dependency defines even if no model of that dependency
+  uses it. `ThemeNode.enums` keeps the enums a built theme defines, and building and validating the themes that depend
+  on it look there (before, the enum was only found through the fields of the dependency's models and the dependent
+  failed with `unknown_type_reference`).
+- Bundle translator: a parent theme that only offered the models of its sub-themes (its `SELECTABLE_MODELS` lists them,
+  or joins the lists imported from their catalogs with `_A + _B`, `[*_A]`) no longer ends with no selectable model
+  (`selectable_empty`, and its sub-themes could not be built). The listed models are dropped
+  (`descendant_selectable_dropped`) and the theme becomes a support theme that keeps its own models
+  (`theme_demoted_to_support`). Any other computed `SELECTABLE_MODELS` is still `non_literal_value`.
+
 ## [0.7.0] - 2026-12-08
 
 Extraction themes can now be described as data. A **theme spec** is a YAML or JSON document with the enums,

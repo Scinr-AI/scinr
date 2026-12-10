@@ -16,6 +16,14 @@ Declarative theme specifications. See the [Theme Specs guide](../user-guides/the
 
 ::: scinr.newton.spec.io.theme_spec_json_schema
 
+::: scinr.newton.spec.models.ThemeBundle
+
+::: scinr.newton.spec.io.load_theme_bundle
+
+::: scinr.newton.spec.io.dump_theme_bundle
+
+::: scinr.newton.spec.io.theme_bundle_json_schema
+
 ## Validation
 
 ::: scinr.newton.spec.validation.validate_theme_spec
@@ -29,6 +37,16 @@ Declarative theme specifications. See the [Theme Specs guide](../user-guides/the
 ::: scinr.newton.spec.validation.AvailableTheme
 
 ::: scinr.newton.spec.validation.SpecLimits
+
+::: scinr.newton.spec.validation.available_theme_from_spec
+
+::: scinr.newton.spec.bundle.validate_theme_bundle
+
+::: scinr.newton.spec.bundle.bundle_order
+
+::: scinr.newton.spec.bundle.BundleValidation
+
+::: scinr.newton.spec.bundle.BundleLimits
 
 ## Building
 
@@ -52,6 +70,10 @@ Declarative theme specifications. See the [Theme Specs guide](../user-guides/the
 
 ::: scinr.newton.spec.post.post_model_validator
 
+::: scinr.newton.spec.post.post_record_validator
+
+::: scinr.newton.spec.post.record_steps_of
+
 ::: scinr.newton.spec.post.PostFunctionInfo
 
 ## Translators
@@ -64,9 +86,21 @@ Declarative theme specifications. See the [Theme Specs guide](../user-guides/the
 
 ::: scinr.newton.spec.translate.TranslationResult
 
+::: scinr.newton.spec.translate_bundle.translate_python_bundle_zip
+
+::: scinr.newton.spec.translate_bundle.translate_python_bundle
+
+::: scinr.newton.spec.translate_bundle.BundleTranslationResult
+
+::: scinr.newton.spec.translate_bundle.BundleThemeTranslation
+
+::: scinr.newton.spec._archive.ArchiveLimits
+
 ::: scinr.newton.spec.render.render_theme_python
 
 ::: scinr.newton.spec.equivalence.compare_model_classes
+
+::: scinr.newton.spec.equivalence.compare_model_behaviour
 
 ## Dry run
 
