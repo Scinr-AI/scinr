@@ -42,6 +42,7 @@ from scinr.newton.tabular.rows import (
     _PARALLEL_ROW_WRITES,
     _ROW_BATCH_SIZE,
     RowBatchFactory,
+    RowSchema,
     _build_normalization_dedup_map,
     _build_row_dict,
     _instantiate_composite_from_row,
@@ -49,6 +50,7 @@ from scinr.newton.tabular.rows import (
     _instantiate_composite_with_normalization,
     _sanitize_rel_type,
     compute_row_normalization_keys,
+    resolve_row_schema,
 )
 from scinr.newton.utils.theme_registry import catalog_tenants_for
 from scinr.newton.utils.uid import make_uid
@@ -57,6 +59,7 @@ if TYPE_CHECKING:
     from scinr.newton.annotation.models import AnnotationDecision
     from scinr.newton.graph.sinks import TabularSink
     from scinr.newton.tabular.models import ColumnMapping
+    from scinr.newton.tabular.normalization.engine import NormalizationEngine
     from scinr.newton.tabular.state import TabularFileData
 
 logger = logging.getLogger(__name__)
@@ -114,11 +117,6 @@ async def write_tabular_subgraph(
         RuntimeError: If the owning Document does not exist.
         GraphError: If the engine fails.
     """
-    from scinr.newton.entity_extraction.model_resolver import resolve_model_class
-    from scinr.newton.entity_extraction.schema_composer import (
-        compose_extraction_schema,
-    )
-
     store = get_graph_store()
     table_node_id = f"table_{sheet_index + 1}"
     table_composite_id = make_structure_node_id(
@@ -167,62 +165,16 @@ async def write_tabular_subgraph(
         )
 
         # Step 6: resolve model class and build composite schema (once, reused for all rows)
-        primary_cls = None
-        composite_cls = None
-        primary_field_name = None
-        comp_class_names: list[str] = []
-        comp_cls_map: dict[str, type] = {}
-
-        if decision.matched_model_class is not None:
-            try:
-                primary_cls = resolve_model_class(decision.matched_model_class)
-                comp_cls_list = []
-                for cm in decision.complementary_models:
-                    try:
-                        resolved = resolve_model_class(cm.model_class)
-                        comp_cls_list.append(resolved)
-                        comp_class_names.append(cm.model_class)
-                        comp_cls_map[cm.model_class] = resolved
-                    except KeyError:
-                        logger.warning(
-                            "tabular: complementary model '%s' not in registry",
-                            cm.model_class,
-                        )
-
-                # Build composite schema (primary + complementary + supplementary)
-                composite_cls = compose_extraction_schema(
-                    primary_class=primary_cls,
-                    complementary_classes=comp_cls_list,
-                    supplementary_fields=[sf.model_dump() for sf in decision.supplementary_fields],
-                )
-                primary_field_name = _to_snake_case(primary_cls.__name__)
-                logger.info(
-                    "tabular: using model '%s' for extraction (%d comp, %d supp)",
-                    decision.matched_model_class,
-                    len(comp_cls_list),
-                    len(decision.supplementary_fields),
-                )
-            except KeyError:
-                logger.warning(
-                    "tabular: model '%s' not found in registry, falling back to raw storage",
-                    decision.matched_model_class,
-                )
-                primary_cls = None
+        schema = resolve_row_schema(decision)
+        primary_cls = schema.primary_cls if schema is not None else None
+        composite_cls = schema.composite_cls if schema is not None else None
+        primary_field_name = schema.primary_field_name if schema is not None else None
+        comp_class_names: list[str] = schema.comp_class_names if schema is not None else []
+        comp_cls_map: dict[str, type] = schema.comp_cls_map if schema is not None else {}
 
         # Step 7: process rows — bifurcate based on normalization
         cfg = get_config()
-        has_normalization = (
-            primary_cls is not None
-            and cfg.normalization_enabled
-            and (
-                instance_has_normalizable_fields(primary_cls)
-                or any(
-                    instance_has_normalizable_fields(comp_cls_map[cn])
-                    for cn in comp_class_names
-                    if comp_cls_map.get(cn) is not None
-                )
-            )
-        )
+        has_normalization = uses_tabular_normalization(schema, cfg)
 
         write_kwargs = dict(
             sink=sink,
@@ -350,6 +302,100 @@ async def _run_bounded(
         raise
 
 
+def uses_tabular_normalization(schema: RowSchema | None, cfg: Any) -> bool:
+    """Whether a sheet takes the normalization-first write path.
+
+    Only when the rows have a model (*schema*), ``cfg.normalization_enabled`` is set and the
+    primary or a resolved complementary class has a field with ``normalization_model: True``.
+    """
+    return (
+        schema is not None
+        and cfg.normalization_enabled
+        and (
+            instance_has_normalizable_fields(schema.primary_cls)
+            or any(
+                instance_has_normalizable_fields(schema.comp_cls_map[cn])
+                for cn in schema.comp_class_names
+                if schema.comp_cls_map.get(cn) is not None
+            )
+        )
+    )
+
+
+def tabular_normalization_llm(cfg: Any) -> Any:
+    """The LLM of the tabular normalization: ``normalization_llm``, else ``llm``.
+
+    Raises:
+        ConfigurationError: Neither is configured.
+    """
+    norm_llm = cfg.normalization_llm or cfg.llm
+    if norm_llm is None:
+        raise ConfigurationError(
+            "Tabular normalization requires an LLM, but none is configured. "
+            "Pass llm=... to configure() or set MODEL_ID."
+        )
+    return norm_llm
+
+
+async def normalize_unique_keys(
+    dedup_map: dict[str, NormalizationEntry], cfg: Any, llm: Any
+) -> NormalizationEngine:
+    """Normalize the unique keys of *dedup_map* with *llm*; the results land in ``result_cache``.
+
+    The keys are grouped by target type (the LLM needs homogeneous batches) and sent in
+    batches of ``cfg.normalization_batch_size``, each under the global ``get_llm_semaphore()``,
+    with at most ``cfg.llm_concurrency`` batch tasks alive. A batch that fails leaves its keys
+    out of the cache (``process_key_batch`` logs it).
+    """
+    from scinr.newton.tabular.normalization.engine import NormalizationEngine
+
+    # Create engine (persists across all key batches)
+    engine = NormalizationEngine(
+        llm=llm,
+        batch_size=cfg.normalization_batch_size,
+    )
+
+    # Group unique keys by target_type (LLM needs homogeneous batches)
+    keys_by_type: dict[str, list[NormalizationEntry]] = {}
+    for entry in dedup_map.values():
+        type_key = entry.target_type.__name__
+        if type_key not in keys_by_type:
+            keys_by_type[type_key] = []
+        keys_by_type[type_key].append(entry)
+
+    # Collect all key batches (lists of references to entries already in dedup_map)
+    all_key_batches: list[tuple[list[NormalizationEntry], str]] = []
+    for type_name, type_entries in keys_by_type.items():
+        for key_batch_start in range(0, len(type_entries), cfg.normalization_batch_size):
+            key_batch = type_entries[
+                key_batch_start : key_batch_start + cfg.normalization_batch_size
+            ]
+            all_key_batches.append((key_batch, type_name))
+
+    # LLM normalization of the unique keys. Each batch takes the global
+    # get_llm_semaphore() (not a local one) so that normalization calls share the
+    # same bounded concurrency pool as every other Bedrock caller in the pipeline
+    # (extraction, entity extraction, annotation), avoiding overshooting the botocore
+    # connection pool when multiple documents/tables are processed in parallel.
+    # The tasks themselves are created lazily (at most `llm_concurrency` alive: more
+    # would only sit blocked on the semaphore), instead of one task per key batch up front.
+    from scinr.newton.config import get_llm_semaphore
+
+    async def _extract_key_batch(item: tuple[list[NormalizationEntry], str]) -> None:
+        key_batch, type_name = item
+        async with get_llm_semaphore():
+            logger.info(
+                "tabular: normalizing batch of %d keys (type: %s)",
+                len(key_batch),
+                type_name,
+            )
+            results = await engine.process_key_batch(key_batch)
+            logger.info("tabular: normalization batch returned %d results", len(results))
+
+    await _run_bounded(all_key_batches, _extract_key_batch, max(1, cfg.llm_concurrency))
+    return engine
+
+
 async def _write_tabular_with_normalization(
     sink: TabularSink,
     table_composite_id: str,
@@ -383,15 +429,8 @@ async def _write_tabular_with_normalization(
 
     Returns the number of rows written.
     """
-    from scinr.newton.tabular.normalization.engine import NormalizationEngine
-
     cfg = get_config()
-    norm_llm = cfg.normalization_llm or cfg.llm
-    if norm_llm is None:
-        raise ConfigurationError(
-            "Tabular normalization requires an LLM, but none is configured. "
-            "Pass llm=... to configure() or set MODEL_ID."
-        )
+    norm_llm = tabular_normalization_llm(cfg)
 
     standard_write_kwargs = dict(
         sink=sink,
@@ -441,50 +480,8 @@ async def _write_tabular_with_normalization(
         logger.info("tabular: no normalizable fields, using standard write path")
         return await _write_rows_in_batches(**standard_write_kwargs)
 
-    # Create engine (persists across all key batches)
-    engine = NormalizationEngine(
-        llm=norm_llm,
-        batch_size=cfg.normalization_batch_size,
-    )
-
-    # Group unique keys by target_type (LLM needs homogeneous batches)
-    keys_by_type: dict[str, list[NormalizationEntry]] = {}
-    for entry in dedup_map.values():
-        type_key = entry.target_type.__name__
-        if type_key not in keys_by_type:
-            keys_by_type[type_key] = []
-        keys_by_type[type_key].append(entry)
-
-    # Collect all key batches (lists of references to entries already in dedup_map)
-    all_key_batches: list[tuple[list[NormalizationEntry], str]] = []
-    for type_name, type_entries in keys_by_type.items():
-        for key_batch_start in range(0, len(type_entries), cfg.normalization_batch_size):
-            key_batch = type_entries[
-                key_batch_start : key_batch_start + cfg.normalization_batch_size
-            ]
-            all_key_batches.append((key_batch, type_name))
-
-    # LLM normalization of the unique keys. Each batch takes the global
-    # get_llm_semaphore() (not a local one) so that normalization calls share the
-    # same bounded concurrency pool as every other Bedrock caller in the pipeline
-    # (extraction, entity extraction, annotation), avoiding overshooting the botocore
-    # connection pool when multiple documents/tables are processed in parallel.
-    # The tasks themselves are created lazily (at most `llm_concurrency` alive: more
-    # would only sit blocked on the semaphore), instead of one task per key batch up front.
-    from scinr.newton.config import get_llm_semaphore
-
-    async def _extract_key_batch(item: tuple[list[NormalizationEntry], str]) -> None:
-        key_batch, type_name = item
-        async with get_llm_semaphore():
-            logger.info(
-                "tabular: normalizing batch of %d keys (type: %s)",
-                len(key_batch),
-                type_name,
-            )
-            results = await engine.process_key_batch(key_batch)
-            logger.info("tabular: normalization batch returned %d results", len(results))
-
-    await _run_bounded(all_key_batches, _extract_key_batch, max(1, cfg.llm_concurrency))
+    # Normalize the unique keys (results land in engine.result_cache)
+    engine = await normalize_unique_keys(dedup_map, cfg, norm_llm)
 
     # Pass C: stream the rows again, apply the cached normalization and write.
     # Each row's keys are recomputed with the SAME function used in pass B, so

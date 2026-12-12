@@ -17,6 +17,8 @@ NAMES = [
     "ThemeBundle", "SUPPORTED_BUNDLE_VERSIONS", "load_theme_bundle", "dump_theme_bundle",
     "theme_bundle_json_schema", "ArchiveLimits", "BundleThemeTranslation", "BundleTranslationResult", "translate_python_bundle", "translate_python_bundle_zip", "available_theme_from_spec", "BundleLimits", "BundleValidation",
     "bundle_order", "validate_theme_bundle",
+    "dry_run_tabular", "DryRunTabularResult", "DryRunSheetResult", "DryRunRowResult", "DryRunColumn",
+    "DryRunColumnTarget", "DryRunFieldWithoutColumn", "DryRunRowNormalization",
 ]  # fmt: skip
 
 
@@ -27,6 +29,6 @@ def test_spec_package_exports():
 
 
 def test_newton_exports_without_duplicates():
-    for name in [*NAMES, "SpecError", "SpecFormatError", "SpecValidationError"]:
+    for name in [*NAMES, "SpecError", "SpecFormatError", "SpecValidationError", "TabularFileError"]:
         assert getattr(newton, name) is not None
         assert newton.__all__.count(name) == 1

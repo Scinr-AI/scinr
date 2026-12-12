@@ -316,7 +316,43 @@ def _make_preview(
     }
 
 
-def scan_tabular_file(path: Path, delimiter: str | None = None) -> list[SheetScan]:
+def list_tabular_sheet_headers(
+    path: Path, delimiter: str | None = None
+) -> list[tuple[str, list[str]]]:
+    """``(sheet_name, header_row)`` of every non-empty sheet, in file order.
+
+    Each sheet is read only up to its first non-empty row (the header, as read: cells
+    stripped, duplicates **not** renamed). A sheet with no non-empty row is left out, so
+    the position of a sheet in this list is its number in the tabular pipeline (the
+    ``table_<n>`` it is written to). A CSV is one sheet named after the file stem.
+
+    Raises the same errors as :func:`scan_tabular_file` (``ConversionError`` for ``.xls``,
+    ``ValueError`` for a binary CSV or an unsupported extension, the reader's own errors
+    for a broken workbook).
+    """
+    found: list[tuple[str, list[str]]] = []
+    with _open_sheets(path, delimiter) as sources:
+        for name, rows in sources:
+            it = rows()
+            try:
+                header = _pop_header(it)
+            finally:
+                it.close()
+            if header is not None:
+                found.append((name, header))
+    return found
+
+
+def list_tabular_sheets(path: Path, delimiter: str | None = None) -> list[str]:
+    """Names of the non-empty sheets of *path*, in file order (see :func:`list_tabular_sheet_headers`)."""
+    return [name for name, _ in list_tabular_sheet_headers(path, delimiter)]
+
+
+def scan_tabular_file(
+    path: Path,
+    delimiter: str | None = None,
+    sheet_names: Iterable[str] | None = None,
+) -> list[SheetScan]:
     """Pass A: headers, row count and preview of every sheet, without keeping the data rows.
 
     The row count has to be known before the preview rows (``n // 4``, ``n // 2``,
@@ -325,10 +361,16 @@ def scan_tabular_file(path: Path, delimiter: str | None = None) -> list[SheetSca
 
     Same sheets and sanitising as :func:`read_tabular_file` (empty sheets are
     skipped; a file with no rows at all yields a single empty placeholder sheet).
+
+    *sheet_names* scans only those sheets (in file order) and does not read the others;
+    with a filter, an empty result is ``[]`` (no placeholder sheet). ``None`` scans them all.
     """
+    wanted_sheets = None if sheet_names is None else set(sheet_names)
     scans: list[SheetScan] = []
     with _open_sheets(path, delimiter) as sources:
         for name, rows in sources:
+            if wanted_sheets is not None and name not in wanted_sheets:
+                continue
             it = rows()
             try:
                 raw_headers = _pop_header(it)
@@ -370,7 +412,7 @@ def scan_tabular_file(path: Path, delimiter: str | None = None) -> list[SheetSca
                 }
             )
 
-    if scans:
+    if scans or wanted_sheets is not None:
         return scans
     empty_name = _empty_sheet_name(path)
     return [

@@ -69,7 +69,8 @@ class DryRunResult(BaseModel):
     duration_ms: int
 
 
-def _check_request(theme_path: str, page_count: int, model: str | None, max_pages: int) -> None:
+def _check_theme(theme_path: str) -> None:
+    """The theme must be registered and not a support theme (``ConfigurationError``)."""
     registry = get_theme_registry()
     if theme_path in registry.support_theme_paths():
         raise ConfigurationError(
@@ -78,12 +79,13 @@ def _check_request(theme_path: str, page_count: int, model: str | None, max_page
         )
     if theme_path not in registry.get_all_theme_paths():
         raise ConfigurationError(f"Unknown theme {theme_path!r}")
-    if not 1 <= page_count <= max_pages:
-        raise ConfigurationError(
-            f"A dry run needs between 1 and {max_pages} pages (got {page_count})"
-        )
+
+
+def _check_model(theme_path: str, model: str | None) -> None:
+    """A forced *model* must be registered and belong to the theme (``ConfigurationError``)."""
     if model is None:
         return
+    registry = get_theme_registry()
     try:
         model_class = resolve_model_class(model)
     except ModelError as exc:
@@ -91,6 +93,15 @@ def _check_request(theme_path: str, page_count: int, model: str | None, max_page
     node = registry.find_best_theme(theme_path)
     if model_class not in node.all_models:
         raise ConfigurationError(f"Model {model!r} does not belong to theme {theme_path!r}")
+
+
+def _check_request(theme_path: str, page_count: int, model: str | None, max_pages: int) -> None:
+    _check_theme(theme_path)
+    if not 1 <= page_count <= max_pages:
+        raise ConfigurationError(
+            f"A dry run needs between 1 and {max_pages} pages (got {page_count})"
+        )
+    _check_model(theme_path, model)
 
 
 def _page_context(index: int, text: str) -> dict:

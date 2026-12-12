@@ -5,6 +5,37 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.7.2] - 2026-12-12
+
+Spreadsheets can now be tested before ingesting them: `dry_run_tabular` runs the tabular pipeline on the first rows
+of a CSV / XLSX with a fixed theme and writes nothing. The tabular ingest behaves as before.
+
+### Added
+
+- Dry run of tabular files: `dry_run_tabular(theme_path, path, *, sheet_from, sheet_to, rows_per_sheet, model,
+  delimiter, max_sheets, max_rows_per_sheet, max_total_rows)` runs the tabular pipeline on the first rows of some
+  sheets of a CSV / XLSX with the theme fixed, and writes nothing (no graph, no storage, no `classify_theme`). It
+  reuses the pipeline's scan and preview, `decide_model`, `map_columns`, row routing, composite instantiation and
+  `normalization_model` normalization. The result (`DryRunTabularResult`, `DryRunSheetResult`, `DryRunRowResult`,
+  `DryRunRowNormalization`, `DryRunColumn`, `DryRunColumnTarget`, `DryRunFieldWithoutColumn`) gives, per sheet, the
+  model and its rationale, the column mapping and what the rows really use of it (`analyze_mapping`), the fields
+  without column, each row's instance and normalizations, `post_steps_skipped` and `warnings`
+  (`replacement_characters`, `duplicate_headers`). Limits: 10 sheets, 50 rows per sheet (20 by default), 200 rows
+  in total.
+- `TabularFileError`: a tabular file that `dry_run_tabular` cannot read (binary CSV, broken XLSX, `.xls`).
+- Tabular reader: `list_tabular_sheets()` and `list_tabular_sheet_headers()` (non-empty sheets in file order, each
+  read only up to its header) and `scan_tabular_file(..., sheet_names=...)` (scans only those sheets).
+- Tabular write path helpers, shared with the dry run: `rows.resolve_row_schema()` / `RowSchema`,
+  `graph_writer.uses_tabular_normalization()`, `tabular_normalization_llm()` and `normalize_unique_keys()`. The
+  ingest calls them in the same order as before: its behaviour does not change.
+
+### Changed
+
+- The guide no longer says that `post` functions run on tabular ingestion: rows are built with `model_construct`,
+  so neither `post` nor the type conversion applies to them (unchanged behaviour, now documented).
+
 ## [0.7.1] - 2026-12-10
 
 A whole ontology can now be uploaded as several themes. Shared models live in **support themes** (loaded only for

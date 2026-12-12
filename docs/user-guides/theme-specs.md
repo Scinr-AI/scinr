@@ -273,7 +273,7 @@ A field can clean the value the LLM extracted by naming functions in `post`. The
 
 `post` is not the same as `graph.normalization_model`. A normalization model asks the LLM to build a structured record from other fields (more calls, more cost, an interpretation). A `post` chain applies exact rules to one value, at no cost and with the same result every time. Use `post` for formats (codes, dates, numbers, case); use a normalization model when the content must be understood.
 
-The functions run when the model is validated, before Pydantic checks the type (a `BeforeValidator`). They apply to documents, to tabular ingestion and to the [dry run](#dry-run) alike, and the LLM never sees them: the schema it receives does not change.
+The functions run when the model is validated, before Pydantic checks the type (a `BeforeValidator`). They apply to documents and to the [dry run](#dry-run) of documents, and the LLM never sees them: the schema it receives does not change. They do **not** run on the rows of the tabular ingestion: rows are built without validation (`model_construct`), so neither `post` nor the type conversion is applied to them (the [tabular dry run](#dry-run-of-a-tabular-file) shows it with `post_steps_skipped`).
 
 ### The catalog
 
@@ -410,7 +410,7 @@ The second argument is the type of the field as it would appear in a spec; scinr
 
 ### Record steps
 
-The `post` of a **model** is a list of steps that look at the whole record. They run in order, **before** the fields are validated and before the `post` of any field, so a step sees the input as the LLM or the table gave it (use `trim` or `key` in `steps` when you need it clean). Like the field chains, they are deterministic and run on documents, tabular ingestion and the dry run alike.
+The `post` of a **model** is a list of steps that look at the whole record. They run in order, **before** the fields are validated and before the `post` of any field, so a step sees the input as the LLM or the table gave it (use `trim` or `key` in `steps` when you need it clean). Like the field chains, they are deterministic and run on documents and their dry run, but not on the rows of the tabular ingestion (see above).
 
 ```yaml
 spec_version: 1
@@ -981,6 +981,31 @@ asyncio.run(main())
 - `input_tokens` and `output_tokens` add up the LLM usage of the run, or are `None` when none was recorded.
 - `convert_file_to_pages(path)` converts a file with the pipeline's converters and returns its first pages, without storing the file or the pages. It raises `ConversionError` when the converter fails and `UnsupportedFormatError` for an unknown extension.
 - An unknown theme, a page count out of range or a `model` outside the theme raise `ConfigurationError`.
+
+### Dry run of a tabular file
+
+`dry_run_tabular()` does the same for a CSV or XLSX file: it runs the [tabular pipeline](tabular-pipeline.md) on the first rows of some sheets, with the theme fixed, and writes nothing.
+
+```python
+from scinr.newton import dry_run_tabular
+
+result = await dry_run_tabular("sales", Path("ventas.xlsx"), sheet_from=1, sheet_to=3, rows_per_sheet=20)
+for sheet in result.sheets:
+    print(sheet.sheet_index + 1, sheet.sheet_name, sheet.total_rows, sheet.chosen_model, sheet.error)
+    for column in sheet.columns:
+        print(column.column, [(t.field, t.status) for t in column.targets])
+    for row in sheet.rows:
+        print(row.row_index, row.extraction, [n.result for n in row.normalizations])
+```
+
+- Sheets are numbered from 1 in file order **among the non-empty sheets** (a sheet with only a header counts), the numbering of the pipeline's `table_<n>`. `sheet_to=None` takes the remaining sheets; `sheet_count` is the number of non-empty sheets. A CSV is one sheet. A range past the last sheet gives `sheets == []`.
+- Per sheet, as the pipeline does: the headers, `total_rows` and the 5 preview rows the LLM sees (`preview_row_indices`, spread over the whole sheet, which is therefore read entirely); the model decision (`chosen_model`, `confidence`, `rationale`, `complementary_models`, `supplementary_fields`) with `decide_model`, or the forced `model` (no decision); the column `mapping` of `map_columns`, as the LLM returned it. `classify_theme` is not called.
+- `columns` says what the rows really take from the mapping: each entry is `used`, `low_confidence` (the pipeline ignores `confidence == "low"`), `extra` (`__extra__`), `unknown_field` or `unknown_model`. `fields_without_column` lists the fields no used entry fills (normalization fields left out).
+- `rows` are the first `rows_per_sheet` data rows: the cells (`values`, cut to 500 characters), the instance the pipeline would write (`extraction`) and, for `normalization_model` fields, the `normalizations` (source values and the LLM's result, `null` when it returned none), over those rows only. In memory, `row.instance` is the composite itself (left out of `model_dump()`).
+- Like the pipeline, rows are built with `model_construct`: no `post` functions and no type conversion (an `int` field keeps the text). `post_steps_skipped` is `True` when the sheet's models declare `post`, so you know they are not applied. `warnings` may hold `replacement_characters` (the CSV is not UTF-8: the reader replaced bytes with `U+FFFD`) and `duplicate_headers` (renamed `name_2`, ...).
+- A sheet with a header and no data rows gets `error == "no_data_rows"` without calling the LLM; a sheet whose decision or mapping fails keeps its `error` and the others go on. A sheet without a matching model keeps `chosen_model: None` and its rows' `values`, with `extraction: None` (the pipeline writes them raw).
+- Limits: at most 10 sheets, 1 to 50 rows per sheet (20 by default) and 200 rows in total, counting 10 sheets when `sheet_to` is `None` (`max_sheets`, `max_rows_per_sheet` and `max_total_rows` change them). A limit not met, an unknown theme or a `model` outside the theme raise `ConfigurationError` before the file is read.
+- A file that cannot be read (binary content in a `.csv`, a broken `.xlsx`, an Excel 97-2003 `.xls`, which the pipeline does not read either) raises `TabularFileError`; its message names the file, never its content.
 
 ---
 

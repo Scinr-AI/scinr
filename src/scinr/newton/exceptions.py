@@ -97,6 +97,17 @@ class ConversionError(ScinrError):
     """
 
 
+class TabularFileError(ScinrError):
+    """
+    Raised by ``dry_run_tabular`` when a tabular file cannot be read.
+
+    Examples: binary content in a ``.csv``, a broken ``.xlsx``, an Excel 97-2003 ``.xls``
+    (not supported by the tabular pipeline), an extension that is not tabular. The message
+    names the file and the kind of failure, never its content; the original exception is
+    the ``__cause__``.
+    """
+
+
 class NavigationError(ScinrError):
     """
     Raised for invalid graph-navigation input or misuse.

@@ -42,6 +42,75 @@ _PARALLEL_ROW_WRITES = 10
 RowBatchFactory = Callable[[int], Iterable[list[list[str]]]]
 
 
+class RowSchema(NamedTuple):
+    """Classes a sheet's rows are instantiated with (step 6 of ``write_tabular_subgraph``)."""
+
+    primary_cls: type
+    composite_cls: type  # compose_extraction_schema(primary, complementary, supplementary)
+    primary_field_name: str  # snake_case of primary_cls.__name__: its field in the composite
+    comp_class_names: list[str]  # complementary classes that resolved, in decision order
+    comp_cls_map: dict[str, type]
+
+
+def resolve_row_schema(decision: AnnotationDecision) -> RowSchema | None:
+    """Resolve the decision's classes and build the composite schema shared by every row.
+
+    ``None`` when the decision has no model, or when the registry lookup raises ``KeyError``
+    (the sheet's rows are then written raw). A complementary model that raises ``KeyError`` is
+    left out with a warning. Any other error propagates (``resolve_model_class`` raises
+    ``ModelError`` for an unknown class, which fails the sheet).
+    """
+    from scinr.newton.entity_extraction.model_resolver import resolve_model_class
+    from scinr.newton.entity_extraction.schema_composer import compose_extraction_schema
+
+    if decision.matched_model_class is None:
+        return None
+
+    comp_class_names: list[str] = []
+    comp_cls_map: dict[str, type] = {}
+    try:
+        primary_cls = resolve_model_class(decision.matched_model_class)
+        comp_cls_list = []
+        for cm in decision.complementary_models:
+            try:
+                resolved = resolve_model_class(cm.model_class)
+                comp_cls_list.append(resolved)
+                comp_class_names.append(cm.model_class)
+                comp_cls_map[cm.model_class] = resolved
+            except KeyError:
+                logger.warning(
+                    "tabular: complementary model '%s' not in registry",
+                    cm.model_class,
+                )
+
+        # Build composite schema (primary + complementary + supplementary)
+        composite_cls = compose_extraction_schema(
+            primary_class=primary_cls,
+            complementary_classes=comp_cls_list,
+            supplementary_fields=[sf.model_dump() for sf in decision.supplementary_fields],
+        )
+        primary_field_name = _to_snake_case(primary_cls.__name__)
+        logger.info(
+            "tabular: using model '%s' for extraction (%d comp, %d supp)",
+            decision.matched_model_class,
+            len(comp_cls_list),
+            len(decision.supplementary_fields),
+        )
+    except KeyError:
+        logger.warning(
+            "tabular: model '%s' not found in registry, falling back to raw storage",
+            decision.matched_model_class,
+        )
+        return None
+    return RowSchema(
+        primary_cls=primary_cls,
+        composite_cls=composite_cls,
+        primary_field_name=primary_field_name,
+        comp_class_names=comp_class_names,
+        comp_cls_map=comp_cls_map,
+    )
+
+
 def _build_row_dict(headers: list[str], row_values: list[str]) -> dict[str, str]:
     """Build {header: value} dict for a single row."""
     return {h: v for h, v in zip(headers, row_values) if h}  # noqa: B905

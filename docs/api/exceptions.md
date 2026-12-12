@@ -18,6 +18,7 @@ ScinrError
 │   └── ImageStorageError
 ├── FreezeError
 ├── ConversionError
+├── TabularFileError                   dry_run_tabular cannot read the CSV / XLSX
 ├── SpecError                          a theme specification is invalid
 │   ├── SpecFormatError                the document cannot be read (has `errors`)
 │   └── SpecValidationError            the specification has errors and cannot be built (has `issues`)
