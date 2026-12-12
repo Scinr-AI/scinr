@@ -113,3 +113,21 @@ Declarative theme specifications. See the [Theme Specs guide](../user-guides/the
 ::: scinr.newton.spec.dry_run.DryRunPageResult
 
 ::: scinr.newton.spec.dry_run.PostChange
+
+::: scinr.newton.spec.tabular_dry_run.dry_run_tabular
+
+::: scinr.newton.spec.tabular_dry_run.DryRunTabularResult
+
+::: scinr.newton.spec.tabular_dry_run.DryRunSheetResult
+
+::: scinr.newton.spec.tabular_dry_run.DryRunRowResult
+
+::: scinr.newton.spec.tabular_dry_run.DryRunRowNormalization
+
+::: scinr.newton.spec.tabular_dry_run.DryRunColumn
+
+::: scinr.newton.spec.tabular_dry_run.DryRunColumnTarget
+
+::: scinr.newton.spec.tabular_dry_run.DryRunFieldWithoutColumn
+
+::: scinr.newton.spec.tabular_dry_run.analyze_mapping

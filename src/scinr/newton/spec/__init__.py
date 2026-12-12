@@ -57,6 +57,16 @@ from scinr.newton.spec.post import (
     trace_post_changes,
 )
 from scinr.newton.spec.render import render_theme_python
+from scinr.newton.spec.tabular_dry_run import (
+    DryRunColumn,
+    DryRunColumnTarget,
+    DryRunFieldWithoutColumn,
+    DryRunRowNormalization,
+    DryRunRowResult,
+    DryRunSheetResult,
+    DryRunTabularResult,
+    dry_run_tabular,
+)
 from scinr.newton.spec.translate import (
     TranslationResult,
     translate_python_theme,
@@ -99,6 +109,14 @@ __all__ = [
     "PostChange",
     "convert_file_to_pages",
     "dry_run_extraction",
+    "DryRunColumn",
+    "DryRunColumnTarget",
+    "DryRunFieldWithoutColumn",
+    "DryRunRowNormalization",
+    "DryRunRowResult",
+    "DryRunSheetResult",
+    "DryRunTabularResult",
+    "dry_run_tabular",
     "AvailableTheme",
     "SUPPORTED_SPEC_VERSIONS",
     "EnumSpec",

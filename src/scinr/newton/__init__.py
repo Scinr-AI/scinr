@@ -36,6 +36,7 @@ from scinr.newton.exceptions import (
     SpecFormatError,
     SpecValidationError,
     StorageError,
+    TabularFileError,
     TenantAccessError,
     TransientGraphError,
     UnsupportedOperationError,
@@ -85,8 +86,15 @@ from scinr.newton.spec import (
     BundleThemeTranslation,
     BundleTranslationResult,
     BundleValidation,
+    DryRunColumn,
+    DryRunColumnTarget,
+    DryRunFieldWithoutColumn,
     DryRunPageResult,
     DryRunResult,
+    DryRunRowNormalization,
+    DryRunRowResult,
+    DryRunSheetResult,
+    DryRunTabularResult,
     EnumSpec,
     FieldSpec,
     GraphSpec,
@@ -111,6 +119,7 @@ from scinr.newton.spec import (
     compare_model_classes,
     convert_file_to_pages,
     dry_run_extraction,
+    dry_run_tabular,
     dump_theme_bundle,
     dump_theme_spec,
     export_theme_spec,
@@ -156,7 +165,7 @@ from scinr.newton.stages import (
 )
 from scinr.newton.tabular.normalization import NormalizationEngine
 
-__version__ = "0.7.1"
+__version__ = "0.7.2"
 
 __all__ = [
     "ArchiveLimits",
@@ -213,6 +222,7 @@ __all__ = [
     "SpecError",
     "SpecFormatError",
     "SpecValidationError",
+    "TabularFileError",
     # Theme specifications
     "ThemeSpec",
     "ThemeInfo",
@@ -247,6 +257,14 @@ __all__ = [
     "PostChange",
     "convert_file_to_pages",
     "dry_run_extraction",
+    "DryRunColumn",
+    "DryRunColumnTarget",
+    "DryRunFieldWithoutColumn",
+    "DryRunRowNormalization",
+    "DryRunRowResult",
+    "DryRunSheetResult",
+    "DryRunTabularResult",
+    "dry_run_tabular",
     "compare_model_behaviour",
     "compare_model_classes",
     # Base profiles
