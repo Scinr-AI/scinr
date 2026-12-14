@@ -230,6 +230,8 @@ class ScinrConfig:
     llm_concurrency: int = 4
     graph_concurrency: int = 10
     graph_sync_concurrency: int = 8
+    tabular_row_writers: int = 10  # row writes in flight per sheet (tabular pipeline)
+    tabular_parallel_files: int | None = None  # files at once; None = the caller's parallel_docs
     # Consolidation (fast_extraction Stage 1 post-extraction merge step)
     consolidation_token_safety_margin: float = 0.75
     consolidation_max_output_tokens: int | None = None
@@ -486,6 +488,8 @@ def build_config(
     graph_sync_concurrency: int | None = None,
     neo4j_concurrency: int | None = None,
     neo4j_sync_concurrency: int | None = None,
+    tabular_row_writers: int | None = None,
+    tabular_parallel_files: int | None = None,
     # Consolidation (fast_extraction Stage 1 post-extraction merge step)
     consolidation_token_safety_margin: float | None = None,
     consolidation_max_output_tokens: int | None = None,
@@ -745,6 +749,14 @@ def build_config(
             removed in 0.7.0.
         neo4j_sync_concurrency: Deprecated alias of `graph_sync_concurrency`
             (env `NEO4J_SYNC_CONCURRENCY`); removed in 0.7.0.
+        tabular_row_writers: Max row writes in flight per sheet in the tabular pipeline (CSV /
+            XLSX). Neither `graph_concurrency` nor `graph_sync_concurrency` bounds them: with
+            `tabular_parallel_files` files at once, up to `tabular_parallel_files x
+            tabular_row_writers` writes compete for graph connections. Must be >= 1.
+            Env: `TABULAR_ROW_WRITERS`. Default: `10`.
+        tabular_parallel_files: Max tabular files processed at once. `None` (default) uses the
+            `parallel_docs` of the caller (`run_pipeline`, `run_tabular_pipeline`). Must be >= 1
+            when set. Env: `TABULAR_PARALLEL_FILES`.
         consolidation_token_safety_margin: Fraction of `max_tokens` used as the
             output-token ceiling for the Stage 1 `fast_extraction` consolidation
             LLM call, when `consolidation_max_output_tokens` is unset. Env:
@@ -1207,6 +1219,19 @@ def build_config(
         old_name="neo4j_sync_concurrency",
     )
 
+    resolved_tabular_row_writers = _resolve_int(
+        tabular_row_writers, "TABULAR_ROW_WRITERS", 10, "tabular_row_writers", minimum=1
+    )
+    resolved_tabular_parallel_files: int | None = tabular_parallel_files
+    if resolved_tabular_parallel_files is None and os.getenv("TABULAR_PARALLEL_FILES") is not None:
+        resolved_tabular_parallel_files = _parse_int(
+            os.environ["TABULAR_PARALLEL_FILES"], "TABULAR_PARALLEL_FILES"
+        )
+    if resolved_tabular_parallel_files is not None and resolved_tabular_parallel_files < 1:
+        raise ConfigurationError(
+            f"tabular_parallel_files must be >= 1. Received: {resolved_tabular_parallel_files!r}."
+        )
+
     # ── Consolidation (fast_extraction Stage 1 post-extraction merge step) ────
     resolved_consolidation_token_safety_margin = (
         consolidation_token_safety_margin
@@ -1388,6 +1413,8 @@ def build_config(
         llm_concurrency=resolved_concurrency,
         graph_concurrency=resolved_graph_concurrency,
         graph_sync_concurrency=resolved_graph_sync_concurrency,
+        tabular_row_writers=resolved_tabular_row_writers,
+        tabular_parallel_files=resolved_tabular_parallel_files,
         consolidation_token_safety_margin=resolved_consolidation_token_safety_margin,
         consolidation_max_output_tokens=resolved_consolidation_max_output_tokens,
         consolidation_max_input_tokens=resolved_consolidation_max_input_tokens,
@@ -1489,6 +1516,8 @@ def configure(
     graph_sync_concurrency: int | None = None,
     neo4j_concurrency: int | None = None,
     neo4j_sync_concurrency: int | None = None,
+    tabular_row_writers: int | None = None,
+    tabular_parallel_files: int | None = None,
     # Consolidation (fast_extraction Stage 1 post-extraction merge step)
     consolidation_token_safety_margin: float | None = None,
     consolidation_max_output_tokens: int | None = None,

@@ -476,6 +476,8 @@ Each document unit is bounded by this semaphore for its entire duration across a
 
 > **Default is 5**, not 1. The pipeline processes up to 5 documents concurrently by default.
 
+For tabular files, the number of files written at once is `parallel_docs` unless `configure(tabular_parallel_files=...)` sets another value, and each sheet writes up to `tabular_row_writers` rows at once; `graph_concurrency` does not bound these writes. See [Performance Tuning](performance-tuning.md#tabular-writes-tabular_row_writers-tabular_parallel_files).
+
 ### `fast_extraction` — Parallel Stage 1 Extraction (opt-in)
 
 **Type:** `bool`  **Default:** `False`

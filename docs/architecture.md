@@ -474,10 +474,12 @@ The tabular pipeline (`tabular/`) uses a **LangGraph**-based state machine (`tab
 
 6. **`write_tabular`** — Writes the `Table` and `Row` `StructureNode` subgraph to the graph (`write_tabular_subgraph()` in `tabular/graph_writer.py`, through the sink opened by `store.tabular.sink()`). Each row becomes a `:StructureNode {role: "row"}` with `InfoUnit` children for each mapped cell value.
 
+   The rows of a sheet are written in batches. With a model, each row is **one transaction** on the SQL backends: the `ExtractionResult`, its instances, entities and relationships are all written or none are, and a transient failure (for example a deadlock) rewrites the whole row. Without a model (`tabular_raw`), the rows of a batch are written together: one transaction replaces their `ExtractionResults` and another links their column values. At most `tabular_row_writers` rows of a sheet are in flight, and `tabular_parallel_files` files at once. A row or sheet that cannot be written is counted in `nodes_failed` and in `StageResult.errors` (counts and exception types only, never file names or content).
+
 **Per-File Process:**
 
 For each tabular file:
-1. Create `:Document` node and folder hierarchy in the graph (single transaction)
+1. Create `:Document` node and folder hierarchy in the graph (single transaction, retried as a whole: it is idempotent). It runs in a worker thread (`asyncio.to_thread`), like `schema.setup()`, so waiting for a connection never blocks the event loop of the other files
 2. Run the LangGraph state machine for each sheet
 3. Store raw file binary in the storage backend (if one is configured)
 
@@ -538,7 +540,7 @@ Two separate semaphores control graph access:
 - **`get_graph_semaphore()`** (size: `graph_concurrency`, default: 10): Bounds concurrent graph async sessions (Neo4j sessions on Neo4j) during annotation (Stage 3) and entity extraction (Stage 4).
 - **`get_graph_sync_semaphore()`** (size: `graph_sync_concurrency`, default: 8): Bounds concurrent dispatches to `asyncio.to_thread()` for Stage 2 (synchronous ingestion). Must be acquired/released on the event loop, never inside the worker thread.
 
-The same semaphores are acquired by the stage code whatever the `graph_backend`, so `graph_concurrency` and `graph_sync_concurrency` also bound the runs on PostgreSQL and SQLite. On the SQL backends the connections are governed by `sql_pool_size` (the pool of each SQL engine), and SQLite additionally serializes writers (`Dialect.max_concurrent_writes`).
+The same semaphores are acquired by the stage code whatever the `graph_backend`, so `graph_concurrency` and `graph_sync_concurrency` also bound the runs on PostgreSQL and SQLite. The tabular pipeline is the exception: it does not take them, and its writes are bounded by `tabular_parallel_files x tabular_row_writers` instead. On the SQL backends the connections are governed by `sql_pool_size` (the pool of each SQL engine), and SQLite additionally serializes writers (`Dialect.max_concurrent_writes`).
 
 ### Per-Document Unit Processing
 
@@ -617,6 +619,8 @@ resolved_neo4j_uri = neo4j_uri or os.getenv("NEO4J_URI", "bolt://localhost:7687"
 | `llm_concurrency` | `LLM_CONCURRENCY` | 4 | Max concurrent LLM calls |
 | `graph_concurrency` | `GRAPH_CONCURRENCY` | 10 | Max concurrent graph async sessions (deprecated aliases `neo4j_concurrency` / `NEO4J_CONCURRENCY`, removed in 0.7.0) |
 | `graph_sync_concurrency` | `GRAPH_SYNC_CONCURRENCY` | 8 | Max concurrent sync ingestion dispatches (deprecated aliases `neo4j_sync_concurrency` / `NEO4J_SYNC_CONCURRENCY`, removed in 0.7.0) |
+| `tabular_row_writers` | `TABULAR_ROW_WRITERS` | 10 | Row writes in flight per sheet (tabular pipeline) |
+| `tabular_parallel_files` | `TABULAR_PARALLEL_FILES` | `parallel_docs` | Tabular files written at once |
 | `extraction_batch_size` | `EXTRACTION_BATCH_SIZE` | 1 | Pages per extraction chunk |
 | `prompt_family` | `PROMPT_FAMILY` | `"generic"` | Prompt variant family |
 | `normalization_enabled` | `NORMALIZATION_ENABLED` | `True` | Enable tabular normalization (set `False` to disable) |
@@ -1149,7 +1153,7 @@ GraphStore / GraphNavigator / RawFileRepository / PageRepository / FreezeReposit
 - Each method keeps the transaction boundary of its Neo4j counterpart, and the batch sizes (`DELETE_BATCH_ROWS`, `DOCUMENTS_PER_QUERY`, the GC bounds) are shared engine-neutral constants in `graph/types.py`.
 - One table per node type, one `edges` table (plus `catalog_edges`), typed columns plus a JSON `props`. Keys are computed in Python, so the same document has the same keys on every engine. See the [SQL Graph Backends](user-guides/sql-graph.md#table-summary) guide.
 - Engine errors leave as the same `GraphError` / `StorageError` hierarchy as Neo4j (`sql/errors.py`); a Row-Level Security rejection becomes `TenantAccessError`.
-- Retries (`sql/retry.py`) live inside the implementation. SQLite serializes writers (WAL, `busy_timeout`, `BEGIN IMMEDIATE`) and treats `SQLITE_BUSY` as transient.
+- Retries (`sql/retry.py`) live inside the implementation. SQLite serializes writers (WAL, `busy_timeout`, `BEGIN IMMEDIATE`) and treats `SQLITE_BUSY` as transient; PostgreSQL treats deadlocks, serialization failures, lock timeouts and PgBouncer's `query_wait_timeout` as transient. `with_sql_retry*` accept an optional `max_elapsed` budget, which the tabular writers set to 300 s (`TABULAR_RETRY_BUDGET`), and they also retry a `TransientGraphError`.
 - Only `sql/`, `graph/sql/`, `navigation/sql/`, `storage/sql/` and `freeze/sql/` import `sqlalchemy` or a driver, and the drivers are imported lazily (`sql/engine.py`).
 
 **Schema management** (`sql/schema.py`, `sql/migrations/`). Migrations are numbered `.sql` files per dialect (`migrations/postgres/`, `migrations/sqlite/`), applied by an own runner (no Alembic) and recorded in the `newton_schema` table; the Row-Level Security files are a second track (`migrations/postgres/rls/`). `ensure_schema()` runs once per process and target and detects the mode from the schema itself: no schema, newton creates it; schema present and not RLS, newton migrates it if it is behind; schema in RLS mode, newton only verifies the version. The administrator API (`sql/admin.py`) is `setup_sql_schema`, `grant_tenant_access`, `revoke_tenant_access` and `list_tenant_access`.

@@ -124,14 +124,22 @@ Bounds concurrent dispatches to `asyncio.to_thread()` for Stage 2 (synchronous i
 
 ### SQL Backends (PostgreSQL and SQLite)
 
-With `graph_backend="postgres"` or `"sqlite"` (see [SQL Graph Backends](sql-graph.md)) the `graph_concurrency` and `graph_sync_concurrency` semaphores keep bounding the concurrent graph sessions of Stages 2-4, exactly as on Neo4j; the former `neo4j_concurrency` / `neo4j_sync_concurrency` names remain as deprecated aliases until 0.7.0. Their recommended values above refer to Neo4j load, so start from the defaults and measure.
+With `graph_backend="postgres"` or `"sqlite"` (see [SQL Graph Backends](sql-graph.md)) the `graph_concurrency` and `graph_sync_concurrency` semaphores keep bounding the concurrent graph sessions of Stages 2-4, exactly as on Neo4j; the former `neo4j_concurrency` / `neo4j_sync_concurrency` names remain as deprecated aliases until 0.7.0. Their recommended values above refer to Neo4j load, so start from the defaults and measure. The tabular pipeline (Stage 5) is **not** bounded by these two semaphores: its write concurrency is `tabular_parallel_files x tabular_row_writers` (see [Tabular Writes](#tabular-writes-tabular_row_writers-tabular_parallel_files) below).
 
 **`sql_pool_size`** (env `SQL_POOL_SIZE`, default `10`, minimum `1`) sizes the connection pool of each SQL engine.
 
 - **PostgreSQL.** The value is applied as the pool size and as the overflow of each engine (`pool_size` and `max_overflow` are both set to it, so each engine opens up to `2 × sql_pool_size` connections under load), with `pool_pre_ping` on. A `graph_concurrency + graph_sync_concurrency` larger than that only makes the extra sessions wait in the pool. Keep `graph_concurrency` and `graph_sync_concurrency` within what the server can serve, and the total of connections of all your processes below the server's `max_connections`.
 - **SQLite.** SQLite has a **single writer**. newton opens each database in WAL mode with a busy timeout of 30 s, and every transaction starts with `BEGIN IMMEDIATE`, so write transactions queue behind one another instead of failing immediately. `parallel_docs > 1` works, but the writes are serialized, so raising concurrency does not speed up the write-heavy stages; the LLM stages still overlap. The dialect does not use `sql_pool_size`.
 
-Transient SQL errors are retried with the same exponential back-off schedule as the Neo4j retry.
+Transient SQL errors are retried with the same exponential back-off schedule as the Neo4j retry. Transient means a deadlock (`40P01`), a serialization failure (`40001`), a lock timeout (`55P03`) and, since 0.7.3, PgBouncer's `query_wait_timeout` (SQLSTATE `08P01`: the client waited too long for a server connection). `with_sql_retry` and `with_sql_retry_sync` take an optional `max_elapsed` (total seconds, including the waits); the tabular writers use `TABULAR_RETRY_BUDGET` (300 s), so a write whose attempts each wait minutes in a PgBouncer queue gives up with its original error instead of retrying for an hour. Elsewhere there is no time limit.
+
+### Tabular Writes (`tabular_row_writers`, `tabular_parallel_files`)
+
+**Defaults:** `10` / the `parallel_docs` of the call  **Env vars:** `TABULAR_ROW_WRITERS` / `TABULAR_PARALLEL_FILES`  Both must be >= 1.
+
+The tabular pipeline writes each sheet in batches, with up to `tabular_row_writers` rows being written at once, and up to `tabular_parallel_files` files at once (by default as many as `parallel_docs`). The real ceiling on concurrent graph writes is therefore `tabular_parallel_files x tabular_row_writers`, whatever `graph_concurrency` and `graph_sync_concurrency` say. With `parallel_docs=50` and 19 files that is up to 190 writers competing for connections.
+
+This matters when the database sits behind a connection pooler with few server connections (for example PgBouncer with a pool of 5 per organization): the excess writers wait in the pooler's queue, and a wait longer than its `query_wait_timeout` fails the write. Keep the product of the two values close to the number of server connections you can really use, for example `tabular_parallel_files=5` and `tabular_row_writers=2`. A write that fails is no longer silent: it counts as a failed sheet or row (`DocumentResult.nodes_failed`) and appears in `StageResult.errors` (see [Tabular Pipeline](tabular-pipeline.md#23-validation-and-outcome-of-each-file)).
 
 ### Parallel Documents (`parallel_docs`)
 

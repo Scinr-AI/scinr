@@ -38,7 +38,7 @@ from scinr.newton.ingest.freeze import validate_identifier
 from scinr.newton.sql import tables as t
 from scinr.newton.sql.errors import async_sql_errors
 from scinr.newton.sql.keys import encode_key
-from scinr.newton.sql.retry import with_sql_retry
+from scinr.newton.sql.retry import TABULAR_RETRY_BUDGET, with_sql_retry
 from scinr.newton.utils.tenancy import tenant_key
 
 if TYPE_CHECKING:
@@ -140,17 +140,29 @@ class SqlExtractionSink:
 
     Each method is one transaction (the autocommit statement of the Cypher); the retried
     ones are retried whole.
+
+    With *shared_transaction* (off by default; ``_open_extraction_sink`` begins the transaction)
+    every method runs inside the transaction its caller opened: nothing commits until the
+    caller's block ends, and a failure rolls back the whole block. A method cannot be retried
+    alone then (the transaction is already spoiled), so the retry belongs to the caller, which
+    repeats the whole block (``write_extraction_subgraph`` does).
     """
 
-    def __init__(self, connection: AsyncConnection) -> None:
+    def __init__(self, connection: AsyncConnection, *, shared_transaction: bool = False) -> None:
         self._connection = connection
+        self._shared = shared_transaction
 
     async def _tx(self, work: Callable[[], Awaitable[Any]]) -> Any:
+        if self._shared:
+            return await work()
         async with self._connection.begin():
             return await work()
 
     async def _retried(self, work: Callable[[], Awaitable[Any]]) -> Any:
-        return await with_sql_retry(lambda: self._tx(work))
+        if self._shared:
+            return await work()
+        # Budgeted: a transaction that waits for a connection (``query_wait_timeout``) is not repeated for ever.
+        return await with_sql_retry(lambda: self._tx(work), max_elapsed=TABULAR_RETRY_BUDGET)
 
     # ── Shared ────────────────────────────────────────────────────────────
 
@@ -535,10 +547,18 @@ class SqlExtractionSink:
 
 
 @asynccontextmanager
-async def _open_extraction_sink() -> AsyncIterator[SqlExtractionSink]:
+async def _open_extraction_sink(
+    shared_transaction: bool = False,
+) -> AsyncIterator[SqlExtractionSink]:
     async with async_sql_errors():
         async with c.async_write_engine().connect() as connection:
-            yield SqlExtractionSink(connection)
+            sink = SqlExtractionSink(connection, shared_transaction=shared_transaction)
+            if shared_transaction:
+                # One transaction for the whole block: commit at its end, rollback if it raises.
+                async with connection.begin():
+                    yield sink
+            else:
+                yield sink
 
 
 def _latest_doc(tenant_id: str | None, doc_path: str) -> Any:
@@ -550,9 +570,14 @@ def _latest_doc(tenant_id: str | None, doc_path: str) -> Any:
 class SqlExtractionOps(ExtractionOps):
     """``store.extraction`` over SQL (asynchronous, process-wide async engine)."""
 
-    def sink(self) -> AbstractAsyncContextManager[ExtractionSink]:
-        """One async connection; each sink call is its own transaction (autocommit)."""
-        return _open_extraction_sink()
+    supports_shared_transaction = True
+
+    def sink(
+        self, *, shared_transaction: bool = False
+    ) -> AbstractAsyncContextManager[ExtractionSink]:
+        """One async connection; each sink call is its own transaction (autocommit), or, with
+        *shared_transaction*, all of them are one transaction committed when the block ends."""
+        return _open_extraction_sink(shared_transaction)
 
     async def fetch_targets(
         self,

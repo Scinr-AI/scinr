@@ -658,6 +658,8 @@ async def write_extraction_subgraph(
     complementary_model_classes: list[str],
     document_name: str,
     extraction_uid: str,
+    *,
+    shared_transaction: bool = False,
 ) -> None:
     """
     Write the complete extraction subgraph for one StructureNode.
@@ -684,6 +686,11 @@ async def write_extraction_subgraph(
         Document.name for provenance.
     extraction_uid:
         Deterministic UID for the ExtractionResult node.
+    shared_transaction:
+        Write the whole subgraph in ONE transaction (the tabular writer does): either all of it
+        is written or none, and a transient engine error repeats the whole subgraph (within
+        ``TABULAR_RETRY_BUDGET``), which is safe because the old ExtractionResult is deleted
+        first. Only for a store that supports it (SQL); any other store writes as usual.
 
     Raises
     ------
@@ -692,8 +699,49 @@ async def write_extraction_subgraph(
     GraphError
         If the engine fails.
     """
+    extraction = get_graph_store().extraction
+    if not (shared_transaction and getattr(extraction, "supports_shared_transaction", False)):
+        await _write_extraction_subgraph_once(
+            node_full_id,
+            composite_instance,
+            primary_model_class,
+            complementary_model_classes,
+            document_name,
+            extraction_uid,
+            shared_transaction=False,
+        )
+        return
+
+    from scinr.newton.sql.retry import TABULAR_RETRY_BUDGET, with_sql_retry
+
+    await with_sql_retry(
+        lambda: _write_extraction_subgraph_once(
+            node_full_id,
+            composite_instance,
+            primary_model_class,
+            complementary_model_classes,
+            document_name,
+            extraction_uid,
+            shared_transaction=True,
+        ),
+        max_elapsed=TABULAR_RETRY_BUDGET,
+    )
+
+
+async def _write_extraction_subgraph_once(
+    node_full_id: str,
+    composite_instance: BaseModel,
+    primary_model_class: str,
+    complementary_model_classes: list[str],
+    document_name: str,
+    extraction_uid: str,
+    *,
+    shared_transaction: bool,
+) -> None:
+    """One attempt of :func:`write_extraction_subgraph`."""
     timestamp = datetime.now(UTC).isoformat()
-    async with get_graph_store().extraction.sink() as sink:
+    sink_kwargs = {"shared_transaction": True} if shared_transaction else {}
+    async with get_graph_store().extraction.sink(**sink_kwargs) as sink:
         # ── Guard: verify StructureNode exists, read its provenance ───────
         # tenant_id / created_by_user_id / job_id are stamped on the
         # StructureNode at Stage-2 ingestion time (see ingest/nodes.py) — read

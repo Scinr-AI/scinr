@@ -60,8 +60,10 @@ async def run_tabular_agent(
     """
     tenant = tenant_key(tenant_id)
 
-    # Step 1: create Document node + folder hierarchy
-    get_graph_store().documents.create_tabular_document(
+    # Step 1: create Document node + folder hierarchy. The call is synchronous and waits for a
+    # connection: in a thread, so the event loop (and the row writes of the other files) go on.
+    await asyncio.to_thread(
+        get_graph_store().documents.create_tabular_document,
         document_name=document_name,
         doc_path=doc_path,
         version=resolved_version,
@@ -92,6 +94,9 @@ async def run_tabular_agent(
         "current_theme": "default",  # reset before classify_theme runs
         "ingested_table_node_ids": [],
         "errors": [],
+        "rows_failed": 0,
+        "columns_failed": 0,
+        "error_types": {},
     }
 
     final_state = await tabular_graph.ainvoke(initial_state)

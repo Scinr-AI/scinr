@@ -172,6 +172,7 @@ def fake_cfg(monkeypatch):
         llm=None,
         normalization_batch_size=5,
         llm_concurrency=2,
+        tabular_row_writers=10,
     )
     monkeypatch.setattr(tab_ops, "get_config", lambda: cfg)
     monkeypatch.setattr(neo4j_tabular, "get_config", lambda: cfg)

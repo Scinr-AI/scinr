@@ -11,7 +11,7 @@ in :mod:`scinr.newton.tabular.rows`.
 
 The sink holds no session: every method opens its own on the shared async
 driver, as the writers did before the split. Semaphores are the callers'
-business; the row writes keep the local ``_PARALLEL_ROW_WRITES`` bound.
+business; the row writes keep the ``tabular_row_writers`` bound of the configuration.
 """
 
 from __future__ import annotations

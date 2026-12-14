@@ -67,7 +67,16 @@ domain code, and a backend implements the seventeen statement-level methods.
 rows, normalization passes, per-row extraction) is domain code, and a backend
 implements four methods (`create_table`, `write_row_batch`,
 `replace_raw_extraction_result`, `link_raw_column_value`). This sink opens its own
-session per call instead of sharing one.
+session per call instead of sharing one. A sink may also implement the optional
+`BatchedTabularSink` methods `replace_raw_extraction_results_many` and
+`link_raw_column_values_many`, which write a batch of rows without a model (the
+`RawExtractionRow` and `RawColumnLink` types) in one transaction and return one result per
+element; `replace_raw_extraction_results` and `link_raw_column_values` call them when the
+sink defines them and otherwise loop over the per-row methods (the Neo4j sink does this).
+`store.extraction.sink(shared_transaction=True)` (only when
+`store.extraction.supports_shared_transaction` is true, as on the SQL stores) makes every call
+of the sink part of one transaction, which `write_extraction_subgraph(...,
+shared_transaction=True)` uses to write a whole tabular row atomically.
 
 ::: scinr.newton.graph.sinks
 

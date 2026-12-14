@@ -63,3 +63,6 @@ class TabularState(TypedDict):
     # Accumulation
     ingested_table_node_ids: list  # list[str] of composite IDs of Table nodes written
     errors: list  # list[str]
+    rows_failed: int  # rows (of the written sheets) whose extraction could not be written
+    columns_failed: int  # raw-path columns that could not be written
+    error_types: dict  # dict[str, int]: exception type name -> times it happened (no text)

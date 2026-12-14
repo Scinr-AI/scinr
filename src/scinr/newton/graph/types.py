@@ -59,6 +59,8 @@ __all__ = [
     "LeafDocument",
     "Provenance",
     "RawNode",
+    "RawColumnLink",
+    "RawExtractionRow",
     "RawProvenance",
     "RawRelationship",
     "RestoreCounters",
@@ -203,6 +205,28 @@ class RowData:
     appearance_order: int
     info_uid: str
     description: str
+
+
+@dataclass(frozen=True)
+class RawExtractionRow:
+    """One Row of a sheet written without a model: the ``tabular_raw`` ExtractionResult to create."""
+
+    row_id: str
+    extraction_uid: str
+    document_name: str
+    timestamp: str
+
+
+@dataclass(frozen=True)
+class RawColumnLink:
+    """One non-empty column value of a raw Row: its Entity and the link from the ExtractionResult."""
+
+    er_uid: str
+    rel_type: str
+    entity_uid: str
+    value: str
+    normalized_value: str
+    provenance: Provenance
 
 
 @dataclass(frozen=True)
