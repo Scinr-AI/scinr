@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.3] - 2026-12-14
+
 ### Changed
 
 - Tabular pipeline guide, §7: rows are built with `model_construct`, so they are not validated (no type conversion,
