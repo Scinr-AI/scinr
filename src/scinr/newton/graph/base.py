@@ -356,6 +356,9 @@ class AnnotationOps(ABC):
 class ExtractionOps(ABC):
     """Entity extraction targets and subgraphs (all A)."""
 
+    supports_shared_transaction: bool = False
+    """Whether :meth:`sink` can run all its calls in one transaction (``shared_transaction=True``)."""
+
     @abstractmethod
     async def fetch_targets(
         self,
@@ -394,7 +397,9 @@ class ExtractionOps(ABC):
         """
 
     @abstractmethod
-    def sink(self) -> AbstractAsyncContextManager[ExtractionSink]:
+    def sink(
+        self, *, shared_transaction: bool = False
+    ) -> AbstractAsyncContextManager[ExtractionSink]:
         """Open the sink that writes an extraction subgraph (one engine session).
 
         Used as ``async with store.extraction.sink() as sink`` by
@@ -402,6 +407,12 @@ class ExtractionOps(ABC):
         :mod:`scinr.newton.entity_extraction.graph_mapper`, which walk the
         extracted instance and call the sink once per statement. Calls are
         autocommit. Engine failures leave the sink methods as ``GraphError``.
+
+        Args:
+            shared_transaction: Run every call of the sink in ONE transaction, committed when
+                the ``async with`` block ends and rolled back if it raises (nothing of the
+                block stays written). Only a store with ``supports_shared_transaction`` takes
+                it; the others raise ``ValueError``.
 
         Raises:
             GraphError: If the engine fails.

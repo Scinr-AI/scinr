@@ -7,6 +7,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Tabular pipeline guide, §7: rows are built with `model_construct`, so they are not validated (no type conversion,
+  no validators, no `post` functions); the guide said they were. It also links the tabular dry run. Documentation
+  only: the behaviour is that of 0.7.2.
+- Tabular rows without a model are written in batches (`replace_raw_extraction_results_many`,
+  `link_raw_column_values_many`): one transaction replaces the `ExtractionResults` of a batch and another links its
+  column values, instead of about `2 + columns` transactions per row. Repeated values of a batch are deduplicated
+  before the `INSERT` and keep the provenance of every row. The graph written is the same. Neo4j keeps writing row by
+  row (a default loop over the per-row methods). The raw sink gets the optional `BatchedTabularSink` protocol and the
+  `RawExtractionRow` / `RawColumnLink` types.
+- Tabular rows with a model are written in one atomic transaction per row on PostgreSQL and SQLite
+  (`ExtractionOps.sink(shared_transaction=True)`, `supports_shared_transaction`,
+  `write_extraction_subgraph(..., shared_transaction=True)`): a row that fails halfway no longer leaves a partial
+  `ExtractionResult`, and a transient error rewrites the whole row. Longer transactions on common `Entity` rows can
+  raise `40P01` deadlocks, which are retried.
+- `with_sql_retry` and `with_sql_retry_sync` also treat a `TransientGraphError` as transient (what a sink method
+  raises once the driver error is translated).
+
+### Added
+
+- `tabular_row_writers` (default `10`, env `TABULAR_ROW_WRITERS`) and `tabular_parallel_files` (default `None`: the
+  `parallel_docs` of the call, env `TABULAR_PARALLEL_FILES`), both `>= 1` or `ConfigurationError`. The number of
+  concurrent writes of the tabular pipeline is their product; `graph_concurrency` and `graph_sync_concurrency` never
+  bounded it. The row writers used to be the fixed constant `_PARALLEL_ROW_WRITES = 10`.
+- `max_elapsed` (optional, seconds in total, waits included) in `with_sql_retry` and `with_sql_retry_sync`; `None`
+  keeps the old behaviour. `TABULAR_RETRY_BUDGET` (300 s) is what the tabular writers and `SqlExtractionSink` use.
+
+### Fixed
+
+- The tabular pipeline no longer blocks the event loop: `create_tabular_document` and `store.schema.setup()` run with
+  `asyncio.to_thread`. While one file waited for a connection, the whole process (and the transactions of the other
+  files) stopped.
+- Tabular files and rows that are not written count as failed. `DocumentResult.nodes_failed` includes the lost rows,
+  and `StageResult.errors` gets one summary per file with losses (position, counts and exception types, never file
+  names or content), so `StageResult.success` is `False`. Before, a row that failed was logged as a warning
+  ("after retries", though nothing was retried) and the file reported success.
+- PgBouncer's `query_wait_timeout` (SQLSTATE `08P01` with that text in the message) is classified as transient and
+  retried with the existing back-off instead of failing at once. Any other `08P01` stays a connection error.
+  `create_tabular_document` is idempotent and is now retried (`retry=True`, 300 s budget).
+
 ## [0.7.2] - 2026-12-12
 
 Spreadsheets can now be tested before ingesting them: `dry_run_tabular` runs the tabular pipeline on the first rows

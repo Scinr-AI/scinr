@@ -495,8 +495,16 @@ async def _open_extraction_sink() -> AsyncIterator[Neo4jExtractionSink]:
 class Neo4jExtractionOps(ExtractionOps):
     """Extraction operations over Neo4j (asynchronous, shared async driver)."""
 
-    def sink(self) -> AbstractAsyncContextManager[ExtractionSink]:
-        """Open the extraction sink: one session on the shared async driver, autocommit statements."""
+    def sink(
+        self, *, shared_transaction: bool = False
+    ) -> AbstractAsyncContextManager[ExtractionSink]:
+        """Open the extraction sink: one session on the shared async driver, autocommit statements.
+
+        Raises:
+            ValueError: If *shared_transaction* is set (this store does not support it).
+        """
+        if shared_transaction:
+            raise ValueError("The Neo4j extraction sink has no shared-transaction mode")
         return _open_extraction_sink()
 
     @neo4j_errors()

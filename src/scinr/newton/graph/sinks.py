@@ -18,12 +18,27 @@ today, in the order of emission). ``CatalogSink`` is done and returned by
 
 from __future__ import annotations
 
-from collections.abc import Collection
+import asyncio
+from collections.abc import Collection, Sequence
 from typing import Any, Literal, Protocol
 
-from scinr.newton.graph.types import Provenance, RawProvenance, RowData, TableNode
+from scinr.newton.graph.types import (
+    Provenance,
+    RawColumnLink,
+    RawExtractionRow,
+    RawProvenance,
+    RowData,
+    TableNode,
+)
 
-__all__ = ["CatalogSink", "ExtractionSink", "TabularSink"]
+__all__ = [
+    "BatchedTabularSink",
+    "CatalogSink",
+    "ExtractionSink",
+    "TabularSink",
+    "link_raw_column_values",
+    "replace_raw_extraction_results",
+]
 
 
 class ExtractionSink(Protocol):
@@ -227,6 +242,97 @@ class TabularSink(Protocol):
 
         Autocommit, own session; retried on transient errors.
         """
+
+
+class BatchedTabularSink(Protocol):
+    """Optional batch methods of a :class:`TabularSink` (rows without a model).
+
+    A sink that has them writes a whole batch of rows in one transaction; one that does not
+    (the Neo4j sink) gets the loop over the per-row methods of :class:`TabularSink`, see
+    :func:`replace_raw_extraction_results` and :func:`link_raw_column_values`. Both give the
+    same graph. A failure that affects the whole batch is raised; a failure of one row or
+    link is returned in its position, as the exception.
+    """
+
+    async def replace_raw_extraction_results_many(
+        self, rows: Sequence[RawExtractionRow]
+    ) -> list[Provenance | Exception | None]:
+        """:meth:`TabularSink.replace_raw_extraction_result` for every row, in one transaction.
+
+        Returns, per row and in order, its validated provenance, ``None`` when the Row does
+        not exist (nothing is created for it), or the exception of a row that cannot be written.
+        """
+
+    async def link_raw_column_values_many(
+        self, links: Sequence[RawColumnLink]
+    ) -> list[Exception | None]:
+        """:meth:`TabularSink.link_raw_column_value` for every link, in one transaction.
+
+        Returns, per link and in order, ``None`` or the exception of a link that cannot be written.
+        """
+
+
+async def replace_raw_extraction_results(
+    sink: TabularSink, rows: Sequence[RawExtractionRow], *, concurrency: int
+) -> list[Provenance | Exception | None]:
+    """Replace the ExtractionResult of every raw Row: the sink's batch method, or else the loop.
+
+    The loop (the default, used by sinks without ``replace_raw_extraction_results_many``)
+    calls ``replace_raw_extraction_result`` per row, at most *concurrency* at a time, and
+    returns the exception of a row that fails in its position.
+    """
+    if getattr(type(sink), "replace_raw_extraction_results_many", None) is not None:
+        return await sink.replace_raw_extraction_results_many(rows)  # type: ignore[attr-defined]
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def one(row: RawExtractionRow) -> Provenance | Exception | None:
+        async with semaphore:
+            try:
+                return await sink.replace_raw_extraction_result(
+                    row.row_id, row.extraction_uid, row.document_name, row.timestamp
+                )
+            except Exception as exc:
+                return exc
+
+    return list(await asyncio.gather(*(one(row) for row in rows)))
+
+
+async def link_raw_column_values(
+    sink: TabularSink, links: Sequence[RawColumnLink], *, concurrency: int
+) -> list[Exception | None]:
+    """Link every raw column value: the sink's batch method, or else the loop.
+
+    The loop (the default) calls ``link_raw_column_value`` per link: the links of one
+    ExtractionResult one after the other, at most *concurrency* ExtractionResults at a time
+    (the order and bound of the per-row writer), and returns the exception of a link that
+    fails in its position.
+    """
+    if getattr(type(sink), "link_raw_column_values_many", None) is not None:
+        return await sink.link_raw_column_values_many(links)  # type: ignore[attr-defined]
+    results: list[Exception | None] = [None] * len(links)
+    by_row: dict[str, list[int]] = {}
+    for position, link in enumerate(links):
+        by_row.setdefault(link.er_uid, []).append(position)
+    semaphore = asyncio.Semaphore(concurrency)
+
+    async def one_row(positions: list[int]) -> None:
+        async with semaphore:
+            for position in positions:
+                link = links[position]
+                try:
+                    await sink.link_raw_column_value(
+                        link.er_uid,
+                        link.rel_type,
+                        link.entity_uid,
+                        link.value,
+                        link.normalized_value,
+                        link.provenance,
+                    )
+                except Exception as exc:
+                    results[position] = exc
+
+    await asyncio.gather(*(one_row(positions) for positions in by_row.values()))
+    return results
 
 
 class CatalogSink(Protocol):

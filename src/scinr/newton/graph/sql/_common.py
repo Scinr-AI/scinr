@@ -86,14 +86,19 @@ def dialect() -> Dialect:
     return get_dialect_for_config()
 
 
-def sync_write(fn: Callable[[Connection], T], *, retry: bool = True) -> T:
-    """Run *fn* inside one write transaction of the sync engine (retried whole if *retry*)."""
+def sync_write(
+    fn: Callable[[Connection], T], *, retry: bool = True, max_elapsed: float | None = None
+) -> T:
+    """Run *fn* inside one write transaction of the sync engine (retried whole if *retry*).
+
+    *max_elapsed* is the total time budget of the retries (``with_sql_retry_sync``); ``None`` = none.
+    """
 
     def attempt() -> T:
         with get_sync_engine().begin() as connection:
             return fn(connection)
 
-    return with_sql_retry_sync(attempt) if retry else attempt()
+    return with_sql_retry_sync(attempt, max_elapsed=max_elapsed) if retry else attempt()
 
 
 def sync_read(fn: Callable[[Connection], T], *, retry: bool = True) -> T:
@@ -193,6 +198,13 @@ def _insert_row(target: sa.Table, props: Mapping[str, Any], aux: Mapping[str, An
 
 
 # ── Nodes ────────────────────────────────────────────────────────────────────
+
+
+def node_row(
+    label: str, props: Mapping[str, Any], aux: Mapping[str, Any] | None = None
+) -> dict[str, Any]:
+    """The complete row of a node of *label* for an insert (``None`` properties dropped)."""
+    return _insert_row(table(label), props, aux)
 
 
 def merge_node(

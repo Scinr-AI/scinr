@@ -28,6 +28,7 @@ from scinr.newton.models.document_structure import Document, InfoUnit, Structure
 from scinr.newton.models.file_metadata import FILE_METADATA_KEYS, FileMetadata
 from scinr.newton.sql import tables as t
 from scinr.newton.sql.errors import async_sql_errors, sql_errors
+from scinr.newton.sql.retry import TABULAR_RETRY_BUDGET
 from scinr.newton.utils.tenancy import tenant_key
 
 __all__ = [
@@ -637,7 +638,12 @@ class SqlDocumentOps(DocumentOps):
         created_by_user_id: str | None,
         job_id: str | None,
     ) -> None:
-        """Hierarchy, leaf :Document, versioning and folder link in one transaction, no retry.
+        """Hierarchy, leaf :Document, versioning and folder link in one transaction, retried whole.
+
+        Retried (transient errors, budget ``TABULAR_RETRY_BUDGET``) because the transaction is
+        idempotent: every step is a MERGE or a set-by-value, so a run repeated after an attempt
+        that committed but reported an error leaves the same graph
+        (``tests/unit/test_create_tabular_document_retry.py``).
 
         Cypher: insert_folder_document_hierarchy, insert_document (no context, no file
         metadata), handle_versioning, link_leaf_to_folder.
@@ -669,7 +675,7 @@ class SqlDocumentOps(DocumentOps):
             link_leaf_to_folder(connection, doc_path, version, tenant)
 
         try:
-            c.sync_write(write, retry=False)
+            c.sync_write(write, max_elapsed=TABULAR_RETRY_BUDGET)
         except Exception as exc:
             logger.error("tabular agent: Document creation failed for '%s': %s", doc_path, exc)
             raise

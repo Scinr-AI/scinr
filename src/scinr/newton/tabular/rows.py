@@ -34,7 +34,6 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 _ROW_BATCH_SIZE = 500
-_PARALLEL_ROW_WRITES = 10
 
 # Factory of a NEW streaming pass over one sheet's data rows: ``row_batches(n)``
 # yields lists of at most *n* rows, in file order, one batch alive at a time.

@@ -182,6 +182,11 @@ SQLITE_DEFERRED_OPTION = "sqlite_deferred"
 _PG_SINGLE_STATEMENT_PARAM = "_newton_single_statement"
 
 _PG_TRANSIENT_STATES = frozenset({"40001", "40P01", "55P03"})
+#: PgBouncer answers a client that waited ``query_wait_timeout`` for a server connection with
+#: SQLSTATE 08P01 (the generic protocol violation) and this message. Only that message is
+#: transient (the pool had no free connection in time); any other 08P01 is a real protocol error.
+_PG_PROTOCOL_VIOLATION = "08P01"
+_PG_QUERY_WAIT_TIMEOUT = "query_wait_timeout"
 _PG_AUTH_STATES = frozenset({"28P01", "28000"})
 _PG_CONNECTION_STATES = frozenset({"57P01", "57P02", "57P03"})
 #: Messages of libpq for a connect rejected by authentication (no SQLSTATE is available).
@@ -1138,6 +1143,8 @@ class PostgresDialect(Dialect):
         state = getattr(orig, "sqlstate", None)
         if isinstance(state, str) and state:
             if state in _PG_TRANSIENT_STATES:
+                return "transient"
+            if state == _PG_PROTOCOL_VIOLATION and _PG_QUERY_WAIT_TIMEOUT in str(orig):
                 return "transient"
             if state == "23505":
                 return "unique_violation"

@@ -60,7 +60,9 @@ class _RecordingSink:
 @pytest.fixture(autouse=True)
 def _config(monkeypatch):
     monkeypatch.setattr(
-        graph_writer, "get_config", lambda: SimpleNamespace(normalization_enabled=False)
+        graph_writer,
+        "get_config",
+        lambda: SimpleNamespace(normalization_enabled=False, tabular_row_writers=10),
     )
 
 

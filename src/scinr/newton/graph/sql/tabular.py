@@ -12,9 +12,9 @@ Rows carry the ``_document_key`` of the Document; the Row InfoUnits also carry t
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncConnection
@@ -32,11 +32,17 @@ from scinr.newton.graph.sql._shared import (
 )
 from scinr.newton.graph.sql._traversal import reachable
 from scinr.newton.graph.sql.extraction import create_extraction_result
-from scinr.newton.graph.types import Provenance, RowData, TableNode
+from scinr.newton.graph.types import (
+    Provenance,
+    RawColumnLink,
+    RawExtractionRow,
+    RowData,
+    TableNode,
+)
 from scinr.newton.ingest.nodes import make_structure_node_id
 from scinr.newton.sql import tables as t
 from scinr.newton.sql.errors import async_sql_errors
-from scinr.newton.sql.retry import with_sql_retry
+from scinr.newton.sql.retry import TABULAR_RETRY_BUDGET, with_sql_retry
 from scinr.newton.utils.tenancy import require_stored_tenant
 
 if TYPE_CHECKING:
@@ -49,6 +55,9 @@ logger = logging.getLogger(__name__)
 D = t.documents
 SN = t.structure_nodes
 ER = t.extraction_results
+
+#: Entities of one multi-row ``INSERT`` (a statement binds at most 65535 parameters in Postgres).
+_ENTITIES_PER_STATEMENT = 500
 
 #: Columns a Row re-merge sets (``SET r.node_id = …, …`` of Cypher, plus its document).
 _ROW_SET = (
@@ -328,7 +337,176 @@ class SqlTabularSink:
                     )
                 )
 
-        await with_sql_retry(attempt)
+        await with_sql_retry(attempt, max_elapsed=TABULAR_RETRY_BUDGET)
+
+    @async_sql_errors()
+    async def replace_raw_extraction_results_many(
+        self, rows: Sequence[RawExtractionRow]
+    ) -> list[Provenance | Exception | None]:
+        """:meth:`replace_raw_extraction_result` for a batch of Rows, in ONE transaction.
+
+        One read of the Rows' provenance, one delete of their old ExtractionResults and one
+        ``executemany`` insert of the new ones (+ HAS_EXTRACTION). A Row that does not exist
+        gets ``None``; one without a tenant gets the ``RuntimeError`` (its old ExtractionResult
+        is still deleted, as in the per-row method); the others are written.
+        """
+        if not rows:
+            return []
+        results: list[Provenance | Exception | None] = [None] * len(rows)
+        sn = c.table("StructureNode")
+        async with c.async_write_engine().begin() as connection:
+            stored: dict[str, Any] = {}
+            for batch in c.batched([row.row_id for row in rows], c.IN_BATCH):
+                for found in await connection.execute(
+                    sa.select(
+                        sn.c.id,
+                        sn.c.tenant_id,
+                        sn.c.created_by_user_id,
+                        sn.c.job_id,
+                        sn.c._document_key,
+                    ).where(sn.c.id.in_(batch))
+                ):
+                    stored[found.id] = found
+            existing = [
+                row_id for row_id in dict.fromkeys(r.row_id for r in rows) if row_id in stored
+            ]
+            for batch in c.batched(existing, c.IN_BATCH):
+                await delete_found(
+                    connection,
+                    c.follow(
+                        c.nodes_with_keys("StructureNode", batch),
+                        [("HAS_EXTRACTION", "ExtractionResult")],
+                    ),
+                )
+            er_rows: list[dict[str, Any]] = []
+            edge_rows: list[dict[str, Any]] = []
+            for position, row in enumerate(rows):
+                found = stored.get(row.row_id)
+                if found is None:
+                    continue
+                try:
+                    tenant_id = require_stored_tenant(found.tenant_id, row.row_id)
+                except RuntimeError as exc:
+                    results[position] = exc
+                    continue
+                prov = Provenance(
+                    tenant_id=tenant_id,
+                    created_by_user_id=found.created_by_user_id,
+                    job_id=found.job_id,
+                )
+                values = {
+                    "uid": row.extraction_uid,
+                    "node_full_id": row.row_id,
+                    "document_name": row.document_name,
+                    "model_class": "GenericTabularRow",
+                    "source": "tabular_raw",
+                    "timestamp": row.timestamp,
+                    **prov_values(prov),
+                }
+                er_rows.append(
+                    c.node_row("ExtractionResult", values, {"_document_key": found._document_key})
+                )
+                edge_rows.append(
+                    c.edge_row(
+                        "HAS_EXTRACTION",
+                        "StructureNode",
+                        row.row_id,
+                        "ExtractionResult",
+                        row.extraction_uid,
+                        tenant=tenant_id,
+                    )[1]
+                )
+                results[position] = prov
+            for group in _by_columns(er_rows):
+                await connection.execute(c.dialect().insert(ER), group)
+            if edge_rows:
+                await connection.execute(
+                    c.merge_edges_many("StructureNode", "ExtractionResult"), edge_rows
+                )
+        return results
+
+    @async_sql_errors()
+    async def link_raw_column_values_many(
+        self, links: Sequence[RawColumnLink]
+    ) -> list[Exception | None]:
+        """:meth:`link_raw_column_value` for a batch of links, in ONE transaction, retried.
+
+        The Entities are deduplicated in Python before the ``INSERT`` (a value such as "Yes"
+        repeats across rows, and Postgres does not let one statement update a row twice), then
+        written with one multi-row ``INSERT .. ON CONFLICT`` per provenance, whose match branch
+        appends the provenance to the lists as the per-link statement does. The edges go in one
+        ``executemany``; a link whose ExtractionResult does not exist gets its Entity only.
+        """
+        if not links:
+            return []
+        engine = c.async_write_engine()
+        target = c.table("Entity")
+
+        async def attempt() -> None:
+            async with engine.begin() as connection:
+                groups: dict[Provenance, dict[str, RawColumnLink]] = {}
+                for link in links:
+                    groups.setdefault(link.provenance, {}).setdefault(link.entity_uid, link)
+                for prov, entities in groups.items():
+                    for batch in c.batched(list(entities.values()), _ENTITIES_PER_STATEMENT):
+                        statement = (
+                            c.dialect()
+                            .insert(target)
+                            .values(
+                                [
+                                    c.node_row(
+                                        "Entity",
+                                        {
+                                            "uid": link.entity_uid,
+                                            "normalized_value": link.normalized_value,
+                                            "value": link.value,
+                                            **provenance_on_create(prov),
+                                        },
+                                    )
+                                    for link in batch
+                                ]
+                            )
+                        )
+                        await connection.execute(
+                            statement.on_conflict_do_update(
+                                index_elements=[c.KEY_COLUMN["Entity"]],
+                                set_=c.set_columns(target, provenance_on_match(target, prov)),
+                            )
+                        )
+                tenants = {
+                    found.uid: found.tenant_id
+                    for batch in c.batched(list({link.er_uid for link in links}), c.IN_BATCH)
+                    for found in await connection.execute(
+                        sa.select(ER.c.uid, ER.c.tenant_id).where(ER.c.uid.in_(batch))
+                    )
+                }
+                edge_rows = {
+                    (link.er_uid, link.rel_type, link.entity_uid): c.edge_row(
+                        link.rel_type,
+                        "ExtractionResult",
+                        link.er_uid,
+                        "Entity",
+                        link.entity_uid,
+                        tenant=tenants[link.er_uid],
+                    )[1]
+                    for link in links
+                    if link.er_uid in tenants
+                }
+                if edge_rows:
+                    await connection.execute(
+                        c.merge_edges_many("ExtractionResult", "Entity"), list(edge_rows.values())
+                    )
+
+        await with_sql_retry(attempt, max_elapsed=TABULAR_RETRY_BUDGET)
+        return [None] * len(links)
+
+
+def _by_columns(rows: Sequence[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """*rows* grouped by the set of columns they carry (an ``executemany`` needs one set)."""
+    groups: dict[frozenset[str], list[dict[str, Any]]] = {}
+    for row in rows:
+        groups.setdefault(frozenset(row), []).append(row)
+    return list(groups.values())
 
 
 async def _rows_of(connection: AsyncConnection, table_id: str) -> list[str]:

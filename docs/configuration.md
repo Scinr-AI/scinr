@@ -136,6 +136,8 @@ See [Multimodal Ingestion](user-guides/multimodal-ingestion.md). `vision_llm` an
 | `PROMPT_FAMILY` | `generic` | Prompt template family: `generic`, `claude`, or `gpt_reasoning`. |
 | `SCINR_EXTRA_MODELS_PATHS` | `""` (empty) | Colon-separated list of extra model package paths. |
 | `FULL_DOCSTRING` | `true` | Saves the full docstring from the models. On False, it only saves the first line before a jumpline. |
+| `TABULAR_ROW_WRITERS` | `10` | Row writes in flight per sheet in the tabular pipeline. Must be >= 1. `GRAPH_CONCURRENCY` and `GRAPH_SYNC_CONCURRENCY` do not bound these writes. |
+| `TABULAR_PARALLEL_FILES` | *(unset: the `parallel_docs` of the caller)* | Tabular files written at the same time. Must be >= 1 when set. |
 
 ### Normalization
 
@@ -296,6 +298,8 @@ The same settings as the [Pipeline environment variables](#pipeline), passed as 
 | `verbatim_info_unit_max_chars` | `int \| None` | Maximum characters of each InfoUnit in `info_units_mode="verbatim"` (longer paragraphs are split). Default `4000`, minimum `100`. |
 | `prompt_caching_enabled` | `bool \| None` | Bedrock system-prompt caching. Default `True`. |
 | `full_docstring` | `bool \| None` | Store the full model docstring (`True`) or only its first line (`False`). Default `True`. |
+| `tabular_row_writers` | `int \| None` | Max row writes in flight per sheet in the tabular pipeline. Default `10`, minimum `1` (`ConfigurationError` otherwise). `graph_concurrency` and `graph_sync_concurrency` do not bound them: up to `tabular_parallel_files x tabular_row_writers` writes compete for graph connections, so lower these two on a database behind a small connection pool (for example PgBouncer). See [Tabular Pipeline](user-guides/tabular-pipeline.md#102-concurrency). |
+| `tabular_parallel_files` | `int \| None` | Max tabular files processed at once. Default `None`: the `parallel_docs` of the caller. Minimum `1` when set (`ConfigurationError` otherwise). |
 | `consolidation_token_safety_margin` | `float \| None` | Fraction of `max_tokens` reserved for output during `fast_extraction=True` consolidation. Default `0.75`. |
 | `consolidation_max_output_tokens` | `int \| None` | Explicit output-token ceiling for consolidation; derived from the margin when unset. Default `None`. |
 | `consolidation_max_input_tokens` | `int \| None` | Input-token ceiling that sizes the consolidation batches. Default `65536`. |
@@ -640,6 +644,8 @@ For quick lookup, here is every configurable setting with its resolution chain:
 | **Neo4j Auth** | *(none)* | `NEO4J_AUTH` | Unset (fallback in `user/password` format) |
 | **Graph Async Concurrency** | `graph_concurrency` | `GRAPH_CONCURRENCY` | `10` |
 | **Graph Sync Concurrency** | `graph_sync_concurrency` | `GRAPH_SYNC_CONCURRENCY` | `8` |
+| **Tabular Row Writers** | `tabular_row_writers` | `TABULAR_ROW_WRITERS` | `10` |
+| **Tabular Parallel Files** | `tabular_parallel_files` | `TABULAR_PARALLEL_FILES` | `None` (the caller's `parallel_docs`) |
 | **Graph Backend** | `graph_backend` | `GRAPH_BACKEND` | `neo4j` (`neo4j`, `postgres`, `sqlite`) |
 | **LLM Concurrency** | `llm_concurrency` | `LLM_CONCURRENCY` | `4` |
 | **Storage Backend** | `storage_backend` | `STORAGE_BACKEND` | `none` (`none`, `mongodb`, `postgres`, `sqlite`, `custom`) |

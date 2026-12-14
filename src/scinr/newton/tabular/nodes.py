@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from pathlib import Path
 
 from langchain_core.messages import HumanMessage
@@ -419,9 +420,20 @@ async def map_columns(state: TabularState) -> dict:
 # ── Node: write_tabular ───────────────────────────────────────────────────────
 
 
+def _with_outcome(state: TabularState, outcome) -> dict:
+    """State update that adds the lost rows / columns of one sheet to the running totals."""
+    error_types = Counter(state.get("error_types", {}))
+    error_types.update(outcome.error_types)
+    return {
+        "rows_failed": state.get("rows_failed", 0) + outcome.rows_failed,
+        "columns_failed": state.get("columns_failed", 0) + outcome.columns_failed,
+        "error_types": dict(error_types),
+    }
+
+
 async def write_tabular(state: TabularState) -> dict:
     """Write Table + Row subgraph to the graph for the current sheet. Advances sheet index."""
-    from scinr.newton.tabular.graph_writer import write_tabular_subgraph
+    from scinr.newton.tabular.graph_writer import SheetWriteOutcome, write_tabular_subgraph
 
     sheet = state["current_sheet"]
     decision = state["current_decision"]
@@ -443,6 +455,7 @@ async def write_tabular(state: TabularState) -> dict:
 
     sheet_page_ids = state.get("sheet_page_ids", [])
     sheet_page_id = sheet_page_ids[idx] if idx < len(sheet_page_ids) else ""
+    outcome = SheetWriteOutcome()
     try:
         table_id = await write_tabular_subgraph(
             doc_path=state["doc_path"],
@@ -457,10 +470,21 @@ async def write_tabular(state: TabularState) -> dict:
             theme=state.get("current_theme", "default"),
             sheet_page_id=sheet_page_id,
             tenant_id=state["tenant_id"],
+            outcome=outcome,
         )
         node_ids = list(state.get("ingested_table_node_ids", []))
         node_ids.append(table_id)
-        return {"current_sheet_index": new_index, "ingested_table_node_ids": node_ids}
+        update = {"current_sheet_index": new_index, "ingested_table_node_ids": node_ids}
+        if outcome.rows_failed or outcome.columns_failed:
+            logger.warning(
+                "write_tabular: sheet %d '%s' written with %d row(s) and %d column(s) lost",
+                idx,
+                sheet["sheet_name"],
+                outcome.rows_failed,
+                outcome.columns_failed,
+            )
+            update.update(_with_outcome(state, outcome))
+        return update
     except Exception as exc:
         logger.error(
             "write_tabular: failed for sheet %d '%s': %s",
@@ -470,7 +494,13 @@ async def write_tabular(state: TabularState) -> dict:
         )
         errors = list(state.get("errors", []))
         errors.append(f"write_tabular failed for sheet {idx}: {exc}")
-        return {"current_sheet_index": new_index, "errors": errors}
+        error_types = Counter(state.get("error_types", {}))
+        error_types[type(exc).__name__] += 1
+        return {
+            "current_sheet_index": new_index,
+            "errors": errors,
+            "error_types": dict(error_types),
+        }
 
 
 # ── Conditional edge router ───────────────────────────────────────────────────

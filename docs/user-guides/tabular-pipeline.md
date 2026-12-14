@@ -129,14 +129,18 @@ Before anything is stored, `run_tabular_pipeline()` scans each file (headers, ro
 
 A skipped file stores no raw file and creates no `:Document`. Files are judged only by extension and content; there is no list of names or folders to ignore.
 
-Every other file gets its `:Document` and goes through the graph. Its `DocumentResult` in `result.tabular.documents` counts **sheets**:
+Every other file gets its `:Document` and goes through the graph. Its `DocumentResult` in `result.tabular.documents` counts **sheets** in `nodes_processed` and **sheets and rows** in `nodes_failed`:
 
 | Outcome | `nodes_processed` | `nodes_failed` | Progress status |
 | :--- | :--- | :--- | :--- |
 | Every sheet written, no errors | tables written | `0` | `"success"` |
-| Some tables written, some sheets failed | tables written | sheets with errors | `"partial"` |
+| Some tables written, some sheets or rows failed | tables written | sheets with errors + rows not written | `"partial"` |
 | No table written (every sheet failed, or an unexpected error) | `0` | sheets with errors (at least `1`) | `"failed"` |
 | Skipped (unreadable / no data rows) | `0` | `0` | `"skipped"` |
+
+A row that cannot be written (the graph rejected it, or a connection wait timed out after the retries) used to be logged and forgotten, so a file could report `"success"` with rows missing. It now counts once in `nodes_failed`, whatever number of its columns failed. The text of each error stays in `DocumentResult.errors`.
+
+`StageResult.errors` gets **one summary line per file with losses**, made only of positions, counts and exception types, never file names or cell content (the errors of a database may carry both): for example `file 3 of 19: table written, 2 of 8 rows not written; error types: RuntimeError x2`, or `file 5 of 19: no table written; ...` when the `:Document` or the tables were not created.
 
 `StageResult.success` is `False` as soon as one file has `nodes_failed > 0`. With `run_pipeline(on_partial_failure="abort")` on a mixed folder, that stops the other documents. See [Progress Tracking](progress-tracking.md#tabular-files) for the events each file emits.
 
@@ -415,18 +419,20 @@ If the LLM mapping fails entirely (parse error + repair loop exhaustion), all co
 
 After column mapping, each data row is converted into a Pydantic model instance:
 
-1. The column mapping defines which column value goes to which model field.
-2. Column values are assembled into a dictionary matching the model's field names.
-3. The Pydantic model is instantiated from the dictionary.
-4. Pydantic validation runs (including `extra="forbid"` from `ExtractionModel`).
+1. The column mapping defines which column value goes to which model field. Entries with `confidence == "low"` and entries mapped to `__extra__` are skipped, as are fields that the primary model does not declare (with a warning).
+2. The non-empty cell values (already stripped by the reader) are assembled per field. Several columns mapped to one field are combined (see [§7.4](#74-combining-values-when-multiple-columns-map-to-the-same-field)).
+3. The primary model, each complementary model and the supplementary fields are built with **`model_construct()`**, and so is the composite that holds them.
 
-### 7.2 Validation Behavior
+### 7.2 No validation: no `post` functions, no type conversion
 
-Since extraction models inherit from `ExtractionModel` (which sets `extra="forbid"`), any column value that doesn't map to a declared field causes a validation error. The pipeline handles this gracefully:
+`model_construct()` skips Pydantic validation entirely, so a row instance is **never validated**:
 
-- **Mapped columns:** values are set on the model instance.
-- **Unmapped columns:** tracked in `ColumnMapping.unmapped_columns` and stored as `__extra__` data on the row.
-- **Type mismatches:** Pydantic's `str_strip_whitespace=True` auto-trims strings. Other type coercion follows Pydantic's default behavior.
+- **No type conversion:** a value for an `int`, `float`, `date` or `Enum` field stays the cell's text. Declare tabular fields as `str` / `list[str]`, or use a `normalization_model` field (§8), the only step that validates a value in this pipeline.
+- **No validators and no normalization functions:** `@field_validator` / `@model_validator` never run, and neither do the `post` functions of a [theme spec](theme-specs.md#normalization-functions) (they are validators). A document's extraction runs them (`model_validate`); a spreadsheet row does not.
+- **Required fields** that no column fills stay unset, and `extra="forbid"` is not enforced (the fields the primary model does not declare were dropped in step 1).
+- **Unmapped columns** (listed in `ColumnMapping.unmapped_columns`, mapped to `__extra__` or with `confidence == "low"`) are not part of the instance. A sheet for which no model matches is written row by row without a model (`GenericTabularRow`).
+
+To see what a theme would produce from a spreadsheet before ingesting it (the chosen model, the column mapping, the first rows as the instances above and their normalizations), use the [tabular dry run](theme-specs.md#dry-run-of-a-tabular-file): `dry_run_tabular()` writes nothing and flags `post_steps_skipped` when the sheet's models declare `post` functions.
 
 ### 7.3 Complementary Models
 
@@ -700,7 +706,23 @@ configure(
 
 ### 10.2 Concurrency
 
-Tabular normalization LLM calls share the global LLM semaphore configured via `llm_concurrency` in `configure()`. This prevents the normalization engine from exceeding the provider's connection pool limits. The `NormalizationEngine.concurrency` parameter is kept for API compatibility but no longer creates a local semaphore.
+**Writing to the graph.** Files and rows are written concurrently, and the bound is not `graph_concurrency` or `graph_sync_concurrency` (the tabular pipeline does not take those semaphores):
+
+| Setting | Default | Meaning |
+| :--- | :--- | :--- |
+| `tabular_parallel_files` (`TABULAR_PARALLEL_FILES`) | `None`: the `parallel_docs` of the call | Files processed at once. |
+| `tabular_row_writers` (`TABULAR_ROW_WRITERS`) | `10` | Row writes in flight per sheet. |
+
+Both must be >= 1 (`ConfigurationError` otherwise). The ceiling of simultaneous writers is their product: 19 files at `parallel_docs=50` and the default `10` writers is up to 190 writes, which a database behind a small connection pool (PgBouncer with 5 server connections, say) answers with long waits and `query_wait_timeout` errors. Lower them together when the pool is small, for example `tabular_parallel_files=5`, `tabular_row_writers=2`; see [Performance Tuning](performance-tuning.md#tabular-writes-tabular_row_writers-tabular_parallel_files).
+
+**How a sheet is written** (PostgreSQL and SQLite; Neo4j writes row by row, as before):
+
+- Creating the `:Document` of a file and `schema.setup()` run in a worker thread (`asyncio.to_thread`): a wait for a connection no longer freezes the event loop, and with it the transactions of every other file. The creation is idempotent, so it is retried whole.
+- A sheet **with a model**: each row is **one transaction** (the `ExtractionResult`, its instances, entities and relationships). A row that fails halfway leaves nothing behind, and a transient error (a deadlock, a lock timeout, a connection wait timeout) rewrites that whole row. Rows that share a common `Entity` (a value such as `Yes` or `0`) take locks on the same node, so concurrent rows can deadlock (`40P01`); that case is retried like the others.
+- A sheet **without a model** (raw rows): the rows of each batch are written together, one transaction for their `ExtractionResults` and one for the entities and links of their columns. A value repeated within a batch is written once, with the provenance of all its rows.
+- Retries use the exponential back-off of `with_sql_retry`, with a total budget of 300 s per write (`TABULAR_RETRY_BUDGET`). A `query_wait_timeout` from PgBouncer counts as transient since 0.7.3. A write that runs out of budget fails with its original error and is counted as described in [§2.3](#23-validation-and-outcome-of-each-file).
+
+**LLM calls.** Tabular normalization LLM calls share the global LLM semaphore configured via `llm_concurrency` in `configure()`. This prevents the normalization engine from exceeding the provider's connection pool limits. The `NormalizationEngine.concurrency` parameter is kept for API compatibility but no longer creates a local semaphore.
 
 ---
 
@@ -874,11 +896,13 @@ Total LLM calls = N × 3 + (M / normalization_batch_size) × number_of_normaliza
 
 ### 13.2 Parallelism
 
-`parallel_docs` controls how many files are processed concurrently. Default is 1 (sequential). Increase this when:
+`parallel_docs` controls how many files are processed concurrently (default `1` for `run_tabular_pipeline()` called directly, `5` through `run_pipeline()`), unless `tabular_parallel_files` is set, which takes precedence for tabular files. Each sheet also writes up to `tabular_row_writers` rows at once ([§10.2](#102-concurrency)). Increase `parallel_docs` when:
 
 - Processing many small files.
 - LLM provider has high concurrency limits.
 - Network latency is the bottleneck.
+
+Do not raise it past what the graph database can serve: the write concurrency is `files x row writers`, not bounded by `graph_concurrency`.
 
 ### 13.3 Normalization Caching
 
@@ -891,6 +915,7 @@ The `NormalizationEngine` caches results by source-value hash. Datasets with man
 - **[Running the Pipeline](running-pipeline.md)** — Full reference for `run_pipeline()`, including `stages=["tabular"]` and tabular options.
 - **[Configuration](../configuration.md)** — All `configure()` parameters, including `normalization_enabled`, `normalization_batch_size`, and `normalization_llm`.
 - **[Custom Models](custom-models.md)** — Defining extraction models with `normalization_model` fields for tabular use.
+- **[Theme Specs — Dry run of a tabular file](theme-specs.md#dry-run-of-a-tabular-file)** — `dry_run_tabular()`: test a theme on the first rows of a CSV / XLSX without writing anything.
 - **[Neo4j Graph Storage — Normalized Models](neo4j-graph.md#normalized-models-tabular-pipeline)** — How a normalized field is written to the graph as a separate, linked `:ModelInstance` node (never an embedded property).
 - **[Neo4j Graph Storage — instance_key linking](neo4j-graph.md#cross-section-modelinstance-linking-via-instance_key)** — Why `instance_relationships` targets need `instance_key` on the target model to actually merge into one node instead of staying permanent unresolved shells.
 - **[Architecture](../architecture.md)** — Detailed walkthrough of each pipeline stage, including the tabular LangGraph workflow.

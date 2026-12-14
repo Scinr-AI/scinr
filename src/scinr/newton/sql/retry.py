@@ -46,6 +46,13 @@ BASE_DELAY: float = 1.0
 MAX_DELAY_EXP: float = 60.0
 """Upper cap on the exponential back-off delay and fixed plateau delay (seconds)."""
 
+TABULAR_RETRY_BUDGET: float = 300.0
+"""``max_elapsed`` of the tabular writer's retries (seconds in total, attempts included).
+
+A statement queued in PgBouncer for ``query_wait_timeout`` already spends minutes per attempt;
+without a budget 12 retries of that could last about an hour. Quick failures (a dropped or
+refused connection) are retried within the budget; a long queue is not repeated."""
+
 T = TypeVar("T")
 
 
@@ -53,8 +60,17 @@ T = TypeVar("T")
 
 
 def _is_transient_error(exc: Exception) -> bool:
-    """Return True if *exc* is a transient SQL error worth retrying."""
+    """Return True if *exc* is a transient SQL error worth retrying.
+
+    A ``TransientGraphError`` (a transient error already translated by a store method) counts:
+    a caller that repeats a whole unit of work, such as a row written in one shared transaction,
+    sees the translated error, not the driver's.
+    """
+    from scinr.newton.exceptions import TransientGraphError
     from scinr.newton.sql.engine import get_dialect_for_config
+
+    if isinstance(exc, TransientGraphError):
+        return True
 
     try:
         dialect = get_dialect_for_config()
@@ -89,6 +105,28 @@ def _check_retry_or_raise(exc: Exception, attempt: int, total_retries: int) -> N
         raise exc
 
 
+def _give_up_if_over_budget(
+    exc: Exception, started: float, delay: float, max_elapsed: float | None
+) -> None:
+    """Raise *exc* if *max_elapsed* seconds since the first attempt are used up, or would be by *delay*.
+
+    The budget counts the time of the attempts themselves (a statement queued in PgBouncer for
+    minutes before it failed has used it) plus the waits between them. ``None`` = no budget.
+    """
+    if max_elapsed is None:
+        return
+    elapsed = time.monotonic() - started
+    if elapsed >= max_elapsed or elapsed + delay > max_elapsed:
+        logger.error(
+            "SQL transient error: the %.0fs retry budget is used up (%.0fs elapsed). "
+            "Re-raising last exception: %s",
+            max_elapsed,
+            elapsed,
+            _safe_message(exc),
+        )
+        raise exc
+
+
 def _safe_message(exc: Exception) -> str:
     from scinr.newton.utils.redaction import redact_secrets
 
@@ -115,6 +153,7 @@ async def with_sql_retry(
     plateau_retries: int = PLATEAU_RETRIES,
     base_delay: float = BASE_DELAY,
     max_delay_exp: float = MAX_DELAY_EXP,
+    max_elapsed: float | None = None,
 ) -> T:
     """Await *coro_fn()* with two-phase retry on transient SQL errors.
 
@@ -125,6 +164,10 @@ async def with_sql_retry(
         plateau_retries: Number of fixed-plateau retry attempts (phase 2).
         base_delay: Base wait time in seconds for the exponential phase.
         max_delay_exp: Cap on the exponential delay and the fixed plateau delay (seconds).
+        max_elapsed: Total time budget in seconds, counted from the first attempt and
+            including the time the attempts themselves take: the last exception is raised
+            when it is used up or when the next wait would pass it. ``None`` (the default)
+            = no budget, the retry counts above alone decide.
 
     Returns:
         Whatever *coro_fn()* returns on success.
@@ -134,6 +177,7 @@ async def with_sql_retry(
             non-transient exception immediately.
     """
     total_retries = exp_retries + plateau_retries
+    started = time.monotonic()
 
     for attempt in range(total_retries + 1):
         try:
@@ -141,6 +185,7 @@ async def with_sql_retry(
         except Exception as exc:  # noqa: BLE001
             _check_retry_or_raise(exc, attempt, total_retries)
             delay = _delay_for(attempt, exp_retries, base_delay, max_delay_exp)
+            _give_up_if_over_budget(exc, started, delay, max_elapsed)
             _log_retry_warning(attempt, total_retries, delay, exc)
             await asyncio.sleep(delay)
 
@@ -155,6 +200,7 @@ def with_sql_retry_sync(
     plateau_retries: int = PLATEAU_RETRIES,
     base_delay: float = BASE_DELAY,
     max_delay_exp: float = MAX_DELAY_EXP,
+    max_elapsed: float | None = None,
 ) -> T:
     """Synchronous mirror of :func:`with_sql_retry` (``time.sleep`` instead of ``asyncio.sleep``).
 
@@ -162,6 +208,7 @@ def with_sql_retry_sync(
     own); it must never await. Parameters and behaviour as in :func:`with_sql_retry`.
     """
     total_retries = exp_retries + plateau_retries
+    started = time.monotonic()
 
     for attempt in range(total_retries + 1):
         try:
@@ -169,6 +216,7 @@ def with_sql_retry_sync(
         except Exception as exc:  # noqa: BLE001
             _check_retry_or_raise(exc, attempt, total_retries)
             delay = _delay_for(attempt, exp_retries, base_delay, max_delay_exp)
+            _give_up_if_over_budget(exc, started, delay, max_elapsed)
             _log_retry_warning(attempt, total_retries, delay, exc)
             time.sleep(delay)
 

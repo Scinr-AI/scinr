@@ -181,8 +181,8 @@ class _Uuid4:
     """``uuid.uuid4`` replacement with a value that does not depend on scheduling.
 
     The only two callers (``entity_extraction/graph_mapper._write_model_fields``) give an unkeyed
-    ``ModelInstance`` a random uid. Tabular rows are written 10 at a time
-    (``_PARALLEL_ROW_WRITES``, not configurable), so a global sequence would hand the
+    ``ModelInstance`` a random uid. Tabular rows are written several at a time
+    (``tabular_row_writers``, 10 by default), so a global sequence would hand the
     values to rows in a different order on every run. The value is therefore derived from
     the position of the instance in the tree, read from the caller's locals
     (``parent_uid``, ``field_name``, ``i``); a call from anywhere else falls back to a

@@ -11,15 +11,17 @@ call per statement, in the order the statements are executed; the Cypher is in
 
 Memory: at most one batch of ``_ROW_BATCH_SIZE`` rows is alive at a time (plus
 O(unique normalization keys) on the normalization path); the sink never
-accumulates rows. The row writes run with at most ``_PARALLEL_ROW_WRITES``
-concurrent tasks.
+accumulates rows. The row writes run with at most ``tabular_row_writers`` (configuration)
+concurrent tasks per sheet.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -30,7 +32,8 @@ from scinr.newton.entity_extraction.graph_mapper import write_extraction_subgrap
 from scinr.newton.entity_extraction.schema_composer import _to_snake_case
 from scinr.newton.exceptions import ConfigurationError
 from scinr.newton.graph import get_graph_store
-from scinr.newton.graph.types import RowData, TableNode
+from scinr.newton.graph.sinks import link_raw_column_values, replace_raw_extraction_results
+from scinr.newton.graph.types import RawColumnLink, RawExtractionRow, RowData, TableNode
 from scinr.newton.ingest.nodes import make_structure_node_id
 from scinr.newton.tabular.normalization.detector import (
     get_normalization_specs,
@@ -39,7 +42,6 @@ from scinr.newton.tabular.normalization.detector import (
 from scinr.newton.tabular.normalization.models import NormalizationEntry
 from scinr.newton.tabular.reader import row_to_markdown
 from scinr.newton.tabular.rows import (
-    _PARALLEL_ROW_WRITES,
     _ROW_BATCH_SIZE,
     RowBatchFactory,
     RowSchema,
@@ -67,6 +69,28 @@ logger = logging.getLogger(__name__)
 _RAW_VALUE_MAX_CHARS = 500
 
 
+@dataclass
+class SheetWriteOutcome:
+    """What a sheet write could not write: counts and error types, never row content.
+
+    ``write_tabular_subgraph`` fills it (``outcome=``) while it writes; the caller reads it
+    afterwards. A row counts once in ``rows_failed`` however many of its columns failed;
+    ``columns_failed`` counts the raw-path columns that were not written.
+    """
+
+    rows_failed: int = 0
+    columns_failed: int = 0
+    error_types: Counter[str] = field(default_factory=Counter)
+
+    def row_failed(self, error_type: str) -> None:
+        self.rows_failed += 1
+        self.error_types[error_type] += 1
+
+    def column_failed(self, error_type: str) -> None:
+        self.columns_failed += 1
+        self.error_types[error_type] += 1
+
+
 async def write_tabular_subgraph(
     doc_path: str,
     document_name: str,
@@ -81,6 +105,7 @@ async def write_tabular_subgraph(
     sheet_page_id: str = "",
     *,
     tenant_id: str,
+    outcome: SheetWriteOutcome | None = None,
 ) -> str:
     """Write the complete Table + Row subgraph for one sheet.
 
@@ -99,6 +124,9 @@ async def write_tabular_subgraph(
         "pharmaceutical_quality"). Written to the Table node and all Row nodes
         as the ``theme`` property. Defaults to "default".
     sheet_page_id : Document-store page_id for this sheet, or "" when no storage backend.
+    outcome : Filled with the rows and columns that could not be written (a failed row
+        is logged and the sheet goes on, so the return value alone does not tell).
+        ``None`` = not reported.
 
     Steps:
     1. Compute composite IDs for Table and Rows.
@@ -123,6 +151,8 @@ async def write_tabular_subgraph(
         tenant_id, doc_path, resolved_version, table_node_id
     )
     headers = sheet["headers"]
+    if outcome is None:
+        outcome = SheetWriteOutcome()
 
     # Step 2: delete existing subgraph if update_mode
     if update_mode:
@@ -192,6 +222,7 @@ async def write_tabular_subgraph(
             document_name=document_name,
             theme=theme,
             sheet_page_id=sheet_page_id,
+            outcome=outcome,
         )
         if has_normalization:
             logger.info(
@@ -232,6 +263,7 @@ async def _write_rows_in_batches(
     document_name: str,
     theme: str,
     sheet_page_id: str,
+    outcome: SheetWriteOutcome | None = None,
 ) -> int:
     """Standard write path: stream the rows in batches of ``_ROW_BATCH_SIZE``.
 
@@ -256,6 +288,7 @@ async def _write_rows_in_batches(
             document_name=document_name,
             theme=theme,
             sheet_page_id=sheet_page_id,
+            outcome=outcome,
         )
         logger.debug(
             "tabular: wrote batch rows %d-%d",
@@ -412,6 +445,7 @@ async def _write_tabular_with_normalization(
     document_name: str,
     theme: str,
     sheet_page_id: str,
+    outcome: SheetWriteOutcome | None = None,
 ) -> int:
     """Write all rows using normalization-first batching, streaming the rows.
 
@@ -448,6 +482,7 @@ async def _write_tabular_with_normalization(
         document_name=document_name,
         theme=theme,
         sheet_page_id=sheet_page_id,
+        outcome=outcome,
     )
 
     # Pass B: scan all rows -> dedup map
@@ -557,6 +592,7 @@ async def _write_tabular_with_normalization(
             sheet_page_id=sheet_page_id,
             composite_results=composites,
             row_indices=list(range(batch_start, batch_start + len(batch))),
+            outcome=outcome,
         )
         rows_written += len(batch)
         logger.debug("tabular: wrote rows %d-%d with normalization", batch_start + 1, rows_written)
@@ -583,10 +619,16 @@ async def _write_row_batch(
     sheet_page_id: str = "",
     composite_results: list[tuple[int, list[str], BaseModel | None, str]] | None = None,
     row_indices: list[int] | None = None,
+    outcome: SheetWriteOutcome | None = None,
 ) -> None:
     """Write a batch of Row nodes + InfoUnits + HAS_MODEL_DECISION links through
     ``sink.write_row_batch``, then write the ExtractionResult per row.
+
+    A row whose extraction cannot be written is logged and counted in *outcome*
+    (``None`` = not reported); the other rows of the batch are still written.
     """
+    if outcome is None:
+        outcome = SheetWriteOutcome()
     # Prepare row data for the sink
     rows_data: list[RowData] = []
     indices = (
@@ -688,65 +730,57 @@ async def _write_row_batch(
                 except Exception as _exc:
                     logger.error("tabular: normalization batch failed: %s", _exc, exc_info=True)
 
-    # ── Phase 3: Write to the graph (parallel) ────────────────────────────────
-    sem = asyncio.Semaphore(_PARALLEL_ROW_WRITES)
+    # ── Phase 3: Write to the graph ───────────────────────────────────────────
+    # Rows with a model are written one by one (in parallel); the rows without one go to the
+    # sink together, as one batch.
+    sem = asyncio.Semaphore(get_config().tabular_row_writers)
 
     async def _write_single_row(
         i: int,
-        row_values: list[str],
-        composite_instance: BaseModel | None,
+        composite_instance: BaseModel,
         extraction_uid: str,
     ) -> None:
         async with sem:
-            row_index = batch_start_index + i
-            row_composite_id = f"{table_composite_id}/row_{row_index + 1}"
+            row_composite_id = f"{table_composite_id}/row_{batch_start_index + i + 1}"
+            try:
+                await write_extraction_subgraph(
+                    node_full_id=row_composite_id,
+                    composite_instance=composite_instance,
+                    primary_model_class=decision.matched_model_class,
+                    complementary_model_classes=comp_class_names,
+                    document_name=document_name,
+                    extraction_uid=extraction_uid,
+                    shared_transaction=True,
+                )
+            except Exception as exc:
+                outcome.row_failed(type(exc).__name__)
+                logger.warning(
+                    "tabular: write_extraction_subgraph failed for %s: %s",
+                    row_composite_id,
+                    exc,
+                )
 
-            if composite_instance is not None:
-                try:
-                    await write_extraction_subgraph(
-                        node_full_id=row_composite_id,
-                        composite_instance=composite_instance,
-                        primary_model_class=decision.matched_model_class,
-                        complementary_model_classes=comp_class_names,
-                        document_name=document_name,
-                        extraction_uid=extraction_uid,
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "tabular: write_extraction_subgraph failed for %s: %s",
-                        row_composite_id,
-                        exc,
-                    )
-            else:
-                # No-model fallback: store raw row data as properties
-                row_dict = _build_row_dict(headers, row_values)
-                try:
-                    await _write_raw_row_extraction(
-                        sink, row_composite_id, row_dict, document_name, extraction_uid
-                    )
-                except Exception as exc:
-                    logger.warning(
-                        "tabular: _write_raw_row_extraction failed for %s: %s",
-                        row_composite_id,
-                        exc,
-                    )
+    raw_rows: list[tuple[str, dict[str, str], str]] = []
+    model_writes = []
+    for i, row_values, composite_instance, extraction_uid in composite_results:
+        if composite_instance is not None:
+            model_writes.append(_write_single_row(i, composite_instance, extraction_uid))
+        else:
+            row_composite_id = f"{table_composite_id}/row_{batch_start_index + i + 1}"
+            raw_rows.append(
+                (row_composite_id, _build_row_dict(headers, row_values), extraction_uid)
+            )
 
-    await asyncio.gather(
-        *[
-            _write_single_row(i, row_values, composite_instance, extraction_uid)
-            for i, row_values, composite_instance, extraction_uid in composite_results
-        ]
-    )
+    await asyncio.gather(*model_writes, _write_raw_rows(sink, raw_rows, document_name, outcome))
 
 
-async def _write_raw_row_extraction(
+async def _write_raw_rows(
     sink: TabularSink,
-    row_composite_id: str,
-    row_dict: dict[str, str],
+    raw_rows: list[tuple[str, dict[str, str], str]],
     document_name: str,
-    extraction_uid: str,
+    outcome: SheetWriteOutcome,
 ) -> None:
-    """Write a raw ExtractionResult for rows where no model matched.
+    """Write the raw ExtractionResults of rows where no model matched, as one batch.
 
     Each column value is written as a per-tenant :Entity singleton (MERGEd by
     uid = hash of tenant_id + normalized_value), linked via a dynamic
@@ -755,39 +789,82 @@ async def _write_raw_row_extraction(
     documents of the same tenant (never across tenants).
 
     model_class = 'GenericTabularRow', source = 'tabular_raw'.
-    """
-    timestamp = datetime.now(UTC).isoformat()
 
-    # Filter empty/None values and truncate long strings
-    valid_props = {
-        k: (v[:_RAW_VALUE_MAX_CHARS] if isinstance(v, str) and len(v) > _RAW_VALUE_MAX_CHARS else v)
-        for k, v in row_dict.items()
-        if k and v
-    }
-    provenance = await sink.replace_raw_extraction_result(
-        row_composite_id, extraction_uid, document_name, timestamp
-    )
-    if provenance is None:
-        logger.warning(
-            "_write_raw_row_extraction: Row StructureNode not found: %r", row_composite_id
+    *raw_rows* are ``(row id, row values by column, ExtractionResult uid)``. A sink with batch
+    methods writes the rows and then the links in one transaction each; a failure of the
+    whole call counts every row of it as lost. A row, or a column, that cannot be written is
+    logged and counted in *outcome* (a row counts once however many of its columns failed);
+    the other rows and columns are still written.
+    """
+    if not raw_rows:
+        return
+    concurrency = get_config().tabular_row_writers
+    timestamp = datetime.now(UTC).isoformat()
+    try:
+        replaced = await replace_raw_extraction_results(
+            sink,
+            [
+                RawExtractionRow(row_id, uid, document_name, timestamp)
+                for row_id, _, uid in raw_rows
+            ],
+            concurrency=concurrency,
         )
+    except Exception as exc:
+        for row_id, _, _ in raw_rows:
+            outcome.row_failed(type(exc).__name__)
+            logger.warning("tabular: _write_raw_row_extraction failed for %s: %s", row_id, exc)
         return
 
-    # One :Entity per column value (deduplicated within a tenant), linked via
-    # dynamic HAS_{COL} rel
-    for col_name, col_value in valid_props.items():
-        rel_type = _sanitize_rel_type(col_name)
-        normalized = col_value.strip().lower()
-        # UID mirrors triple pipeline, with tenant folded in (see make_instance_uid)
-        entity_uid = make_uid("entity", provenance.tenant_id, normalized)
-        try:
-            await sink.link_raw_column_value(
-                extraction_uid, rel_type, entity_uid, col_value, normalized, provenance
-            )
-        except Exception as exc:
+    links: list[RawColumnLink] = []
+    link_owners: list[tuple[str, str]] = []  # (row id, column name) of each link
+    for (row_id, row_dict, extraction_uid), provenance in zip(raw_rows, replaced, strict=True):
+        if isinstance(provenance, Exception):
+            outcome.row_failed(type(provenance).__name__)
             logger.warning(
-                "_write_raw_row_extraction: failed to write column '%s' for %s after retries: %s",
-                col_name,
-                row_composite_id,
-                exc,
+                "tabular: _write_raw_row_extraction failed for %s: %s", row_id, provenance
             )
+            continue
+        if provenance is None:
+            logger.warning("_write_raw_row_extraction: Row StructureNode not found: %r", row_id)
+            outcome.row_failed("RowNotFound")
+            continue
+        # One :Entity per column value (deduplicated within a tenant), linked via
+        # dynamic HAS_{COL} rel. Empty values are skipped and long strings truncated.
+        for col_name, col_value in row_dict.items():
+            if not col_name or not col_value:
+                continue
+            if len(col_value) > _RAW_VALUE_MAX_CHARS:
+                col_value = col_value[:_RAW_VALUE_MAX_CHARS]
+            normalized = col_value.strip().lower()
+            links.append(
+                RawColumnLink(
+                    er_uid=extraction_uid,
+                    rel_type=_sanitize_rel_type(col_name),
+                    # UID mirrors triple pipeline, with tenant folded in (see make_instance_uid)
+                    entity_uid=make_uid("entity", provenance.tenant_id, normalized),
+                    value=col_value,
+                    normalized_value=normalized,
+                    provenance=provenance,
+                )
+            )
+            link_owners.append((row_id, col_name))
+    if not links:
+        return
+    try:
+        errors = await link_raw_column_values(sink, links, concurrency=concurrency)
+    except Exception as exc:
+        errors = [exc] * len(links)
+
+    failed_rows: set[str] = set()
+    for (row_id, col_name), error in zip(link_owners, errors, strict=True):
+        if error is None:
+            continue
+        failed_rows.add(row_id)
+        outcome.column_failed(type(error).__name__)
+        logger.warning(
+            "_write_raw_row_extraction: failed to write column '%s' for %s: %s",
+            col_name,
+            row_id,
+            error,
+        )
+    outcome.rows_failed += len(failed_rows)

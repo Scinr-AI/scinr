@@ -7,6 +7,7 @@ mocked out.
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -60,6 +61,9 @@ def env(monkeypatch, fake_graph_store):
     cfg.neo4j_database = "neo4j"
     resolve = fake_graph_store.documents.resolve_batch_version
     resolve.return_value = 1
+    monkeypatch.setattr(
+        tabular_stage, "get_config", lambda: SimpleNamespace(tabular_parallel_files=None)
+    )
     monkeypatch.setattr("scinr.newton.annotation.catalog.ensure_catalog_models_once", _noop)
     monkeypatch.setattr("scinr.newton.annotation.catalog.ensure_theme_structure_once", _noop)
     monkeypatch.setattr("scinr.newton.utils.theme_registry.get_theme_registry", lambda: object())

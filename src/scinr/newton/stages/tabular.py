@@ -8,8 +8,10 @@ import asyncio
 import logging
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 
+from scinr.newton.config import get_config
 from scinr.newton.graph import get_graph_store
 from scinr.newton.progress import _NULL_EMITTER, _ProgressEmitter
 from scinr.newton.results import DocumentResult, StageResult
@@ -18,6 +20,47 @@ from scinr.newton.tabular.reader import SheetScan, scan_tabular_file
 from scinr.newton.utils.naming import source_document_name, tabular_doc_path
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass
+class _FileLoss:
+    """What one file could not write: counts and exception type names, never content."""
+
+    written: bool
+    sheet_errors: int = 0
+    rows_failed: int = 0
+    rows_total: int = 0
+    columns_failed: int = 0
+    error_types: dict[str, int] = field(default_factory=dict)
+
+    @property
+    def lost(self) -> bool:
+        return not self.written or bool(
+            self.sheet_errors or self.rows_failed or self.columns_failed
+        )
+
+
+def _failure_summary(position: int, total_files: int, loss: _FileLoss) -> str:
+    """One ``StageResult.errors`` entry for a file that lost something.
+
+    Counts and error TYPE only: no file name, no row, no error text (the text of a database or
+    model error can carry document content, and ``StageResult.errors`` reaches callers that log
+    or store it).
+    """
+    head = f"file {position} of {total_files}: "
+    if not loss.written:
+        detail = "no table written"
+    else:
+        lost = f"{loss.rows_failed} of {loss.rows_total} rows"
+        if loss.columns_failed:
+            lost += f" ({loss.columns_failed} columns)"
+        detail = f"table written, {lost} not written" if loss.rows_failed else "table written"
+    if loss.sheet_errors:
+        detail += f"; {loss.sheet_errors} sheet error(s)"
+    if loss.error_types:
+        types = ", ".join(f"{name} x{count}" for name, count in sorted(loss.error_types.items()))
+        detail += f"; error types: {types}"
+    return head + detail
 
 
 async def run_tabular_pipeline(
@@ -46,12 +89,17 @@ async def run_tabular_pipeline(
          subgraph to the graph database directly.
 
     Each file is reported in the returned :class:`StageResult` as one
-    :class:`DocumentResult` whose counters are **sheets**: ``nodes_processed`` =
-    tables written, ``nodes_failed`` = sheets with errors (at most one per error
-    the agent recorded). A file is ``"success"`` when every sheet was written
-    without errors, ``"partial"`` when at least one table was written but some
-    sheet failed, ``"failed"`` when no table was written, and ``"skipped"``
-    (``0`` / ``0``, so it never fails the batch) when it was rejected by step 1.
+    :class:`DocumentResult` whose ``nodes_processed`` counts **sheets** (tables written)
+    and whose ``nodes_failed`` adds the sheets with errors (at most one per error the agent
+    recorded) and the rows that could not be written (a row that lost a column counts once).
+    A file is ``"success"`` when every sheet was written without errors, ``"partial"`` when
+    at least one table was written but some sheet or row failed, ``"failed"`` when no table
+    was written, and ``"skipped"`` (``0`` / ``0``, so it never fails the batch) when it was
+    rejected by step 1.
+
+    ``StageResult.errors`` holds one summary per file that lost something, with **counts and
+    exception type names only** (no file name, no error text), e.g. ``"file 3 of 19: table
+    written, 2 of 8 rows not written; error types: RuntimeError x2"``.
 
     Parameters
     ----------
@@ -60,7 +108,8 @@ async def run_tabular_pipeline(
     update_mode:
         If True, wipe existing Table/Row subgraph and re-insert.
     parallel_docs:
-        Maximum number of files to process concurrently.
+        Maximum number of files to process concurrently, unless the configuration sets
+        ``tabular_parallel_files`` (it then takes precedence).
     tabular_extensions:
         Set of file extensions to treat as tabular. Defaults to
         {'.csv', '.xlsx', '.xls'} when None.
@@ -147,7 +196,7 @@ async def run_tabular_pipeline(
     store = get_graph_store()
     doc_results: list[DocumentResult] = []
     with store.sync_scope():
-        store.schema.setup()
+        await asyncio.to_thread(store.schema.setup)
 
         logger.info("Ensuring catalog models are loaded")
 
@@ -175,7 +224,7 @@ async def run_tabular_pipeline(
             "run_tabular_pipeline: batch version=%d (update_mode=%s)", resolved_version, update_mode
         )
 
-        semaphore = asyncio.Semaphore(parallel_docs)
+        semaphore = asyncio.Semaphore(get_config().tabular_parallel_files or parallel_docs)
 
         from scinr.newton.storage.factory import get_storage
 
@@ -188,6 +237,9 @@ async def run_tabular_pipeline(
             from scinr.newton.storage.null import NullRawFileRepository
 
             _raw_file_repo = NullRawFileRepository()
+
+        # What each file lost, by file index: counts and error types only (see _failure_summary).
+        losses: dict[int, _FileLoss] = {}
 
         async def _process_file(
             f: Path, doc_name: str, doc_path: str, index: int
@@ -300,10 +352,22 @@ async def run_tabular_pipeline(
                     logger.exception(
                         "run_tabular_pipeline: failed to process '%s': %s", f.name, exc
                     )
+                    losses[index] = _FileLoss(written=False, error_types={type(exc).__name__: 1})
                     return _fail(str(exc))
 
                 errors = [str(e) for e in final_state.get("errors") or []]
                 tables = len(final_state.get("ingested_table_node_ids") or [])
+                rows_failed = int(final_state.get("rows_failed") or 0)
+                loss = _FileLoss(
+                    written=tables > 0,
+                    sheet_errors=len(errors),
+                    rows_failed=rows_failed,
+                    rows_total=sum(sc["total_rows"] for sc in scans),
+                    columns_failed=int(final_state.get("columns_failed") or 0),
+                    error_types=dict(final_state.get("error_types") or {}),
+                )
+                if loss.lost:
+                    losses[index] = loss
                 if tables == 0:
                     logger.warning(
                         "run_tabular_pipeline: '%s' wrote no table: %s",
@@ -315,7 +379,8 @@ async def run_tabular_pipeline(
                         nodes_failed=max(1, min(len(errors), len(scans))),
                     )
 
-                nodes_failed = min(len(errors), len(scans))
+                # A sheet that failed counts once; every row or column lost counts as well.
+                nodes_failed = min(len(errors), len(scans)) + rows_failed
                 duration = time.monotonic() - file_t0
                 _emit(
                     "stage_completed",
@@ -335,6 +400,13 @@ async def run_tabular_pipeline(
                         error="; ".join(errors),
                         duration_s=duration,
                     )
+                elif rows_failed:
+                    _emit(
+                        "document_finished",
+                        status="partial",
+                        error=f"{rows_failed} of {loss.rows_total} rows were not written",
+                        duration_s=duration,
+                    )
                 else:
                     _emit("document_finished", status="success", duration_s=duration)
                 return DocumentResult(
@@ -352,6 +424,9 @@ async def run_tabular_pipeline(
 
         for i, result in enumerate(results):
             if isinstance(result, BaseException):
+                losses[files[i][1]] = _FileLoss(
+                    written=False, error_types={type(result).__name__: 1}
+                )
                 doc_results.append(
                     DocumentResult(
                         document_name=file_infos[i][0],
@@ -377,4 +452,9 @@ async def run_tabular_pipeline(
         total_processed=sum(r.nodes_processed for r in doc_results),
         total_failed=total_failed,
         duration_seconds=duration,
+        errors=[
+            _failure_summary(position, len(files), losses[index])
+            for position, (_, index) in enumerate(files, start=1)
+            if index in losses
+        ],
     )
