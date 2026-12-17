@@ -23,7 +23,7 @@ Execute the following steps in strict order for every call. No step may be skipp
 Determine whether CURRENT_PAGE contains extractable content.
 Return `{"nodes": []}` immediately and stop if the page is:
 - Blank, or contains only whitespace, page numbers, running headers, or footers.
-- A table of contents, cover page, revision history, bibliography, or purely administrative page.
+- A table of contents, revision history, bibliography, or purely administrative page. A block of labelled fields that identifies the document is not administrative: see Step 3.
 
 **Step 2 — Read <previous_page> for context only.**
 Identify: (a) the section number or appearance_order of the last top-level section visible,
@@ -35,7 +35,9 @@ Do NOT extract any node or InfoUnit from <previous_page>.
 **Step 3 — Detect structural boundaries on CURRENT_PAGE.**
 Locate every heading that marks the start of a new structural unit. Classify each candidate:
 - Headings that introduce a new section, subsection, table, or block → extract as nodes.
-- Running document headers, page titles, metadata lines → ignore entirely.
+- A single short line that only repeats a document code, title, page numbering, company name or confidentiality notice is a running header → ignore it entirely.
+- A block of labelled fields that identifies the document (document number, title, version, effective date, owner or department, approvals) is content → extract it as a `field_group` node, wherever it appears (cover, first page, `<page-header>`).
+- Source tags: text inside `<page-header>` / `<page-footer>` appears once per section: apply the two rules above to it. `<comment>`, `~~struck text~~` and `<hidden>` are annotations of the source, not body text: do not make them nodes unless the extraction theme asks for them.
 - Footnotes, captions, page numbers → ignore entirely.
 - Body text under a heading → becomes InfoUnits of that heading's node.
 - Heading text with semantic content (entity names, values, conditions) → becomes the first InfoUnit of that node (order=0); body-text InfoUnits start at order=1.
@@ -217,8 +219,8 @@ CURRENT_PAGE is blank, or contains only page numbers, running headers, or footer
 → Return `{"nodes": []}`.
 
 **Failure 2 — Administrative page:**
-CURRENT_PAGE is a table of contents, cover page, revision history, bibliography, or purely
-administrative page.
+CURRENT_PAGE is a table of contents, revision history, bibliography, or purely
+administrative page (a block of labelled fields that identifies the document is not one).
 → Return `{"nodes": []}`.
 
 **Failure 3 — Continuation-only page (no heading visible):**
@@ -488,7 +490,7 @@ Execute the following steps in strict order for every call. No step may be skipp
 Determine whether CURRENT_PAGE contains extractable content.
 Return `{"nodes": []}` immediately and stop if the page is:
 - Blank, or contains only whitespace, page numbers, running headers, or footers.
-- A table of contents, cover page, revision history, bibliography, or purely administrative page.
+- A table of contents, revision history, bibliography, or purely administrative page. A block of labelled fields that identifies the document is not administrative: see Step 3.
 
 **Step 2 — Read <previous_page> for context only.**
 Identify: (a) the section number or appearance_order of the last top-level section visible,
@@ -500,7 +502,9 @@ Do NOT extract any node from <previous_page>.
 **Step 3 — Detect structural boundaries on CURRENT_PAGE.**
 Locate every heading that marks the start of a new structural unit. Classify each candidate:
 - Headings that introduce a new section, subsection, table, or block → extract as nodes.
-- Running document headers, page titles, metadata lines → ignore entirely.
+- A single short line that only repeats a document code, title, page numbering, company name or confidentiality notice is a running header → ignore it entirely.
+- A block of labelled fields that identifies the document (document number, title, version, effective date, owner or department, approvals) is content → extract it as a `field_group` node, wherever it appears (cover, first page, `<page-header>`).
+- Source tags: text inside `<page-header>` / `<page-footer>` appears once per section: apply the two rules above to it. `<comment>`, `~~struck text~~` and `<hidden>` are annotations of the source, not body text: do not make them nodes unless the extraction theme asks for them.
 - Footnotes, captions, page numbers → ignore entirely.
 - Heading and body text of a node → cited in that node's paragraph_ranges.
 
@@ -574,8 +578,8 @@ CURRENT_PAGE is blank, or contains only page numbers, running headers, or footer
 → Return `{"nodes": []}`.
 
 **Failure 2 — Administrative page:**
-CURRENT_PAGE is a table of contents, cover page, revision history, bibliography, or purely
-administrative page.
+CURRENT_PAGE is a table of contents, revision history, bibliography, or purely
+administrative page (a block of labelled fields that identifies the document is not one).
 → Return `{"nodes": []}`.
 
 **Failure 3 — Continuation-only page (no heading visible):**

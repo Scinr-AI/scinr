@@ -33,7 +33,15 @@ Step 3 — Detect structural boundaries (CURRENT_PAGE):
   Locate every heading in CURRENT_PAGE that marks the start of a new structural
   unit. Distinguish:
     → Headings that introduce a new section, subsection, table, or block : extract
-    → Running document headers, page titles, metadata lines              : ignore
+    → A single short line that only repeats a document code, title, page numbering,
+      company name or confidentiality notice (running header)            : ignore
+    → A block of labelled fields that identifies the document (document number, title,
+      version, effective date, owner or department, approvals): content, extract it as a
+      field_group node wherever it appears (cover, first page, <page-header>)
+    → Source tags: text inside <page-header> / <page-footer> appears once per section;
+      apply the two rules above to it. <comment>, ~~struck text~~ and <hidden> are
+      annotations of the source, not body text: no nodes from them
+      unless the extraction theme asks for them
     → Footnotes, captions, page numbers                                  : ignore
     → Body text under a heading                                          : info_units
     → Heading text with semantic content (entity names, values, conditions): first InfoUnit of that node (order=0); body-text InfoUnits start at order=1
@@ -271,8 +279,9 @@ Each failure state has exactly one correct response. Do not improvise.
 1. CURRENT_PAGE is blank, or contains only page numbers / headers / footers:
    → Return nodes: [].
 
-2. CURRENT_PAGE is a table of contents, cover page, revision history,
-   bibliography, or purely administrative page:
+2. CURRENT_PAGE is a table of contents, revision history, bibliography, or
+   purely administrative page (a block of labelled fields that identifies the
+   document is not administrative; see Step 3):
    → Return nodes: [].
 
 3. CURRENT_PAGE contains only continuation text from a section whose heading
@@ -630,7 +639,15 @@ Step 3 — Detect structural boundaries (CURRENT_PAGE):
   Locate every heading in CURRENT_PAGE that marks the start of a new structural
   unit. Distinguish:
     → Headings that introduce a new section, subsection, table, or block : extract
-    → Running document headers, page titles, metadata lines              : ignore
+    → A single short line that only repeats a document code, title, page numbering,
+      company name or confidentiality notice (running header)            : ignore
+    → A block of labelled fields that identifies the document (document number, title,
+      version, effective date, owner or department, approvals): content, extract it as a
+      field_group node wherever it appears (cover, first page, <page-header>)
+    → Source tags: text inside <page-header> / <page-footer> appears once per section;
+      apply the two rules above to it. <comment>, ~~struck text~~ and <hidden> are
+      annotations of the source, not body text: no nodes from them
+      unless the extraction theme asks for them
     → Footnotes, captions, page numbers                                  : ignore
     → Heading and body text of a node                                    : cited in that node's paragraph_ranges
 
@@ -709,8 +726,9 @@ Each failure state has exactly one correct response. Do not improvise.
 1. CURRENT_PAGE is blank, or contains only page numbers / headers / footers:
    → Return nodes: [].
 
-2. CURRENT_PAGE is a table of contents, cover page, revision history,
-   bibliography, or purely administrative page:
+2. CURRENT_PAGE is a table of contents, revision history, bibliography, or
+   purely administrative page (a block of labelled fields that identifies the
+   document is not administrative; see Step 3):
    → Return nodes: [].
 
 3. CURRENT_PAGE contains only continuation text from a section whose heading

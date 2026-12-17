@@ -153,3 +153,30 @@ def test_info_units_prompt_cache_is_reset():
     assert info_units_prompt._CACHE
     extraction_mod.reset_extraction_cache()
     assert not info_units_prompt._CACHE
+
+
+# ---------------------------------------------------------------------------
+# Plan 06 (document identity): content criterion instead of "cover page"/"metadata lines"
+# ---------------------------------------------------------------------------
+
+MODES = ["summary", "verbatim", "auto"]
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+@pytest.mark.parametrize("mode", MODES)
+def test_identity_block_is_content_not_a_cover_page_or_metadata_line(family, mode):
+    prompt = build_extraction_prompt("THEMES", family=family, info_units_mode=mode)
+    lowered = prompt.lower()
+    assert "cover page" not in lowered
+    assert "metadata lines" not in lowered
+    assert "running document headers" not in lowered
+    # The content criterion and the extraction as field_group.
+    assert "identifies the document" in prompt
+    assert "field_group" in prompt
+    assert "document number, title," in prompt
+    # Revision history, table of contents and bibliography are still discarded.
+    assert "revision history" in lowered
+    assert "bibliography" in lowered
+    # Vocabulary of the converters.
+    for tag in ("<page-header>", "<page-footer>", "<comment>", "~~", "<hidden>"):
+        assert tag in prompt

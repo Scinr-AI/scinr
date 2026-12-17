@@ -12,6 +12,64 @@ the configured PromptFamily.
 
 from __future__ import annotations
 
+# ── Document context (identity of the document the node belongs to) ───────────
+
+DOCUMENT_CONTEXT_MAX_CHARS = 2000
+"""Upper bound on the identification text of ``<document_context>`` (the document name is extra)."""
+
+# Roles whose first appearance closes the identification area of a document.
+_BODY_ROLES = frozenset({"section", "appendix"})
+_IDENTITY_ROLE = "field_group"
+_DOCUMENT_CONTEXT_CLOSING_TAG = "</document_context>"
+
+DOCUMENT_CONTEXT_RULE = (
+    "Use <document_context> only to fill the identifying fields of the document the section "
+    "belongs to (number, version, issuer). Never extract entities from it."
+)
+"""Rule added to the system prompt of every family (the message carries ``<document_context>``)."""
+
+
+def split_document_context(targets: list[dict]) -> tuple[str, set[str]]:
+    """Identification text of a document and the ids of the targets that make it up.
+
+    *targets* are the extraction targets of one document, ordered by ``appearance_order``. The
+    identification is the InfoUnits of the ``field_group`` targets that come before the first
+    ``section`` / ``appendix`` target (the document's identification sheet: number, version,
+    effective date...), as ``title: description`` lines, cut at
+    :data:`DOCUMENT_CONTEXT_MAX_CHARS`. Later field groups (annexes with their own number)
+    do not count.
+
+    Returns:
+        ``(text, ids)``: the text (``""`` when the document has no such field group) and the
+        ``node_full_id`` of the targets it was built from, which must not receive it.
+    """
+    ids: set[str] = set()
+    lines: list[str] = []
+    for target in targets:
+        role = target.get("role")
+        if role in _BODY_ROLES:
+            break
+        if role != _IDENTITY_ROLE:
+            continue
+        ids.add(target["node_full_id"])
+        for iu in target.get("info_units") or []:
+            title = (iu.get("title") or "").strip()
+            description = (iu.get("description") or "").strip()
+            line = f"{title}: {description}" if title and description else title or description
+            if line:
+                lines.append(line)
+    text = "\n".join(lines)
+    if len(text) > DOCUMENT_CONTEXT_MAX_CHARS:
+        text = text[:DOCUMENT_CONTEXT_MAX_CHARS].rstrip() + "…"
+    return text.replace(_DOCUMENT_CONTEXT_CLOSING_TAG, ""), ids
+
+
+def format_document_context(document_name: str, identification: str) -> str:
+    """The body of ``<document_context>``: the document name and, if any, its identification."""
+    name = document_name.replace(_DOCUMENT_CONTEXT_CLOSING_TAG, "")
+    return f"Document: {name}\n{identification}" if identification else f"Document: {name}"
+
+
 # ── Shared utility: complementary-field detection ─────────────────────────────
 
 
@@ -58,9 +116,20 @@ def build_extraction_human_message(
     info_units: list[dict],
     node_id: str | None = None,
     node_title: str | None = None,
+    document_context: str | None = None,
 ) -> str:
-    """Build the human message containing the ordered InfoUnit content."""
+    """Build the human message containing the ordered InfoUnit content.
+
+    *document_context* (see :func:`format_document_context`) goes first, in
+    ``<document_context>``, so the model can fill the identifying fields of the document; the
+    system prompt tells it never to extract entities from there.
+    """
     lines = []
+    if document_context:
+        lines.append("<document_context>")
+        lines.append(document_context)
+        lines.append("</document_context>")
+        lines.append("")
     if node_id or node_title:
         lines.append("<structure_node>")
         if node_id:

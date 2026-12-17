@@ -108,6 +108,10 @@ async def _run_entity_extraction_parallel(
     """
     from scinr.newton.config import get_llm_semaphore
     from scinr.newton.entity_extraction.nodes import process_single_extraction_target
+    from scinr.newton.entity_extraction.prompts import (
+        format_document_context,
+        split_document_context,
+    )
     from scinr.newton.graph import get_graph_store
 
     targets = await get_graph_store().extraction.fetch_targets(
@@ -128,9 +132,29 @@ async def _run_entity_extraction_parallel(
             "errors": [],
         }
 
+    # The identification sheet of the document is read from ALL its targets: with
+    # only_unextracted a sheet that was already extracted is no longer among *targets*.
+    context_source = targets
+    if only_unextracted:
+        context_source = await get_graph_store().extraction.fetch_targets(
+            tenant_id=tenant_id, doc_path=doc_path, only_unextracted=False
+        )
+    identification, identity_ids = split_document_context(context_source)
+    document_context = format_document_context(document_name, identification)
+
     semaphore = get_llm_semaphore()
     raw_results = await asyncio.gather(
-        *[process_single_extraction_target(target, document_name, semaphore) for target in targets],
+        *[
+            process_single_extraction_target(
+                target,
+                document_name,
+                semaphore,
+                document_context=(
+                    None if target["node_full_id"] in identity_ids else document_context
+                ),
+            )
+            for target in targets
+        ],
         return_exceptions=True,
     )
 

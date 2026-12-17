@@ -306,6 +306,7 @@ class TestFetchTargets:
                         "node_full_id": "acme::F/doc::1::n",
                         "node_id": "n",
                         "node_title": "T",
+                        "role": "field_group",
                         "model_class": None,
                         "complementary": [],
                         "supplementary": [],
@@ -325,6 +326,8 @@ class TestFetchTargets:
         assert "falling back to unsorted query" in caplog.text
         assert [iu["uid"] for iu in targets[0]["info_units"]] == ["a", "b"]
         assert targets[0]["model_class"] is None
+        assert targets[0]["role"] == "field_group"
+        assert "n.role AS role" in driver.calls[1][0]
 
 
 class TestMarkInfoUnitsExtracted:

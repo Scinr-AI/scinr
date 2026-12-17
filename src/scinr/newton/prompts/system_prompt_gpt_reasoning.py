@@ -33,7 +33,11 @@ An InfoUnit description is correct when it preserves every quantitative value (n
 
 ## Non-extractable Pages
 
-Return `{"nodes": []}` when CURRENT_PAGE is: blank or whitespace-only; contains only page numbers, running headers, or footers; is a table of contents, cover page, revision history, bibliography, or purely administrative page.
+Return `{"nodes": []}` when CURRENT_PAGE is: blank or whitespace-only; contains only page numbers, running headers, or footers; is a table of contents, revision history, bibliography, or purely administrative page (a block of labelled fields that identifies the document is not administrative).
+
+## Document Identification and Source Tags
+
+A single short line that only repeats a document code, title, page numbering, company name or confidentiality notice is a running header: ignore it. A block of labelled fields that identifies the document (document number, title, version, effective date, owner or department, approvals) is content: extract it as a `field_group` node, wherever it appears (cover, first page, `<page-header>`). Text inside `<page-header>` / `<page-footer>` appears once per section: apply these rules to it. `<comment>`, `~~struck text~~` and `<hidden>` are annotations of the source, not body text: do not make them nodes unless the extraction theme asks for them.
 
 ## Continuation-Only Pages
 
@@ -190,7 +194,11 @@ A StructureNode is correct when:
 
 ## Non-extractable Pages
 
-Return `{"nodes": []}` when CURRENT_PAGE is: blank or whitespace-only; contains only page numbers, running headers, or footers; is a table of contents, cover page, revision history, bibliography, or purely administrative page.
+Return `{"nodes": []}` when CURRENT_PAGE is: blank or whitespace-only; contains only page numbers, running headers, or footers; is a table of contents, revision history, bibliography, or purely administrative page (a block of labelled fields that identifies the document is not administrative).
+
+## Document Identification and Source Tags
+
+A single short line that only repeats a document code, title, page numbering, company name or confidentiality notice is a running header: ignore it. A block of labelled fields that identifies the document (document number, title, version, effective date, owner or department, approvals) is content: extract it as a `field_group` node, wherever it appears (cover, first page, `<page-header>`). Text inside `<page-header>` / `<page-footer>` appears once per section: apply these rules to it. `<comment>`, `~~struck text~~` and `<hidden>` are annotations of the source, not body text: do not make them nodes unless the extraction theme asks for them.
 
 ## Continuation-Only Pages
 

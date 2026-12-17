@@ -7,6 +7,7 @@ from __future__ import annotations
 from scinr.newton.entity_extraction.prompts import (
     _build_schema_description,
     _has_complementary_fields,
+    DOCUMENT_CONTEXT_RULE,
 )
 
 
@@ -35,6 +36,8 @@ def build_extraction_system_prompt(composite_schema: type) -> str:
 Your task is to extract structured data from the provided document content according to the schema below.
 
 {base_rules}{complementary_rule}
+
+{DOCUMENT_CONTEXT_RULE}
 
 ## Schema to extract
 {schema_description}

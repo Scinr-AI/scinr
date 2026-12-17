@@ -28,6 +28,7 @@ def build_extraction_system_prompt(composite_schema: type) -> str:
     from scinr.newton.entity_extraction.prompts import (
         _build_schema_description,
         _has_complementary_fields,
+        DOCUMENT_CONTEXT_RULE,
     )
 
     schema_desc = _build_schema_description(composite_schema)
@@ -50,6 +51,7 @@ An extraction is correct when:
 - List fields contain all instances mentioned in the text, not just the first.
 - List fields are complete across all provided information units — content fragmented across multiple units is consolidated, not truncated to the first unit.
 - Discriminated union fields (e.g. record_type: 'primary' | 'supplementary') are assigned based on explicit cues in the text.
+- {DOCUMENT_CONTEXT_RULE}
 
 ## Schema
 

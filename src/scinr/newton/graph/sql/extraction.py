@@ -615,6 +615,7 @@ class SqlExtractionOps(ExtractionOps):
                 nodes.c.id,
                 nodes.c.node_id,
                 nodes.c.title,
+                nodes.c.role,
                 MD.c.uid.label("md_uid"),
                 MD.c.matched_model_class,
             )
@@ -645,6 +646,7 @@ class SqlExtractionOps(ExtractionOps):
                             node_full_id=row.id,
                             node_id=row.node_id,
                             node_title=row.title,
+                            role=row.role,
                             model_class=row.matched_model_class,
                             complementary_models=await _complementary(connection, row.md_uid),
                             supplementary_fields=await _supplementary(connection, row.md_uid),
