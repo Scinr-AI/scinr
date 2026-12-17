@@ -74,6 +74,8 @@ class Neo4jTabularSink:
                         n.theme = $theme,
                         n.column_count = $col_count,
                         n.row_count = $row_count,
+                        n.preamble = $preamble,
+                        n.hidden = $hidden,
                         n.source_page_ids = CASE WHEN $page_id <> '' THEN [$page_id] ELSE [] END,
                         n.tenant_id = d.tenant_id,
                         n.created_by_user_id = d.created_by_user_id,
@@ -88,6 +90,8 @@ class Neo4jTabularSink:
                     theme=table.theme,
                     col_count=table.col_count,
                     row_count=table.row_count,
+                    preamble=table.preamble,
+                    hidden=True if table.hidden else None,
                     tenant_id=tenant_id,
                     doc_path=doc_path,
                     version=version,
@@ -116,6 +120,7 @@ class Neo4jTabularSink:
                 "appearance_order": row.appearance_order,
                 "info_uid": row.info_uid,
                 "description": row.description,
+                "source_row": row.source_row,
             }
             for row in rows
         ]
@@ -135,6 +140,7 @@ class Neo4jTabularSink:
                         r.appearance_order = row_data.appearance_order,
                         r.theme = $theme,
                         r.row_index = row_data.row_index,
+                        r.source_row = row_data.source_row,
                         r.source_page_ids = CASE WHEN $page_id <> '' THEN [$page_id] ELSE [] END,
                         r.tenant_id = t.tenant_id,
                         r.created_by_user_id = t.created_by_user_id,

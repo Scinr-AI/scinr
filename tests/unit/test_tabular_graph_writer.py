@@ -10,6 +10,7 @@ memory properties of the traversal are there too.
 
 from __future__ import annotations
 
+import json
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -18,8 +19,10 @@ import pytest
 
 from scinr.newton.graph import reset_graph_store, set_graph_store
 from scinr.newton.graph.types import Provenance
+from scinr.newton.losses import UNMAPPED_COLUMNS
 from scinr.newton.tabular import graph_writer
-from scinr.newton.tabular.graph_writer import write_tabular_subgraph
+from scinr.newton.tabular.graph_writer import SheetWriteOutcome, write_tabular_subgraph
+from scinr.newton.tabular.models import ColumnFieldMapping, ColumnMapping
 from scinr.newton.utils.uid import make_uid
 
 _PROV = Provenance(tenant_id="acme", created_by_user_id="u1", job_id="j1")
@@ -119,6 +122,15 @@ async def _write(rows, **kwargs):
     )
 
 
+async def test_tried_themes_are_stored_on_the_model_decision(traversal):
+    store = traversal(_RecordingSink())
+
+    await _write([["Ann", "Rome"]], theme="plant", tried_themes=["environment", "plant"])
+
+    properties = store.annotation.write_annotation.await_args.kwargs["decision_properties"]
+    assert properties == {"tried_themes": ["environment", "plant"]}
+
+
 async def test_raw_rows_emission_order_and_arguments(traversal):
     sink = _RecordingSink()
     store = traversal(sink)
@@ -129,7 +141,7 @@ async def test_raw_rows_emission_order_and_arguments(traversal):
     assert table_id == _TABLE_ID
     store.tabular.delete_tabular_subgraph.assert_not_awaited()
     store.annotation.write_annotation.assert_awaited_once_with(
-        _TABLE_ID, _DECISION, "sheet", catalog_tenants={}
+        _TABLE_ID, _DECISION, "sheet", catalog_tenants={}, decision_properties={}
     )
     create, batch, *raw = sink.calls
     assert create[0] == "create_table"
@@ -256,7 +268,9 @@ async def test_rows_with_a_model_use_the_extraction_writer_not_the_raw_calls(tra
             return_value=object,
         ),
         patch.object(graph_writer, "instance_has_normalizable_fields", return_value=False),
-        patch.object(graph_writer, "_instantiate_composite_from_row", return_value=composite),
+        patch(
+            "scinr.newton.tabular.rows._instantiate_composite_from_row", return_value=composite
+        ),
         patch.object(graph_writer, "write_extraction_subgraph", fake_write),
     ):
         await write_tabular_subgraph(
@@ -267,7 +281,7 @@ async def test_rows_with_a_model_use_the_extraction_writer_not_the_raw_calls(tra
             row_batches=_batches([["a", "b"], ["c", "d"]]),
             sheet_index=0,
             decision=decision,
-            mapping=None,
+            mapping=ColumnMapping(mappings=[]),
             tenant_id="acme",
         )
 
@@ -278,3 +292,126 @@ async def test_rows_with_a_model_use_the_extraction_writer_not_the_raw_calls(tra
     assert kwargs["composite_instance"] is composite
     assert kwargs["primary_model_class"] == "Person"
     assert kwargs["document_name"] == "sheet"
+
+
+def _mapping(*entries: tuple[str, str, str]) -> ColumnMapping:
+    return ColumnMapping(
+        mappings=[
+            ColumnFieldMapping(
+                column_name=column,
+                model_field_name=field,
+                target_model="primary",
+                confidence=confidence,
+            )
+            for column, field, confidence in entries
+        ]
+    )
+
+
+async def test_column_mapping_and_unmapped_columns_are_stored_on_the_decision(traversal):
+    sink = _RecordingSink()
+    store = traversal(sink)
+    decision = SimpleNamespace(
+        matched_model_class="Person", complementary_models=[], supplementary_fields=[]
+    )
+    outcome = SheetWriteOutcome()
+    mapping = _mapping(("name", "full_name", "high"), ("city", "__extra__", "high"))
+
+    with (
+        patch("scinr.newton.entity_extraction.model_resolver.resolve_model_class", return_value=object),
+        patch(
+            "scinr.newton.entity_extraction.schema_composer.compose_extraction_schema",
+            return_value=object,
+        ),
+        patch.object(graph_writer, "instance_has_normalizable_fields", return_value=False),
+        patch("scinr.newton.tabular.rows._instantiate_composite_from_row", return_value=object()),
+        patch.object(graph_writer, "write_extraction_subgraph", AsyncMock()),
+    ):
+        await write_tabular_subgraph(
+            doc_path="F/sheet",
+            document_name="sheet",
+            resolved_version=1,
+            sheet={**_SHEET, "total_rows": 1},
+            row_batches=_batches([["a", "b"]]),
+            sheet_index=0,
+            decision=decision,
+            mapping=mapping,
+            tenant_id="acme",
+            outcome=outcome,
+        )
+
+    properties = store.annotation.write_annotation.await_args.kwargs["decision_properties"]
+    assert properties["unmapped_columns"] == ["city"]
+    assert json.loads(properties["column_mapping"]) == {
+        "name": [{"field": "full_name", "target_model": "primary", "confidence": "high"}],
+        "city": [{"field": "__extra__", "target_model": "primary", "confidence": "high"}],
+    }
+    assert outcome.losses.as_dict() == {UNMAPPED_COLUMNS: 1}
+
+
+async def test_sheet_losses_of_the_reader_reach_the_outcome(traversal):
+    traversal(_RecordingSink())
+    outcome = SheetWriteOutcome()
+
+    await write_tabular_subgraph(
+        doc_path="F/sheet",
+        document_name="sheet",
+        resolved_version=1,
+        sheet={**_SHEET, "total_rows": 1, "losses": {"preamble_rows": 2}},
+        row_batches=_batches([["a", "b"]]),
+        sheet_index=0,
+        decision=_DECISION,
+        mapping=None,
+        tenant_id="acme",
+        outcome=outcome,
+    )
+
+    assert outcome.losses.as_dict() == {"preamble_rows": 2}
+
+
+async def test_clean_csv_and_xlsx_keep_the_0_7_3_headers_rows_and_row_ids(traversal, tmp_path):
+    """Regression: a file without surprises gives the same headers, rows and ``row_{n}`` ids."""
+    import openpyxl
+
+    from scinr.newton.tabular.reader import iter_sheet_batches, scan_tabular_file
+
+    csv_path = tmp_path / "clean.csv"
+    csv_path.write_text("name,city\nAnn,Rome\nBob,Paris\n", encoding="utf-8")
+    xlsx_path = tmp_path / "clean.xlsx"
+    wb = openpyxl.Workbook()
+    wb.active.title = "clean"
+    for row in (["name", "city"], ["Ann", "Rome"], ["Bob", "Paris"]):
+        wb.active.append(row)
+    wb.save(xlsx_path)
+
+    for path in (csv_path, xlsx_path):
+        sink = _RecordingSink()
+        traversal(sink)
+        (scan,) = scan_tabular_file(path)
+        assert scan["headers"] == ["name", "city"]
+        assert scan["total_rows"] == 2
+        assert not scan.get("losses")
+
+        await write_tabular_subgraph(
+            doc_path="F/sheet",
+            document_name="sheet",
+            resolved_version=1,
+            sheet={**_SHEET, "total_rows": 2},
+            row_batches=lambda size, p=path, s=scan: iter_sheet_batches(
+                p, s["sheet_name"], size, layout=s
+            ),
+            sheet_index=0,
+            decision=_DECISION,
+            mapping=None,
+            tenant_id="acme",
+        )
+        batch = next(c for c in sink.calls if c[0] == "write_row_batch")
+        rows = batch[1][1]
+        assert [(r.id, r.row_index, r.appearance_order) for r in rows] == [
+            (f"{_TABLE_ID}/row_1", 0, 1),
+            (f"{_TABLE_ID}/row_2", 1, 2),
+        ]
+        assert [r.description for r in rows] == [
+            "| name | city |\n| --- | --- |\n| Ann | Rome |",
+            "| name | city |\n| --- | --- |\n| Bob | Paris |",
+        ]

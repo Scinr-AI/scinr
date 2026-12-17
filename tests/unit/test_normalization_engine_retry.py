@@ -3,7 +3,7 @@ tests/unit/test_normalization_engine_retry.py — Unit tests for the
 Bedrock connection-pool-exhaustion fix in
 scinr.newton.tabular.normalization.engine.NormalizationEngine:
 
-1. LLM calls in process_key_batch() / _call_llm_batch() now go through
+1. LLM calls in process_key_batch() (and normalize_instances(), which delegates to it) go through
    with_llm_retry(), so a transient retryable error (e.g. Bedrock
    throttling) is retried with backoff instead of failing the batch
    outright.
@@ -112,19 +112,17 @@ async def test_process_key_batch_retries_on_throttling_then_succeeds(
     assert results["k1"].value == "normalized"
 
 
-async def test_call_llm_batch_retries_on_throttling_then_applies_result(
+async def test_normalize_instances_retries_on_throttling_then_applies_result(
     engine_with_mock_llm, monkeypatch
 ):
-    """_call_llm_batch() (the method actually used by normalize_instances())
-    must also go through with_llm_retry() and, once it succeeds, apply the
-    normalized result to the target instance — proving the batch was not
-    silently dropped because of the earlier transient failures."""
+    """normalize_instances() delegates to the same core as process_key_batch(), so
+    it also goes through with_llm_retry() and, once it succeeds, applies the
+    normalized result to the target instance -- the batch was not silently
+    dropped because of the earlier transient failures."""
     engine, structured_llm = engine_with_mock_llm
-    entry = _make_entry("k1")
+    _use_fake_semaphore(monkeypatch)
 
     instance = _DummySourceModel(raw="abc")
-    all_instances = [(_DummySourceModel, instance)]
-    key_to_targets = {"k1": [(id(instance), "normalized_field")]}
 
     call_count = {"n": 0}
 
@@ -132,14 +130,14 @@ async def test_call_llm_batch_retries_on_throttling_then_applies_result(
         call_count["n"] += 1
         if call_count["n"] <= 2:
             raise _RETRYABLE_EXC
-        return {"results": [{"key": "k1", "result": {"value": "normalized"}}]}
+        return {"results": [{"key": "1", "result": {"value": "normalized"}}]}
 
     structured_llm.ainvoke = AsyncMock(side_effect=_side_effect)
 
     mock_sleep = AsyncMock()
     monkeypatch.setattr("scinr.newton.utils.llm_retry.asyncio.sleep", mock_sleep)
 
-    await engine._call_llm_batch(entries=[entry], all_instances=all_instances, key_to_targets=key_to_targets)
+    await engine.normalize_instances([(_DummySourceModel, instance)])
 
     assert call_count["n"] == 3
     assert instance.normalized_field is not None
@@ -178,18 +176,16 @@ async def test_process_key_batch_discards_batch_when_retries_exhausted(
     )
 
 
-async def test_call_llm_batch_discards_batch_when_retries_exhausted(
+async def test_normalize_instances_discards_batch_when_retries_exhausted(
     engine_with_mock_llm, monkeypatch, caplog
 ):
-    """Same graceful-degradation guarantee for _call_llm_batch(): the target
-    instance is left untouched (no partial/garbage write) and nothing is
-    raised to the caller."""
+    """Same graceful-degradation guarantee for normalize_instances(): the target
+    instance is left untouched (no partial/garbage write), nothing is raised to
+    the caller and the entry is counted as unanswered."""
     engine, structured_llm = engine_with_mock_llm
-    entry = _make_entry("k1")
+    _use_fake_semaphore(monkeypatch)
 
     instance = _DummySourceModel(raw="abc")
-    all_instances = [(_DummySourceModel, instance)]
-    key_to_targets = {"k1": [(id(instance), "normalized_field")]}
 
     structured_llm.ainvoke = AsyncMock(side_effect=_RETRYABLE_EXC)
 
@@ -198,11 +194,10 @@ async def test_call_llm_batch_discards_batch_when_retries_exhausted(
 
     with caplog.at_level(logging.WARNING):
         # Must not raise despite every retry failing.
-        await engine._call_llm_batch(
-            entries=[entry], all_instances=all_instances, key_to_targets=key_to_targets
-        )
+        await engine.normalize_instances([(_DummySourceModel, instance)])
 
     assert instance.normalized_field is None
+    assert engine.losses["normalization_unanswered"] == 1
     assert any(
         "Normalization batch failed" in record.message for record in caplog.records
     )
@@ -211,6 +206,13 @@ async def test_call_llm_batch_discards_batch_when_retries_exhausted(
 # ---------------------------------------------------------------------------
 # (c) normalize_instances() delegates to the global get_llm_semaphore()
 # ---------------------------------------------------------------------------
+
+
+def _use_fake_semaphore(monkeypatch) -> None:
+    """normalize_instances() takes the global semaphore, which needs a configured scinr."""
+    import scinr.newton.config as config_module
+
+    monkeypatch.setattr(config_module, "get_llm_semaphore", lambda: _FakeSemaphore())
 
 
 class _FakeSemaphore:
@@ -253,7 +255,7 @@ async def test_normalize_instances_uses_global_semaphore_not_local(monkeypatch):
     structured_llm = MagicMock()
     llm.with_structured_output = MagicMock(return_value=structured_llm)
     structured_llm.ainvoke = AsyncMock(
-        return_value={"results": [{"key": _make_entry().unique_key, "result": {"value": "x"}}]}
+        return_value={"results": [{"key": "1", "result": {"value": "x"}}]}
     )
 
     # Note the deliberately huge concurrency=100 — it must have zero effect.

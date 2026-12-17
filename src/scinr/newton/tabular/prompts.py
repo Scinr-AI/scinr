@@ -21,6 +21,16 @@ if TYPE_CHECKING:
     from scinr.newton.utils.theme_registry import ThemeNode
 
 
+ALTERNATIVE_THEMES_INSTRUCTION = """\
+<alternative_themes>
+Also fill alternative_themes: up to two other theme paths from the available themes list, \
+most likely first, under which this table could also be modelled (a table is sometimes filed \
+under the wrong theme and its model lives in a neighbouring one). Each must exactly match a \
+listed path and differ from the theme you chose. Leave it empty when no other theme is \
+plausible; do not pad it.
+</alternative_themes>"""
+
+
 # ── Dispatcher ─────────────────────────────────────────────────────────────────
 
 
@@ -68,8 +78,14 @@ def build_tabular_theme_prompt(
     headers: list[str],
     preview_markdown: str,
 ) -> str:
-    """Build the theme classification prompt for a tabular sheet."""
-    return _m().build_tabular_theme_prompt(document_name, sheet_name, headers, preview_markdown)
+    """Build the theme classification prompt for a tabular sheet.
+
+    The family prompt is the one of the annotation pipeline; the request for alternative themes
+    (``ThemeClassification.alternative_themes``) is added here, for every family, because only
+    the tabular pipeline uses them.
+    """
+    prompt = _m().build_tabular_theme_prompt(document_name, sheet_name, headers, preview_markdown)
+    return f"{prompt.rstrip()}\n\n{ALTERNATIVE_THEMES_INSTRUCTION}"
 
 
 # ── Shared utilities (used by both family-specific modules) ────────────────────

@@ -200,15 +200,16 @@ class TestReadXlsx:
 
 
 class TestReadCsvSinglePassEdgeCases:
-    def test_row_longer_than_header_is_trimmed(self, tmp_path):
+    def test_row_longer_than_header_keeps_its_extra_cells(self, tmp_path):
         p = tmp_path / "long.csv"
         p.write_text("a,b\n1,2,3,4\n5,6\n", encoding="utf-8")
 
         sheet = read_csv(p)[0]
 
-        assert sheet["headers"] == ["a", "b"]
-        assert sheet["all_rows"] == [["1", "2"], ["5", "6"]]
+        assert sheet["headers"] == ["a", "b", "col_3", "col_4"]
+        assert sheet["all_rows"] == [["1", "2", "3", "4"], ["5", "6", "", ""]]
         assert sheet["total_rows"] == 2
+        assert sheet["losses"] == {"extra_columns": 2, "ragged_rows": 1}
 
     def test_header_only_file_has_zero_data_rows(self, tmp_path):
         p = tmp_path / "header_only.csv"
@@ -253,6 +254,13 @@ class TestReadCsvSinglePassEdgeCases:
         assert sheet["total_rows"] == 1500
 
 
+def _cell(value):
+    """What a read-only openpyxl row holds: an object with the value and its number format."""
+    from types import SimpleNamespace
+
+    return SimpleNamespace(value=value, number_format="General", data_type="n")
+
+
 class TestReadXlsxClosesWorkbook:
     def test_workbook_is_closed_when_iter_rows_raises(self, tmp_path, monkeypatch):
         from unittest.mock import MagicMock
@@ -278,14 +286,20 @@ class TestReadXlsxClosesWorkbook:
 
         ws = MagicMock()
         ws.title = "S"
-        ws.iter_rows.return_value = iter([("h1", "h2"), (None, None), ("a", 1)])
+        ws.iter_rows.return_value = iter(
+            [
+                (_cell("h1"), _cell("h2")),
+                (_cell(None), _cell(None)),
+                (_cell("a"), _cell(1)),
+            ]
+        )
         wb = MagicMock()
         wb.worksheets = [ws]
         monkeypatch.setattr(openpyxl, "load_workbook", lambda *a, **k: wb)
 
         sheets = read_xlsx(tmp_path / "any.xlsx")
 
-        assert sheets == [
-            {"sheet_name": "S", "headers": ["h1", "h2"], "all_rows": [["a", "1"]], "total_rows": 1}
+        assert [(s["sheet_name"], s["headers"], s["all_rows"]) for s in sheets] == [
+            ("S", ["h1", "h2"], [["a", "1"]])
         ]
         wb.close.assert_called_once()

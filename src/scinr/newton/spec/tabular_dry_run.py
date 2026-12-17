@@ -38,7 +38,7 @@ from scinr.newton.tabular.graph_writer import (
     uses_tabular_normalization,
 )
 from scinr.newton.tabular.models import ColumnMapping
-from scinr.newton.tabular.nodes import decide_model, map_columns
+from scinr.newton.tabular.nodes import decide_model, map_columns, tabular_file_data
 from scinr.newton.tabular.normalization.detector import (
     _get_json_schema_extra,
     get_normalization_specs,
@@ -48,19 +48,17 @@ from scinr.newton.tabular.reader import (
     SheetScan,
     iter_sheet_batches,
     list_tabular_sheet_headers,
-    preview_to_markdown,
     scan_tabular_file,
 )
 from scinr.newton.tabular.rows import (
     RowSchema,
     _build_normalization_dedup_map,
     _build_row_dict,
-    _instantiate_composite_from_row,
+    _instantiate_composite_plain,
     _instantiate_composite_with_normalization,
     compute_row_normalization_keys,
     resolve_row_schema,
 )
-from scinr.newton.tabular.state import TabularFileData
 
 logger = logging.getLogger(__name__)
 
@@ -307,10 +305,10 @@ def _unreadable(path: Path, exc: Exception) -> TabularFileError:
 
 
 def _read_first_rows(
-    path: Path, sheet_name: str, rows: int, delimiter: str | None
+    path: Path, scan: SheetScan, rows: int, delimiter: str | None
 ) -> list[list[str]]:
     """The first *rows* data rows of the sheet: one batch of the ingest's stream, then closed."""
-    batches = iter_sheet_batches(path, sheet_name, rows, delimiter)
+    batches = iter_sheet_batches(path, scan["sheet_name"], rows, delimiter, layout=scan)
     try:
         return next(iter(batches), [])
     finally:
@@ -418,12 +416,16 @@ async def _build_rows(
                     )
                 )
         else:
-            composite = _instantiate_composite_from_row(
+            _, _, composite, _ = _instantiate_composite_plain(
+                table_composite_id="dry_run",
+                row_index=result.row_index,
+                headers=headers,
+                row_values=row,
+                mapping=mapping,
+                decision=decision,
                 primary_cls=schema.primary_cls,
                 composite_cls=schema.composite_cls,
                 primary_field_name=schema.primary_field_name,
-                mapping=mapping,
-                row_dict=_build_row_dict(headers, row),
                 comp_cls_map=schema.comp_cls_map,
             )
         if composite is None:
@@ -447,15 +449,7 @@ async def _decide_map_and_build(
 
     Returns the data rows read (``[]`` when the decision failed: ``result.error`` says why).
     """
-    preview = scan["preview"]
-    sheet: TabularFileData = {
-        "file_path": str(path),
-        "sheet_name": scan["sheet_name"],
-        "headers": scan["headers"],
-        "total_rows": scan["total_rows"],
-        "preview": dict(preview),
-        "preview_markdown": preview_to_markdown(preview),
-    }
+    sheet = tabular_file_data(scan, path)
     state: dict[str, Any] = {
         "current_sheet": sheet,
         "current_theme": theme_path,  # fixed: classify_theme is not called
@@ -492,9 +486,7 @@ async def _decide_map_and_build(
         classes = [schema.primary_cls, *schema.comp_cls_map.values()]
         result.post_steps_skipped = any(_has_post_steps(c) for c in classes)
 
-    rows = await asyncio.to_thread(
-        _read_first_rows, path, scan["sheet_name"], rows_per_sheet, delimiter
-    )
+    rows = await asyncio.to_thread(_read_first_rows, path, scan, rows_per_sheet, delimiter)
     result.rows, result.normalization_applied = await _build_rows(
         rows, scan["headers"], mapping, decision, schema
     )
@@ -550,6 +542,8 @@ async def dry_run_tabular(
     rows_per_sheet: int = DEFAULT_ROWS_PER_SHEET,
     model: str | None = None,
     delimiter: str | None = None,
+    header_row: int | None = None,
+    header_rows: int | None = None,
     max_sheets: int = DEFAULT_MAX_SHEETS,
     max_rows_per_sheet: int = DEFAULT_MAX_ROWS_PER_SHEET,
     max_total_rows: int = DEFAULT_MAX_TOTAL_ROWS,
@@ -593,6 +587,9 @@ async def dry_run_tabular(
         rows_per_sheet: Data rows taken from the start of each sheet.
         model: Force this model class (it must belong to the theme) instead of deciding.
         delimiter: CSV delimiter; ``None`` detects it, like the ingest.
+        header_row, header_rows: Where the header starts and how many rows make it up
+            (``tabular_header_row`` / ``tabular_header_rows`` of the ingest); ``None`` detects
+            them.
         max_sheets: Largest number of sheets tested.
         max_rows_per_sheet: Largest *rows_per_sheet* accepted.
         max_total_rows: Largest number of rows tested in all (see the limits above).
@@ -616,7 +613,9 @@ async def dry_run_tabular(
     path = Path(path)
     started = time.monotonic()
     try:
-        sheet_headers = await asyncio.to_thread(list_tabular_sheet_headers, path, delimiter)
+        sheet_headers = await asyncio.to_thread(
+            list_tabular_sheet_headers, path, delimiter, header_row, header_rows
+        )
     except Exception as exc:
         raise _unreadable(path, exc) from exc
 
@@ -627,7 +626,9 @@ async def dry_run_tabular(
     if chosen:
         names = [sheet_headers[i][0] for i in chosen]
         try:
-            scans = await asyncio.to_thread(scan_tabular_file, path, delimiter, names)
+            scans = await asyncio.to_thread(
+                scan_tabular_file, path, delimiter, names, header_row, header_rows
+            )
         except Exception as exc:
             raise _unreadable(path, exc) from exc
         by_name = {scan["sheet_name"]: scan for scan in scans}

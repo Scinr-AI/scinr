@@ -82,7 +82,7 @@ class Script:
             source = dict(
                 line.strip().split(": ", 1) for line in match["body"].splitlines() if ": " in line
             )
-            keys.append(match["key"])
+            keys.append(repr(sorted(source.items())))  # the entry number is not unique across batches
             value = self.normalize(target, source) if self.normalize else None
             if value is not None:
                 results.append({"key": match["key"], "result": value})

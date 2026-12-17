@@ -4,7 +4,7 @@ NOTE: No 'from __future__ import annotations' here — LangGraph requires
 runtime evaluation of TypedDict field annotations.
 """
 
-from typing import TYPE_CHECKING, TypedDict
+from typing import TYPE_CHECKING, NotRequired, TypedDict
 
 if TYPE_CHECKING:
     pass
@@ -25,6 +25,14 @@ class TabularFileData(TypedDict):
     total_rows: int
     preview: dict  # TabularPreview at runtime
     preview_markdown: str  # GFM markdown of the preview, ready for LLM prompts
+    # The rest comes from the sheet scan (see ``tabular.reader.SheetScan``); a sheet built by
+    # hand may lack it.
+    header_row: NotRequired[int]  # 1-based row of the file where the header starts
+    header_rows: NotRequired[int]  # how many rows make up the header
+    preamble: NotRequired[list]  # list[list[str]]: non-empty rows above the header
+    column_context: NotRequired[dict]  # header -> "allowed: a, b", notes of the header cells
+    hidden: NotRequired[bool]  # XLSX: the sheet is hidden
+    losses: NotRequired[dict]  # dict[str, int] counted by the scan (see scinr.newton.losses)
 
 
 class TabularState(TypedDict):
@@ -45,7 +53,9 @@ class TabularState(TypedDict):
     resolved_version: int  # pre-computed batch version
     raw_file_id: str  # ObjectId str, or "" when no storage backend is configured
     sheet_page_ids: list  # list[str] — one page_id per sheet (from storage/mongodb/pages.py), or [] when no storage backend
-    delimiter: str | None  # CSV field delimiter; None = sniffed from the file
+    delimiter: str | None  # CSV field delimiter; None = detected from the file
+    header_row: int | None  # 1-based row of the file where the header starts; None = detected
+    header_rows: int | None  # how many rows make up the header; None = detected
     prefetched_scans: (
         list | None
     )  # list[SheetScan] already read by the caller, or None (load_sheets scans the file)
@@ -59,6 +69,8 @@ class TabularState(TypedDict):
     current_decision: object  # AnnotationDecision | None at runtime
     current_mapping: object  # ColumnMapping | None at runtime
     current_theme: str  # detected theme path, e.g. "pharmaceutical_quality"
+    candidate_themes: list  # list[str]: alternative themes not tried yet, most likely first
+    tried_themes: list  # list[str]: themes whose models decide_model has been offered, in order
 
     # Accumulation
     ingested_table_node_ids: list  # list[str] of composite IDs of Table nodes written
@@ -66,3 +78,4 @@ class TabularState(TypedDict):
     rows_failed: int  # rows (of the written sheets) whose extraction could not be written
     columns_failed: int  # raw-path columns that could not be written
     error_types: dict  # dict[str, int]: exception type name -> times it happened (no text)
+    losses: dict  # dict[str, int]: loss key -> count (see scinr.newton.losses); {} when none

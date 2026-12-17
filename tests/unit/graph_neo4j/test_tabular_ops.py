@@ -275,7 +275,7 @@ class TestStandardWritePathStreams:
 
         assert table_id == "acme::doc::1::table_1"
         recording_sink.store.annotation.write_annotation.assert_awaited_once_with(
-            "acme::doc::1::table_1", decision, "doc", catalog_tenants={}
+            "acme::doc::1::table_1", decision, "doc", catalog_tenants={}, decision_properties={}
         )
         ((create_name, (table,)),) = recording_sink.calls
         assert create_name == "create_table"
@@ -605,6 +605,8 @@ class TestNeo4jTabularSinkCypher:
             theme="t",
             col_count=2,
             row_count=3,
+            preamble=None,
+            hidden=None,
             tenant_id="acme",
             doc_path="F/sheet",
             version=1,
@@ -647,6 +649,7 @@ class TestNeo4jTabularSinkCypher:
                 "appearance_order": 1,
                 "info_uid": "iu0",
                 "description": "d0",
+                "source_row": None,
             },
             {
                 "id": "t/row_2",
@@ -655,6 +658,7 @@ class TestNeo4jTabularSinkCypher:
                 "appearance_order": 2,
                 "info_uid": "iu1",
                 "description": "d1",
+                "source_row": None,
             },
         ]
         assert (params["table_id"], params["md_uid"], params["theme"], params["page_id"]) == (

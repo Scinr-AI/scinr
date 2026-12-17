@@ -129,9 +129,17 @@ def _respond(schema: type, messages: Any) -> Any:
         output_cls = schema.model_fields["results"].annotation.__args__[0]
         target = output_cls.model_fields["result"].annotation
         results = []
-        for key in re.findall(r"--- Entry (\S+) ---", text):
+        for number, body in re.findall(
+            r"--- Entry (\S+) ---\nSource data:\n((?:  .*\n)*)", text + "\n"
+        ):
+            # The entry is answered by its number; the value derives from its source data.
+            source = dict(
+                line.strip().split(": ", 1) for line in body.splitlines() if ": " in line
+            )
+            digest = hashlib.md5(str(sorted(source.items())).lower().encode()).hexdigest()
+            key = number
             values = {
-                fname: f"norm-{key.rsplit(':', 1)[-1][:6]}"
+                fname: f"norm-{digest[:6]}"
                 for fname, info in target.model_fields.items()
                 if info.annotation in (str, str | None)
             }

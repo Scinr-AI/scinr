@@ -802,7 +802,7 @@ class TestArtifactsReleasedPerStage:
         )
 
         class _Intermediate:
-            def omissions(self):  # IntermediateDocument API read by the preprocess result
+            def result_fields(self):  # IntermediateDocument API read by the preprocess result
                 return {}
 
         class _Extracted:

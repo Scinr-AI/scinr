@@ -313,13 +313,13 @@ async def test_no_post_steps_means_no_warning(tmp_path):
 
 async def test_warnings_for_replacement_characters_and_duplicate_headers(tmp_path):
     setup(Script(decision=decision(), mapping=ORDER_MAPPING), sales_spec(normalization=False))
-    latin = tmp_path / "latin.csv"
-    latin.write_bytes("Id;Cliente\no1;Peña\n".encode("latin-1"))
+    broken = tmp_path / "broken.csv"
+    broken.write_text("Id;Cliente\no1;Pe\ufffda\n", encoding="utf-8")
     dup = tmp_path / "dup.csv"
     dup.write_text("Id;Id;Cliente\no1;o2;x\n", encoding="utf-8")
     clean = write_csv(tmp_path / "clean.csv", 2)
 
-    assert (await dry_run_tabular("sales", latin)).sheets[0].warnings == ["replacement_characters"]
+    assert (await dry_run_tabular("sales", broken)).sheets[0].warnings == ["replacement_characters"]
     dup_sheet = (await dry_run_tabular("sales", dup)).sheets[0]
     assert dup_sheet.warnings == ["duplicate_headers"]
     assert dup_sheet.headers == ["Id", "Id_2", "Cliente"]
@@ -571,8 +571,8 @@ async def test_the_result_dumps_to_json_without_instances(tmp_path):
 
 async def test_warnings_survive_a_failed_decision(tmp_path):
     setup(Script(decision=RuntimeError("llm down"), mapping=ORDER_MAPPING))
-    latin = tmp_path / "latin.csv"
-    latin.write_bytes("Id;Id;Cliente\no1;o2;Peña\n".encode("latin-1"))
-    (sheet,) = (await dry_run_tabular("sales", latin)).sheets
+    broken = tmp_path / "broken.csv"
+    broken.write_text("Id;Id;Cliente\no1;o2;Pe\ufffda\n", encoding="utf-8")
+    (sheet,) = (await dry_run_tabular("sales", broken)).sheets
     assert sheet.error == "RuntimeError: llm down"
     assert sheet.warnings == ["duplicate_headers", "replacement_characters"]

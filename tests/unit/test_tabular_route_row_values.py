@@ -1,6 +1,6 @@
 """
 tests/unit/test_tabular_route_row_values.py — Unit tests for the
-containment-based value merging added to the tabular ingestion pipeline in
+value merging (identical values only) added to the tabular ingestion pipeline in
 scinr.newton.tabular.rows:
 
 1. _merge_values() — pure merge/dedup-by-containment helper.
@@ -54,78 +54,45 @@ def _mapping(*entries: tuple[str, str, str, str]) -> ColumnMapping:
 
 
 class TestMergeValues:
-    def test_containment_by_substring_and_subset_forward_order(self):
-        """Bigger value first, smaller/contained values later: only the
-        biggest survives."""
-        assert _merge_values(["Amox 500 mg", "500 mg", "mg"]) == ["Amox 500 mg"]
+    def test_a_value_contained_in_another_is_kept(self):
+        """Only identical values are merged: a shorter value is information of its own."""
+        assert _merge_values(["Amox 500 mg", "500 mg", "mg"]) == ["Amox 500 mg", "500 mg", "mg"]
 
-    def test_containment_reverse_order_same_result(self):
-        """Same set of values in reverse order (smallest first) must yield
-        the same final result — containment merging is order-independent in
-        outcome, even though processing is sequential."""
-        assert _merge_values(["mg", "500 mg", "Amox 500 mg"]) == ["Amox 500 mg"]
+    def test_reverse_order_keeps_the_order_of_appearance(self):
+        assert _merge_values(["mg", "500 mg", "Amox 500 mg"]) == ["mg", "500 mg", "Amox 500 mg"]
 
-    def test_case_insensitive_dedup_keeps_first_trimmed_original(self):
-        """Comparison is case-insensitive (via normalization), but the
-        survivor keeps the ORIGINAL casing of the first-seen value, only
-        trimmed — no lowercasing of the retained string."""
-        result = _merge_values(["Madrid", "MADRID "])
-        assert result == ["Madrid"]
+    def test_case_differences_are_kept(self):
+        """``Madrid`` and ``MADRID`` are not identical: both survive (trimmed only)."""
+        assert _merge_values(["Madrid", "MADRID "]) == ["Madrid", "MADRID"]
 
-    def test_no_containment_relation_keeps_both_in_order(self):
-        """Unrelated values (no substring / token-subset relation) are both
-        preserved, in order of first appearance."""
+    def test_identical_values_are_merged_keeping_the_first(self):
+        assert _merge_values(["Madrid", "Madrid", " Madrid "]) == ["Madrid"]
+
+    def test_unrelated_values_are_kept_in_order(self):
         assert _merge_values(["Amoxicillin", "Paracetamol"]) == [
             "Amoxicillin",
             "Paracetamol",
         ]
 
     def test_empty_and_whitespace_only_entries_are_filtered(self):
-        """Empty strings and whitespace-only strings are dropped; only the
-        real value survives."""
         assert _merge_values(["", "  ", "X"]) == ["X"]
 
     def test_single_whitespace_only_value_collapses_to_empty_list(self):
-        """EDGE CASE (intentional behavior change vs. legacy code): when the
-        ONLY value contributed to a field is whitespace-only (e.g. "   "),
-        _merge_values() still applies its trim+empty-filter even though there
-        is nothing to deduplicate against. The result is an empty list, NOT
-        a list containing the literal whitespace string.
-
-        This differs from the old "last column wins" behavior, which would
-        have preserved "   " verbatim. This is a deliberate, accepted
-        consequence of running everything (single or multiple contributing
-        columns) through the same _merge_values() pipeline — documented here
-        so it isn't mistaken for a regression later.
-        """
+        """A whitespace-only value is dropped (trim + empty filter), not kept verbatim."""
         assert _merge_values(["   "]) == []
 
     def test_single_normal_value_passthrough(self):
-        """A single non-empty value with no peers is trimmed but otherwise
-        passed through unchanged."""
         assert _merge_values(["  Madrid  "]) == ["Madrid"]
 
     def test_empty_input_list(self):
         assert _merge_values([]) == []
 
-    def test_bigger_value_arrives_after_smaller_survivor_replaces_it(self):
-        """If a smaller/subset value is accepted first and a bigger/superset
-        value arrives later, the smaller survivor is replaced."""
-        assert _merge_values(["500 mg", "Amox 500 mg"]) == ["Amox 500 mg"]
+    def test_values_that_differ_only_in_inner_spacing_are_one_value(self):
+        """Inner whitespace is collapsed for the comparison; the first spelling survives."""
+        assert _merge_values(["Amox   500   mg", "Amox 500 mg"]) == ["Amox   500   mg"]
 
-    def test_word_token_subset_without_substring_relation(self):
-        """Containment can also be a token-subset relation, not just a
-        literal substring (e.g. word order differs)."""
-        # "mg 500" tokens {"mg", "500"} are a subset of "Amox 500 mg" tokens
-        # {"amox", "500", "mg"} even though "mg 500" is not a literal
-        # substring of "Amox 500 mg".
-        assert _merge_values(["Amox 500 mg", "mg 500"]) == ["Amox 500 mg"]
-
-    def test_internal_whitespace_collapsed_for_comparison_only(self):
-        """Multiple internal spaces are collapsed for comparison purposes,
-        but the survivor's original spacing (post-trim) is preserved."""
-        result = _merge_values(["Amox   500   mg", "500 mg"])
-        assert result == ["Amox   500   mg"]
+    def test_word_order_matters(self):
+        assert _merge_values(["Amox 500 mg", "mg 500"]) == ["Amox 500 mg", "mg 500"]
 
 
 # ---------------------------------------------------------------------------
@@ -273,7 +240,7 @@ class TestRouteRowValuesPrimaryStrCollision:
 
         primary_kwargs, _, _ = _route_row_values(row_dict, mapping, _PrimaryStr)
 
-        assert primary_kwargs == {"name": "Amox 500 mg"}
+        assert primary_kwargs == {"name": "Amox 500 mg; 500 mg"}
 
     def test_three_columns_disjoint_values_joined_with_semicolon(self):
         mapping = _mapping(
@@ -300,7 +267,7 @@ class TestRouteRowValuesPrimaryListCollision:
         assert primary_kwargs == {"tags": ["antibiotic", "penicillin-class"]}
         assert isinstance(primary_kwargs["tags"], list)
 
-    def test_list_field_containment_dedup(self):
+    def test_list_field_keeps_contained_values(self):
         mapping = _mapping(
             ("ColA", "tags", "primary", "high"),
             ("ColB", "tags", "primary", "high"),
@@ -310,7 +277,7 @@ class TestRouteRowValuesPrimaryListCollision:
 
         primary_kwargs, _, _ = _route_row_values(row_dict, mapping, _PrimaryList)
 
-        assert primary_kwargs == {"tags": ["Amox 500 mg"]}
+        assert primary_kwargs == {"tags": ["Amox 500 mg", "500 mg", "mg"]}
 
 
 class TestRouteRowValuesPrimaryOtherCollision:
@@ -357,7 +324,7 @@ class TestRouteRowValuesSupplementaryCollision:
 
         _, supp_kwargs, _ = _route_row_values(row_dict, mapping, _PrimaryStr)
 
-        assert supp_kwargs == {"notes": "Stored at 25C"}
+        assert supp_kwargs == {"notes": "Stored at 25C; 25C"}
 
 
 class TestRouteRowValuesComplementaryCollision:
@@ -373,7 +340,7 @@ class TestRouteRowValuesComplementaryCollision:
 
         _, _, comp_kwargs = _route_row_values(row_dict, mapping, _PrimaryStr)
 
-        assert comp_kwargs == {"BatchAnalysis": {"batch_id": "B-100"}}
+        assert comp_kwargs == {"BatchAnalysis": {"batch_id": "B-100; 100"}}
 
 
 class TestRouteRowValuesLowConfidenceAndExtra:
@@ -480,7 +447,7 @@ class TestInstantiateCompositeFromRow:
         )
 
         assert instance is not None
-        assert instance.primary_mixed.name == "Amox 500 mg"
+        assert instance.primary_mixed.name == "Amox 500 mg; 500 mg"
         assert instance.primary_mixed.tags == ["antibiotic", "penicillin"]
         assert isinstance(instance.primary_mixed.tags, list)
-        assert instance.site_notes == "Stored at 25C"
+        assert instance.site_notes == "Stored at 25C; 25C"

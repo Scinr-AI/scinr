@@ -10,14 +10,73 @@ from langchain_core.messages import HumanMessage
 
 from scinr.newton.annotation.models import AnnotationDecision
 from scinr.newton.config import get_llm, make_system_message
+from scinr.newton.losses import LossCounter
 from scinr.newton.tabular.models import ColumnFieldMapping, ColumnMapping
 from scinr.newton.tabular.prompts import build_tabular_decision_prompt, build_tabular_mapping_prompt
-from scinr.newton.tabular.reader import iter_sheet_batches, preview_to_markdown, scan_tabular_file
+from scinr.newton.tabular.reader import (
+    SheetScan,
+    iter_sheet_batches,
+    preamble_text,
+    preview_to_markdown,
+    scan_tabular_file,
+)
 from scinr.newton.tabular.state import TabularFileData, TabularState
 from scinr.newton.utils.llm_repair import extract_raw_payload, run_repair_loop
 from scinr.newton.utils.llm_retry import with_llm_retry
 
 logger = logging.getLogger(__name__)
+
+# Characters of the preamble given to the LLM in a prompt (the full text is on the Table node).
+_PREAMBLE_PROMPT_MAX_CHARS = 4000
+_CELL_NOTES_LEGEND = (
+    "Cells may be followed by tags that say where extra information comes from "
+    "(<formula>, <comment>, <merged from=...>, <hidden>, [text](url)); they are not part of "
+    "the value."
+)
+
+
+def tabular_file_data(scan: SheetScan, file_path: Path) -> TabularFileData:
+    """The state entry of one sheet from its scan (the scan's preview and layout, no rows)."""
+    data: TabularFileData = {
+        "file_path": str(file_path),
+        "sheet_name": scan["sheet_name"],
+        "headers": scan["headers"],
+        "total_rows": scan["total_rows"],
+        "preview": dict(scan["preview"]),
+        "preview_markdown": preview_to_markdown(scan["preview"]),
+    }
+    for key in ("header_row", "header_rows", "preamble", "column_context", "hidden", "losses"):
+        if key in scan:
+            data[key] = scan[key]
+    return data
+
+
+def _context_blocks(sheet: TabularFileData) -> str:
+    """Prompt text with what the sheet carries besides headers and rows: preamble, column notes.
+
+    ``<preamble>``: the rows above the header (a title, report metadata): context of the table,
+    not data. ``<column_context>``: allowed values of a column and notes of its header cell.
+    The legend of cell tags is added when the preview has any.
+    """
+    blocks: list[str] = []
+    preamble = preamble_text(sheet.get("preamble"))
+    if preamble:
+        if len(preamble) > _PREAMBLE_PROMPT_MAX_CHARS:
+            preamble = preamble[:_PREAMBLE_PROMPT_MAX_CHARS] + "..."
+        blocks.append(
+            "<preamble>\nRows above the header of the table (title, report metadata): "
+            f"context, not data rows.\n{preamble}\n</preamble>"
+        )
+    context = sheet.get("column_context")
+    if context:
+        lines = "\n".join(f"- {column}: {note}" for column, note in context.items())
+        blocks.append(f"<column_context>\n{lines}\n</column_context>")
+    if any(
+        tag in sheet["preview_markdown"]
+        for tag in ("<formula>", "<comment", "<merged", "<hidden>", "](")
+    ):
+        blocks.append(_CELL_NOTES_LEGEND)
+    return "\n".join(blocks)
 
 
 # ── Node: load_sheets ─────────────────────────────────────────────────────────
@@ -49,7 +108,13 @@ async def load_sheets(state: TabularState) -> dict:
     try:
         if scans is None:
             logger.info("load_sheets: reading %s", file_path)
-            scans = scan_tabular_file(file_path, state.get("delimiter"))
+            scans = scan_tabular_file(
+                file_path,
+                state.get("delimiter"),
+                None,
+                state.get("header_row"),
+                state.get("header_rows"),
+            )
     except Exception as exc:
         errors = list(state.get("errors", []))
         errors.append(f"load_sheets: could not read {file_path}: {exc}")
@@ -57,16 +122,7 @@ async def load_sheets(state: TabularState) -> dict:
 
     sheets: list[TabularFileData] = []
     for scan in scans:
-        sheets.append(
-            {
-                "file_path": str(file_path),
-                "sheet_name": scan["sheet_name"],
-                "headers": scan["headers"],
-                "total_rows": scan["total_rows"],
-                "preview": scan["preview"],
-                "preview_markdown": preview_to_markdown(scan["preview"]),
-            }
-        )
+        sheets.append(tabular_file_data(scan, file_path))
 
     logger.info("load_sheets: found %d sheet(s) in %s", len(sheets), file_path.name)
 
@@ -144,10 +200,32 @@ async def prepare_sheet(state: TabularState) -> dict:
         "current_sheet": sheet,
         "current_decision": None,
         "current_mapping": None,
+        "candidate_themes": [],
+        "tried_themes": [],
     }
 
 
 # ── Node: classify_theme ──────────────────────────────────────────────────────
+
+
+def _theme_update(classification) -> dict:
+    """State update of a theme classification: the main theme and the alternatives to retry.
+
+    An alternative that is not a registered theme path, repeats the main theme (or the theme it
+    resolves to) or another alternative is dropped; the order given by the LLM is kept.
+    """
+    from scinr.newton.utils.theme_registry import get_theme_registry
+
+    registry = get_theme_registry()
+    theme = classification.theme
+    known = set(registry.get_all_theme_paths())
+    seen = {theme, registry.find_best_theme(theme).path}
+    candidates: list[str] = []
+    for alternative in classification.alternative_themes:
+        if alternative in known and alternative not in seen:
+            seen.add(alternative)
+            candidates.append(alternative)
+    return {"current_theme": theme, "candidate_themes": candidates, "tried_themes": [theme]}
 
 
 async def classify_theme(state: TabularState) -> dict:
@@ -158,7 +236,10 @@ async def classify_theme(state: TabularState) -> dict:
     Input context: sheet name, column headers, preview markdown.
     On any failure: falls back to 'default' (never crashes the graph).
 
-    Returns: {"current_theme": detected_theme_path}
+    The same call proposes up to two alternative themes, kept (validated against the registry)
+    in ``candidate_themes`` for ``next_theme`` to try when ``decide_model`` finds no model.
+
+    Returns: {"current_theme": ..., "candidate_themes": [...], "tried_themes": [current_theme]}
     """
     from scinr.newton.annotation.models import ThemeClassification
     from scinr.newton.tabular.prompts import build_tabular_theme_prompt
@@ -166,7 +247,7 @@ async def classify_theme(state: TabularState) -> dict:
     sheet = state["current_sheet"]
     if sheet is None or not sheet["headers"]:
         logger.warning("classify_theme: no sheet or headers, defaulting to 'default'")
-        return {"current_theme": "default"}
+        return {"current_theme": "default", "candidate_themes": [], "tried_themes": ["default"]}
 
     sheet_name = sheet["sheet_name"]
 
@@ -181,6 +262,9 @@ async def classify_theme(state: TabularState) -> dict:
         f"from file '{state['document_name']}'. "
         f"Base your decision on the column headers and the preview rows shown above."
     )
+    context_blocks = _context_blocks(sheet)
+    if context_blocks:
+        human_content += f"\n\n{context_blocks}"
 
     _msgs = [
         make_system_message(system_prompt, stage="tabular"),
@@ -200,7 +284,7 @@ async def classify_theme(state: TabularState) -> dict:
             parsed.theme,
             parsed.justification[:80] if parsed.justification else "",
         )
-        return {"current_theme": parsed.theme}
+        return _theme_update(parsed)
 
     # Parse failed — enter repair loop
     current_raw = extract_raw_payload(result["raw"])
@@ -223,7 +307,7 @@ async def classify_theme(state: TabularState) -> dict:
             sheet_name,
             repaired.theme,
         )
-        return {"current_theme": repaired.theme}
+        return _theme_update(repaired)
 
     logger.error(
         "classify_theme: all attempts exhausted for '%s/%s', defaulting to 'default'",
@@ -232,7 +316,12 @@ async def classify_theme(state: TabularState) -> dict:
     )
     errors = list(state.get("errors", []))
     errors.append(f"classify_theme failed for sheet '{sheet_name}'")
-    return {"current_theme": "default", "errors": errors}
+    return {
+        "current_theme": "default",
+        "candidate_themes": [],
+        "tried_themes": ["default"],
+        "errors": errors,
+    }
 
 
 # ── Node: decide_model ────────────────────────────────────────────────────────
@@ -277,6 +366,9 @@ async def decide_model(state: TabularState) -> dict:
         f"Preview:\n{preview_markdown}\n"
         f"</table_context>"
     )
+    context_blocks = _context_blocks(sheet)
+    if context_blocks:
+        human_content += f"\n{context_blocks}"
 
     _msgs = [
         make_system_message(decision_prompt, stage="tabular"),
@@ -314,6 +406,40 @@ async def decide_model(state: TabularState) -> dict:
     errors = list(state.get("errors", []))
     errors.append(f"decide_model failed for sheet '{sheet_name}'")
     return {"current_decision": None, "errors": errors}
+
+
+# ── Node: next_theme ──────────────────────────────────────────────────────────
+
+
+def after_decide_model(state: TabularState) -> str:
+    """Router after ``decide_model``: 'next_theme' when no model matched and a theme is left.
+
+    A failed decision (``None``, already reported in ``errors``) goes straight to
+    'map_columns', as does a decision with a model or with no alternative left.
+    """
+    decision = state.get("current_decision")
+    no_model = decision is not None and decision.matched_model_class is None
+    if no_model and state.get("candidate_themes"):
+        return "next_theme"
+    return "map_columns"
+
+
+async def next_theme(state: TabularState) -> dict:
+    """Switch the sheet to its next alternative theme so ``decide_model`` runs again with it."""
+    candidates = list(state.get("candidate_themes", []))
+    theme = candidates.pop(0)
+    logger.info(
+        "next_theme: sheet '%s' — no model in theme(s) %s, trying '%s'",
+        state["current_sheet"]["sheet_name"],
+        state.get("tried_themes", []),
+        theme,
+    )
+    return {
+        "current_theme": theme,
+        "candidate_themes": candidates,
+        "tried_themes": [*state.get("tried_themes", []), theme],
+        "current_decision": None,
+    }
 
 
 # ── Node: map_columns ─────────────────────────────────────────────────────────
@@ -367,6 +493,9 @@ async def map_columns(state: TabularState) -> dict:
         f"(model: {decision.matched_model_class}) to the model fields. "
         f"Headers: {', '.join(repr(h) for h in headers)}"
     )
+    context_blocks = _context_blocks(sheet)
+    if context_blocks:
+        human_content += f"\n\n{context_blocks}"
 
     _msgs = [
         make_system_message(mapping_prompt, stage="tabular"),
@@ -424,10 +553,13 @@ def _with_outcome(state: TabularState, outcome) -> dict:
     """State update that adds the lost rows / columns of one sheet to the running totals."""
     error_types = Counter(state.get("error_types", {}))
     error_types.update(outcome.error_types)
+    losses = LossCounter(state.get("losses"))
+    losses.merge(outcome.losses)
     return {
         "rows_failed": state.get("rows_failed", 0) + outcome.rows_failed,
         "columns_failed": state.get("columns_failed", 0) + outcome.columns_failed,
         "error_types": dict(error_types),
+        "losses": losses.as_dict() or {},
     }
 
 
@@ -451,7 +583,9 @@ async def write_tabular(state: TabularState) -> dict:
 
     def row_batches(batch_size: int):
         # Each call is a new streaming pass over the file (one batch alive at a time).
-        return iter_sheet_batches(sheet_path, sheet_name, batch_size, state.get("delimiter"))
+        return iter_sheet_batches(
+            sheet_path, sheet_name, batch_size, state.get("delimiter"), layout=sheet
+        )
 
     sheet_page_ids = state.get("sheet_page_ids", [])
     sheet_page_id = sheet_page_ids[idx] if idx < len(sheet_page_ids) else ""
@@ -468,6 +602,7 @@ async def write_tabular(state: TabularState) -> dict:
             mapping=mapping,
             update_mode=state.get("update_mode", False),
             theme=state.get("current_theme", "default"),
+            tried_themes=state.get("tried_themes"),
             sheet_page_id=sheet_page_id,
             tenant_id=state["tenant_id"],
             outcome=outcome,
@@ -475,13 +610,15 @@ async def write_tabular(state: TabularState) -> dict:
         node_ids = list(state.get("ingested_table_node_ids", []))
         node_ids.append(table_id)
         update = {"current_sheet_index": new_index, "ingested_table_node_ids": node_ids}
-        if outcome.rows_failed or outcome.columns_failed:
+        if outcome.rows_failed or outcome.columns_failed or outcome.losses:
             logger.warning(
-                "write_tabular: sheet %d '%s' written with %d row(s) and %d column(s) lost",
+                "write_tabular: sheet %d '%s' written with %d row(s) and %d column(s) lost; "
+                "losses: %s",
                 idx,
                 sheet["sheet_name"],
                 outcome.rows_failed,
                 outcome.columns_failed,
+                outcome.losses.as_dict() or {},
             )
             update.update(_with_outcome(state, outcome))
         return update

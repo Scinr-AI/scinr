@@ -57,6 +57,7 @@ def get_normalization_specs(model_class: type[BaseModel]) -> list[NormalizationS
                 field_name=field_name,
                 target_type=target_type,
                 source_fields=source_fields if source_fields else None,
+                is_list=_is_list_annotation(field_info.annotation),
             )
         )
 
@@ -190,6 +191,30 @@ def _extract_target_type(annotation: object) -> type[BaseModel] | None:
         return annotation
 
     return None
+
+
+def _is_list_annotation(annotation: object) -> bool:
+    """True when the annotation is a list of models: ``list[X]``, ``list[X] | None``, ``Annotated[list[X], ...]``.
+
+    Companion of :func:`_extract_target_type`, which unwraps the list and so loses it.
+    """
+    if annotation is None:
+        return False
+
+    origin = typing.get_origin(annotation)
+    args = typing.get_args(annotation)
+
+    if origin is typing.Annotated:
+        return _is_list_annotation(args[0]) if args else False
+    if origin is list:
+        return _extract_target_type(annotation) is not None
+
+    is_union = origin is typing.Union
+    if not is_union and hasattr(_builtin_types, "UnionType"):
+        is_union = isinstance(annotation, _builtin_types.UnionType)
+    if is_union:
+        return any(_is_list_annotation(arg) for arg in args if arg is not type(None))
+    return False
 
 
 def _is_pydantic_model(annotation: object) -> bool:

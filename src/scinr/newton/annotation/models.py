@@ -23,6 +23,15 @@ class ThemeClassification(BaseModel):
             "Use 'default' if no specific theme clearly applies."
         )
     )
+    alternative_themes: list[str] = Field(
+        default_factory=list,
+        max_length=2,
+        description=(
+            "Up to two other theme paths from the available themes list, most likely first, "
+            "that could also describe the content; empty when none. Used only by the tabular "
+            "pipeline, which tries them when the main theme has no model that fits."
+        ),
+    )
 
 
 class ProposedField(BaseModel):

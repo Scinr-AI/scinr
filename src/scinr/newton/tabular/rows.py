@@ -14,9 +14,15 @@ import typing
 from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
+from scinr.newton.entity_extraction.model_resolver import _extract_model_classes
 from scinr.newton.entity_extraction.schema_composer import _to_snake_case
+from scinr.newton.losses import (
+    ROW_REVALIDATION_FAILED,
+    SUBMODEL_ITEMS_DROPPED,
+    LossCounter,
+)
 from scinr.newton.tabular.normalization.detector import (
     extract_source_values_from_dict,
     get_normalization_specs,
@@ -111,65 +117,31 @@ def resolve_row_schema(decision: AnnotationDecision) -> RowSchema | None:
 
 
 def _build_row_dict(headers: list[str], row_values: list[str]) -> dict[str, str]:
-    """Build {header: value} dict for a single row."""
-    return {h: v for h, v in zip(headers, row_values) if h}  # noqa: B905
+    """Build {header: value} dict for a single row (every header has a name: see the reader)."""
+    return dict(zip(headers, row_values))  # noqa: B905
 
 
 def _merge_values(raw_values: list[str]) -> list[str]:
-    """Merge raw column values mapped to the same target field, deduplicating
-    by containment (substring OR word-token subset), processed sequentially in
-    the given order. Preserves original formatting (trim only) of surviving values.
+    """Merge raw column values mapped to the same target field, dropping repeated ones.
 
-    Sequential semantics:
-    - If a bigger/superset value was already accepted, a later smaller/subset value
-      is skipped entirely (not inserted).
-    - If a smaller/subset value was already accepted and a later bigger/superset
-      value arrives, the smaller survivor(s) are removed and replaced by the new one.
-    - Values with no containment relation to any existing survivor are kept as
-      distinct entries, in order of first appearance.
+    A value is dropped only when an earlier one is identical after collapsing whitespace
+    (case matters): ``"Batch 12"`` and ``"Batch  12"`` are one value, ``"Batch 12"`` and
+    ``"Batch 123"`` are two. Empty values are dropped. Order of first appearance and the
+    original formatting (trimmed only) of the survivors are kept.
 
     100% deterministic: same input list always produces the same output list.
     """
-
-    def _normalize(s: str) -> str:
-        return " ".join(s.split()).lower()
-
-    survivors: list[str] = []  # original strings (trimmed only), in order
-    survivors_norm: list[str] = []  # parallel normalized forms, for comparison only
-
+    survivors: list[str] = []
+    seen: set[str] = set()
     for raw in raw_values:
         original = raw.strip()
         if not original:
             continue
-        norm = _normalize(original)
-        if not norm:
+        key = " ".join(original.split())
+        if key in seen:
             continue
-        norm_tokens = set(norm.split())
-
-        # 1. Is this new value redundant vs. an existing survivor?
-        redundant = False
-        for s_norm in survivors_norm:
-            s_tokens = set(s_norm.split())
-            if norm in s_norm or norm_tokens <= s_tokens:
-                redundant = True
-                break
-        if redundant:
-            continue
-
-        # 2. Does this new value make existing survivors redundant? (bigger arrives later)
-        kept_pairs = []
-        for orig_s, s_norm in zip(survivors, survivors_norm, strict=True):
-            s_tokens = set(s_norm.split())
-            if s_norm in norm or s_tokens <= norm_tokens:
-                continue  # drop the smaller/subset survivor
-            kept_pairs.append((orig_s, s_norm))
-        survivors = [p[0] for p in kept_pairs]
-        survivors_norm = [p[1] for p in kept_pairs]
-
-        # 3. Insert the new value
+        seen.add(key)
         survivors.append(original)
-        survivors_norm.append(norm)
-
     return survivors
 
 
@@ -210,7 +182,7 @@ def _classify_merge_type(annotation: object) -> str:
     - "list_str": the inner type is `list[str]`, or a bare unparametrized
       `list`. Fail-safe default for list-like fields.
     - "other": any other type (int, float, bool, date, datetime, Enum, a
-      nested BaseModel, etc.) — not eligible for containment-based merging.
+      nested BaseModel, etc.) — not eligible for merging.
     """
     if annotation is None or annotation is Any:
         return "str"
@@ -255,7 +227,7 @@ def _route_row_values(
     is {CamelCaseClassName: {field_name: value}}.
 
     When multiple columns map to the same (target, field_name), their raw
-    values are combined via containment-based deduplication (see
+    values are combined, repeated values dropped (see
     _merge_values()) instead of the last column silently overwriting the
     others. Columns are processed in mapping.mappings order (their order of
     appearance), which keeps the whole pipeline deterministic: the same
@@ -452,13 +424,14 @@ def _instantiate_composite_from_row(
 class RowNormalizationKey(NamedTuple):
     """One normalizable field of one row, with its normalization unique key."""
 
-    unique_key: str  # "{target_type_name}:{md5_hash}" — key in engine.result_cache
+    unique_key: str  # "{target_type_name}[]:{md5_hash}" — key in engine.result_cache
     is_primary: bool  # True: field of the primary model; False: of a complementary one
     class_name: str  # complementary class name as in comp_class_names (primary: its __name__)
     model_class_name: str  # cls.__name__ of the model owning the field
     field_name: str
     target_type: type[BaseModel]
     source_values: dict[str, Any]
+    is_list: bool = False  # the field is ``list[target_type]``
 
 
 def compute_row_normalization_keys(
@@ -490,9 +463,8 @@ def compute_row_normalization_keys(
             continue
         keys.append(
             RowNormalizationKey(
-                unique_key=(
-                    f"{spec.target_type.__name__}:"
-                    f"{NormalizationEngine._hash_source_values(source_values)}"
+                unique_key=NormalizationEngine.make_unique_key(
+                    spec.target_type, spec.is_list, source_values
                 ),
                 is_primary=True,
                 class_name=primary_cls.__name__,
@@ -500,6 +472,7 @@ def compute_row_normalization_keys(
                 field_name=spec.field_name,
                 target_type=spec.target_type,
                 source_values=source_values,
+                is_list=spec.is_list,
             )
         )
 
@@ -514,9 +487,8 @@ def compute_row_normalization_keys(
                 continue
             keys.append(
                 RowNormalizationKey(
-                    unique_key=(
-                        f"{spec.target_type.__name__}:"
-                        f"{NormalizationEngine._hash_source_values(source_values)}"
+                    unique_key=NormalizationEngine.make_unique_key(
+                        spec.target_type, spec.is_list, source_values
                     ),
                     is_primary=False,
                     class_name=class_name,
@@ -524,6 +496,7 @@ def compute_row_normalization_keys(
                     field_name=spec.field_name,
                     target_type=spec.target_type,
                     source_values=source_values,
+                    is_list=spec.is_list,
                 )
             )
 
@@ -570,6 +543,7 @@ def _build_normalization_dedup_map(
                         target_type=key.target_type,
                         source_values=key.source_values,
                         unique_key=key.unique_key,
+                        is_list=key.is_list,
                     )
         rows_scanned += len(batch)
 
@@ -595,6 +569,168 @@ def _build_normalization_dedup_map(
     return dedup_map, rows_scanned
 
 
+# ── Revalidation of the instances of a row ──────────────────────────────────────
+#
+# The row is built with ``model_construct`` (tabular data may not satisfy the model), so
+# nothing converts the ``dict`` an ontology validator puts in a submodel field, and the
+# keys a parent derives inside its children (``validate_assignment`` drops the changes a
+# ``mode="before"`` validator makes to the assigned field itself) are not recomputed
+# after the normalization assigns its results. ``_revalidate_composite`` runs the same
+# ``model_validate`` the document path runs, and falls back field by field when it fails.
+
+# Per model class: names of the fields whose annotation holds a Pydantic submodel.
+_SUBMODEL_FIELDS: dict[type, tuple[str, ...]] = {}
+# Per (model class, field name): adapter of the field annotation, and of its list items.
+_FIELD_ADAPTERS: dict[tuple[type, str], TypeAdapter] = {}
+_ITEM_ADAPTERS: dict[tuple[type, str], TypeAdapter | None] = {}
+
+
+def _submodel_fields(cls: type[BaseModel]) -> tuple[str, ...]:
+    names = _SUBMODEL_FIELDS.get(cls)
+    if names is None:
+        names = tuple(
+            name
+            for name, info in cls.model_fields.items()
+            if _extract_model_classes(info.annotation)
+        )
+        _SUBMODEL_FIELDS[cls] = names
+    return names
+
+
+def _list_item_annotation(annotation: object) -> object | None:
+    """``X`` of ``list[X]``, ``list[X] | None`` or ``Annotated[list[X], ...]``; None if not a list."""
+    origin = typing.get_origin(annotation)
+    args = typing.get_args(annotation)
+    if origin is typing.Annotated:
+        return _list_item_annotation(args[0]) if args else None
+    if origin is list:
+        return args[0] if args else None
+    is_union = origin is typing.Union or isinstance(annotation, _builtin_types.UnionType)
+    if is_union:
+        for arg in args:
+            if arg is not type(None):
+                item = _list_item_annotation(arg)
+                if item is not None:
+                    return item
+    return None
+
+
+def _holds_dict(value: object) -> bool:
+    return isinstance(value, dict) or (
+        isinstance(value, list) and any(isinstance(item, dict) for item in value)
+    )
+
+
+def _has_submodel_dicts(instance: BaseModel) -> bool:
+    """True when a submodel field of *instance* still holds a ``dict`` (an unconverted submodel)."""
+    values = instance.__dict__
+    return any(_holds_dict(values.get(name)) for name in _submodel_fields(type(instance)))
+
+
+def _convert_submodel_dicts(instance: BaseModel, losses: LossCounter) -> None:
+    """Reserve plan when the whole instance does not validate: convert the submodel fields one by one.
+
+    A list that does not validate as a whole is converted item by item; the ``dict`` items
+    that do not convert are dropped and counted (``submodel_items_dropped``). A single
+    submodel that does not convert stays as it is (the graph mapper stores it as text
+    and counts ``submodels_stringified``).
+    """
+    cls = type(instance)
+    for name in _submodel_fields(cls):
+        value = instance.__dict__.get(name)
+        if not _holds_dict(value):
+            continue
+        info = cls.model_fields[name]
+        adapter = _FIELD_ADAPTERS.get((cls, name))
+        if adapter is None:
+            adapter = _FIELD_ADAPTERS[(cls, name)] = TypeAdapter(info.annotation)
+        try:
+            converted = adapter.validate_python(value)
+        except Exception:
+            if not isinstance(value, list):
+                continue
+            converted = _convert_list_items(cls, name, info.annotation, value, losses)
+        object.__setattr__(instance, name, converted)
+
+
+def _convert_list_items(
+    cls: type, name: str, annotation: object, items: list, losses: LossCounter
+) -> list:
+    if (cls, name) not in _ITEM_ADAPTERS:
+        item_annotation = _list_item_annotation(annotation)
+        _ITEM_ADAPTERS[(cls, name)] = (
+            TypeAdapter(item_annotation) if item_annotation is not None else None
+        )
+    item_adapter = _ITEM_ADAPTERS[(cls, name)]
+    kept: list = []
+    for item in items:
+        if not isinstance(item, dict) or item_adapter is None:
+            kept.append(item)
+            continue
+        try:
+            kept.append(item_adapter.validate_python(item))
+        except Exception:
+            losses.add(SUBMODEL_ITEMS_DROPPED)
+            logger.warning(
+                "tabular: dropping an item of %s.%s that is not a valid submodel",
+                cls.__name__,
+                name,
+            )
+    return kept
+
+
+def _revalidate_instance(instance: BaseModel, losses: LossCounter) -> BaseModel:
+    """The instance validated as the document path would, or the reserve plan applied to it.
+
+    ``row_revalidation_failed`` is counted only when the reserve plan leaves a submodel
+    unconverted or drops items, not for every instance that fails ``model_validate``.
+    """
+    cls = type(instance)
+    data = {k: v for k, v in instance.__dict__.items() if k in cls.model_fields}
+    try:
+        validated = cls.model_validate(data)
+    except Exception:
+        dropped_before = losses[SUBMODEL_ITEMS_DROPPED]
+        _convert_submodel_dicts(instance, losses)
+        # Counted only when the reserve plan leaves something behind: an instance that does not
+        # validate only because a required field has no column is the normal case, not a loss.
+        if losses[SUBMODEL_ITEMS_DROPPED] > dropped_before or _has_submodel_dicts(instance):
+            losses.add(ROW_REVALIDATION_FAILED)
+        return instance
+    object.__setattr__(validated, "__pydantic_fields_set__", set(instance.model_fields_set))
+    return validated
+
+
+def _revalidate_composite(
+    composite: BaseModel,
+    primary_field_name: str,
+    comp_cls_map: dict[str, type],
+    losses: LossCounter,
+    always: Iterable[str] = (),
+) -> None:
+    """Revalidate the model instances of *composite* that need it, replacing them in place.
+
+    An instance is revalidated when its composite field is in *always* (it received a
+    normalization result) or when a submodel field of it still holds a ``dict``. The
+    instance that validates replaces the old one in the composite (``object.__setattr__``:
+    the composite itself comes from ``model_construct``); the one that does not validate
+    is kept and goes through the reserve plan (:func:`_convert_submodel_dicts`).
+    """
+    if not isinstance(composite, BaseModel):
+        return
+    forced = set(always)
+    names = [primary_field_name, *(_to_snake_case(cn) for cn in comp_cls_map)]
+    for name in names:
+        instance = composite.__dict__.get(name)
+        if not isinstance(instance, BaseModel):
+            continue
+        if name not in forced and not _has_submodel_dicts(instance):
+            continue
+        replacement = _revalidate_instance(instance, losses)
+        if replacement is not instance:
+            object.__setattr__(composite, name, replacement)
+
+
 def _instantiate_composite_plain(
     table_composite_id: str,
     row_index: int,
@@ -606,10 +742,13 @@ def _instantiate_composite_plain(
     composite_cls: type,
     primary_field_name: str,
     comp_cls_map: dict[str, type],
+    losses: LossCounter | None = None,
 ) -> tuple[int, list[str], BaseModel | None, str]:
     """Instantiate a composite model WITHOUT normalization.
 
-    Used for remaining rows where normalization failed or is not applicable.
+    Used for rows where normalization is not applicable. A submodel field that holds
+    a ``dict`` (an ontology validator filled it in) is converted by revalidating the
+    instance; the counts of what could not be converted go to *losses*.
     """
     row_composite_id = f"{table_composite_id}/row_{row_index + 1}"
     row_dict = _build_row_dict(headers, row_values)
@@ -627,6 +766,13 @@ def _instantiate_composite_plain(
         row_dict=row_dict,
         comp_cls_map=comp_cls_map,
     )
+    if composite_instance is not None:
+        _revalidate_composite(
+            composite_instance,
+            primary_field_name,
+            comp_cls_map,
+            losses if losses is not None else LossCounter(),
+        )
 
     return (row_index, row_values, composite_instance, extraction_uid)
 
@@ -655,6 +801,10 @@ def _instantiate_composite_with_normalization(
     The unique keys come from :func:`compute_row_normalization_keys` (the same
     function as the pre-scan), so the cache lookups are consistent. Pass
     *row_keys* to reuse keys the caller already computed for this row.
+
+    After the results are applied, each instance that received one is revalidated
+    (:func:`_revalidate_composite`): the row ends up as the validated path would
+    build it. Losses are counted in ``engine.losses``.
     """
     row_composite_id = f"{table_composite_id}/row_{row_index + 1}"
     row_dict = _build_row_dict(headers, row_values)
@@ -687,17 +837,19 @@ def _instantiate_composite_with_normalization(
     if composite_instance is None:
         return (row_index, row_values, None, extraction_uid)
 
+    applied_to: set[str] = set()
     for key in row_keys:
-        if key.is_primary:
-            # Apply cached normalization to the primary instance
-            target_instance = getattr(composite_instance, primary_field_name, None)
-        else:
-            # Apply cached normalization to a complementary instance
-            target_instance = getattr(composite_instance, _to_snake_case(key.class_name), None)
+        target_name = primary_field_name if key.is_primary else _to_snake_case(key.class_name)
+        # Apply cached normalization to the primary or to a complementary instance
+        target_instance = getattr(composite_instance, target_name, None)
         if target_instance is None:
             continue
-        applied = engine.apply_cached_to_instance(target_instance, key.field_name, key.unique_key)
-        if not applied:
+        if key.unique_key in engine.result_cache:
+            # A value the field rejects is counted and logged by the engine.
+            if engine.apply_cached_to_instance(target_instance, key.field_name, key.unique_key):
+                applied_to.add(target_name)
+        else:
+            # Already counted once per key in engine.losses (normalization_unanswered).
             if key.is_primary:
                 logger.warning(
                     "tabular: cache miss for row %d, field '%s', key '%s' "
@@ -715,6 +867,9 @@ def _instantiate_composite_with_normalization(
                     key.unique_key,
                 )
 
+    _revalidate_composite(
+        composite_instance, primary_field_name, comp_cls_map, engine.losses, always=applied_to
+    )
     return (row_index, row_values, composite_instance, extraction_uid)
 
 

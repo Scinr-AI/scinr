@@ -70,16 +70,24 @@ def test_xlsx_lists_non_empty_sheets_in_order(tmp_path):
 def test_listing_reads_each_sheet_only_up_to_its_header(tmp_path, monkeypatch):
     p = _write_csv(tmp_path / "big.csv", 1000)
     consumed = []
-    real = reader._iter_csv_rows
+    real_open = reader._open_csv_source
 
-    def counting(path, delimiter):
-        for row in real(path, delimiter):
-            consumed.append(row)
-            yield row
+    def counting_open(path, delimiter):
+        source = real_open(path, delimiter)
+        real_rows = source.rows
 
-    monkeypatch.setattr(reader, "_iter_csv_rows", counting)
+        def rows(*args, **kwargs):
+            for row in real_rows(*args, **kwargs):
+                consumed.append(row)
+                yield row
+
+        source.rows = rows
+        return source
+
+    monkeypatch.setattr(reader, "_open_csv_source", counting_open)
     assert list_tabular_sheets(p) == ["big"]
-    assert len(consumed) == 1
+    # The header, plus the rows below it that tell the header from a title (a bounded lookahead).
+    assert len(consumed) <= 30
 
 
 def test_scan_filtered_by_name_scans_only_those_sheets(tmp_path):
@@ -104,9 +112,9 @@ def test_sheets_left_out_by_the_filter_are_not_read(tmp_path, monkeypatch):
     read: list[str] = []
     real = reader._iter_xlsx_rows
 
-    def spy(ws):
+    def spy(ws, *args):
         read.append(ws.title)
-        return real(ws)
+        return real(ws, *args)
 
     monkeypatch.setattr(reader, "_iter_xlsx_rows", spy)
     scan_tabular_file(p, sheet_names=["Third"])

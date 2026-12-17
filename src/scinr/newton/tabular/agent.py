@@ -27,13 +27,15 @@ async def run_tabular_agent(
     job_id: str | None = None,
     delimiter: str | None = None,
     scans: list[SheetScan] | None = None,
+    header_row: int | None = None,
+    header_rows: int | None = None,
 ) -> dict:
     """Run the full tabular pipeline for one CSV or XLSX file.
 
     1. Creates the Document node and folder hierarchy in the graph (one transaction;
        it uses the connection of the surrounding ``store.sync_scope()``, if any).
-    2. Runs the LangGraph: load_sheets → decide_model → map_columns → write_tabular
-       (per sheet).
+    2. Runs the LangGraph: load_sheets → classify_theme → decide_model (→ next_theme → decide_model)
+       → map_columns → write_tabular (per sheet).
     3. Returns the final TabularState dict.
 
     Parameters
@@ -53,10 +55,13 @@ async def run_tabular_agent(
         folder-parent node (always SET; null when omitted).
     delimiter : CSV field delimiter; ``None`` sniffs it from the file. Ignored for
         XLSX/XLS.
-    scans : Result of ``scan_tabular_file(file_path, delimiter)`` when the caller
-        already scanned the file (``run_tabular_pipeline`` does, to reject empty or
-        unreadable files before creating the Document); ``load_sheets`` then reuses
+    scans : Result of ``scan_tabular_file(file_path, delimiter, header_row=..., header_rows=...)``
+        when the caller already scanned the file (``run_tabular_pipeline`` does, to reject
+        empty or unreadable files before creating the Document); ``load_sheets`` then reuses
         it instead of reading the file again. ``None`` scans it in ``load_sheets``.
+    header_row, header_rows : The 1-based row of the file where the header starts and how many
+        rows make it up; ``None`` detects them (see ``tabular.reader``). They apply to every
+        sheet of an XLSX.
     """
     tenant = tenant_key(tenant_id)
 
@@ -85,6 +90,8 @@ async def run_tabular_agent(
         "resolved_version": resolved_version,
         "raw_file_id": raw_file_id,
         "delimiter": delimiter,
+        "header_row": header_row,
+        "header_rows": header_rows,
         "prefetched_scans": scans,
         "sheets": [],
         "current_sheet_index": 0,
@@ -92,11 +99,14 @@ async def run_tabular_agent(
         "current_decision": None,
         "current_mapping": None,
         "current_theme": "default",  # reset before classify_theme runs
+        "candidate_themes": [],
+        "tried_themes": [],
         "ingested_table_node_ids": [],
         "errors": [],
         "rows_failed": 0,
         "columns_failed": 0,
         "error_types": {},
+        "losses": {},
     }
 
     final_state = await tabular_graph.ainvoke(initial_state)
@@ -126,6 +136,8 @@ def run_tabular_agent_sync(
     job_id: str | None = None,
     delimiter: str | None = None,
     scans: list[SheetScan] | None = None,
+    header_row: int | None = None,
+    header_rows: int | None = None,
 ) -> dict:
     """Synchronous wrapper around run_tabular_agent."""
     return asyncio.run(
@@ -141,6 +153,8 @@ def run_tabular_agent_sync(
             job_id=job_id,
             delimiter=delimiter,
             scans=scans,
+            header_row=header_row,
+            header_rows=header_rows,
         )
     )
 
