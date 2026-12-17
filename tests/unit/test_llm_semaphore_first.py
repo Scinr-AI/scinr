@@ -159,7 +159,9 @@ def entity_env(monkeypatch):
         counter.enter()  # schema now exists
         return object, None
 
-    async def fake_extract_entities(schema, info_units, node_full_id, node_id=None, node_title=None):
+    async def fake_extract_entities(
+        schema, info_units, node_full_id, node_id=None, node_title=None, document_context=None
+    ):
         await asyncio.sleep(0.005)
         counter.leave()  # LLM call finished, schema/prompt released
         return {"entities": []}, None

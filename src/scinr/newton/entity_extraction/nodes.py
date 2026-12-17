@@ -103,6 +103,7 @@ async def _extract_entities(
     node_full_id: str,
     node_id: str | None = None,
     node_title: str | None = None,
+    document_context: str | None = None,
 ) -> tuple[Any | None, str | None]:
     """Run the LLM extraction call for a single node.
 
@@ -119,6 +120,8 @@ async def _extract_entities(
         List of InfoUnit dicts for this node.
     node_full_id:
         Full StructureNode.id (for logging and error messages).
+    document_context:
+        Body of ``<document_context>`` (document name and identification), or ``None``.
 
     Returns
     -------
@@ -127,7 +130,7 @@ async def _extract_entities(
     """
     system_prompt = build_extraction_system_prompt(composite_schema)
     human_content = build_extraction_human_message(
-        info_units, node_id=node_id, node_title=node_title
+        info_units, node_id=node_id, node_title=node_title, document_context=document_context
     )
 
     llm_structured = get_llm(temperature=0.0, stage="entity_extraction").with_structured_output(
@@ -275,6 +278,7 @@ async def process_single_extraction_target(
     target: dict,
     document_name: str,
     bedrock_semaphore: asyncio.Semaphore,
+    document_context: str | None = None,
 ) -> dict:
     """Process a single ExtractionTarget through the full extraction cycle.
 
@@ -298,6 +302,9 @@ async def process_single_extraction_target(
         graph Document.name — passed through to write functions.
     bedrock_semaphore:
         Process-wide asyncio.Semaphore controlling Bedrock concurrency.
+    document_context:
+        Body of ``<document_context>`` for this target (``None`` for the targets that make up
+        the identification themselves).
 
     Returns
     -------
@@ -321,6 +328,7 @@ async def process_single_extraction_target(
             node_full_id,
             node_id=target.get("node_id"),
             node_title=target.get("node_title"),
+            document_context=document_context,
         )
     if extraction is None:
         return {"node_full_id": node_full_id, "extraction": None, "error": extract_error}

@@ -189,6 +189,8 @@ class TestExtraction:
             nodes["misc"]["full_id"],
         ]
         assert [t["model_class"] for t in targets] == ["GoldenProduct", None]
+        # The role travels with the target (the document context is built from it).
+        assert [t["role"] for t in targets] == [nodes["prod_a"]["role"], nodes["misc"]["role"]]
         assert [u["title"] for u in targets[0]["info_units"]] == ["Widget A"]
         assert await fetch(tenant_id=TENANT_B, doc_path=DOC) == []
 
