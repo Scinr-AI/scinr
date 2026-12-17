@@ -794,6 +794,7 @@ class Neo4jAnnotationOps(AnnotationOps):
         document_name: str,
         *,
         catalog_tenants: Mapping[str, str],
+        decision_properties: Mapping[str, Any] | None = None,
     ) -> None:
         """
         Write an AnnotationDecision subgraph to Neo4j for a StructureNode.
@@ -869,9 +870,11 @@ class Neo4jAnnotationOps(AnnotationOps):
                     job_id:                    n.job_id
                 })
                 CREATE (n)-[:HAS_MODEL_DECISION]->(md)
+                SET md += $decision_properties
                 """,
                 node_id=full_node_id,
                 uid=decision_uid,
+                decision_properties=dict(decision_properties or {}),
                 matched_model_class=decision.matched_model_class,
                 confidence=decision.confidence,
                 rationale=decision.rationale,

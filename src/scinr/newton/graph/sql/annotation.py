@@ -721,6 +721,7 @@ class SqlAnnotationOps(AnnotationOps):
         document_name: str,
         *,
         catalog_tenants: Mapping[str, str],
+        decision_properties: Mapping[str, Any] | None = None,
     ) -> None:
         """Write one automatic annotation, statement by statement (autocommit), as Neo4j.
 
@@ -773,6 +774,7 @@ class SqlAnnotationOps(AnnotationOps):
                     "proposed_model_description": decision.proposed_model_description,
                     "document_name": document_name,
                     "timestamp": timestamp,
+                    **(decision_properties or {}),
                     **prov_values(prov),
                 }
                 async with connection.begin():

@@ -179,6 +179,8 @@ async def run_pipeline(
     # ── Tabular options (auto-detected from input_raw) ────────────────────────
     tabular_extensions: set[str] | None = None,
     tabular_delimiter: str | None = None,
+    tabular_header_row: int | None = None,
+    tabular_header_rows: int | None = None,
     # ── Provenance metadata written onto every :Document node created ─────────
     tenant_id: str | None = None,
     created_by_user_id: str | None = None,
@@ -281,7 +283,12 @@ async def run_pipeline(
             completely silent.
 
         tabular_extensions: File extensions to process via tabular pipeline (default: `.csv`, `.xlsx`, `.xls`).
-        tabular_delimiter: Delimiter character for CSV tabular files.
+        tabular_delimiter: Delimiter character for CSV tabular files (default: detected).
+        tabular_header_row: 1-based row of the file where the header of a tabular file starts
+            (default: detected; the rows above it are kept as the table's preamble). Applies
+            to every sheet of an XLSX.
+        tabular_header_rows: How many rows make up the header (default: 1, or 2 for an XLSX whose
+            top header row has merged cells above a second row).
         tenant_id: Tenant that owns everything this run writes, and **part of the
             document identity**: a `:Document` is keyed by `(tenant_id, path,
             version)`, so two tenants ingesting the same path get two independent
@@ -388,6 +395,8 @@ async def run_pipeline(
             info_units_mode=info_units_mode,
             tabular_extensions=tabular_extensions,
             tabular_delimiter=tabular_delimiter,
+            tabular_header_row=tabular_header_row,
+            tabular_header_rows=tabular_header_rows,
             tenant_id=tenant_id,
             created_by_user_id=created_by_user_id,
             job_id=job_id,
@@ -447,6 +456,8 @@ async def _run_pipeline_impl(
     info_units_mode: Literal["auto", "summary", "verbatim"],
     tabular_extensions: set[str] | None,
     tabular_delimiter: str | None,
+    tabular_header_row: int | None,
+    tabular_header_rows: int | None,
     tenant_id: str | None,
     created_by_user_id: str | None,
     job_id: str | None,
@@ -653,6 +664,8 @@ async def _run_pipeline_impl(
             parallel_docs=parallel_docs,
             tabular_extensions=_effective_tabular_extensions,
             tabular_delimiter=tabular_delimiter,
+            tabular_header_row=tabular_header_row,
+            tabular_header_rows=tabular_header_rows,
             tenant_id=tenant_id,
             created_by_user_id=created_by_user_id,
             job_id=job_id,
@@ -1021,7 +1034,7 @@ def _document_status(result: UnitResult) -> tuple[str, str | None]:
 
 
 def _log_omissions(result: PipelineResult) -> None:
-    """One closing warning per document converted only in part (best-effort mode)."""
+    """One closing warning per document ingested only in part (best-effort mode or counted losses)."""
     for doc in result.documents_with_omissions:
         parts = []
         if doc.missing_page_ranges:
@@ -1030,8 +1043,10 @@ def _log_omissions(result: PipelineResult) -> None:
             parts.append(f"time ranges (ms) {doc.missing_segments}")
         if doc.missing_images:
             parts.append(f"images (page, image) {doc.missing_images}")
+        if doc.losses:
+            parts.append(f"losses {doc.losses}")
         logger.warning(
-            "%s was ingested without some parts that failed (best_effort): %s. "
+            "%s was ingested without some parts (best_effort failures or counted losses): %s. "
             "See PipelineResult.documents_with_omissions.",
             doc.document_name,
             "; ".join(parts),
@@ -1305,7 +1320,7 @@ async def _process_document_unit(
                 intermediate_doc = written[0][2]
                 del written  # only intermediate_doc is needed from here on
                 stage_results["preprocess"] = DocumentResult(
-                    unit.document_name_hint, 1, 0, [], **intermediate_doc.omissions()
+                    unit.document_name_hint, 1, 0, [], **intermediate_doc.result_fields()
                 )
                 _complete_stage(stage_results["preprocess"])
 

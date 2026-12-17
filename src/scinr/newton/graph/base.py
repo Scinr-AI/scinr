@@ -308,6 +308,7 @@ class AnnotationOps(ABC):
         document_name: str,
         *,
         catalog_tenants: Mapping[str, str],
+        decision_properties: Mapping[str, Any] | None = None,
     ) -> None:
         """Write one automatic annotation (autocommit: each statement commits on its own).
 
@@ -316,6 +317,8 @@ class AnnotationOps(ABC):
 
         Args:
             full_node_id: Composite StructureNode id (carries the stored tenant).
+            decision_properties: Extra properties of the ``ModelDecision`` node (the tabular
+                pipeline stores the column mapping there); values are JSON-compatible.
             catalog_tenants: Class name -> tenant of its catalog node (``'__global__'`` or a
                 tenant), for the primary and the complementary models of *decision*. A name
                 that is missing is global. It is the catalog tenant, not the data tenant: a

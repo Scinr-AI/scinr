@@ -13,6 +13,7 @@ from pathlib import Path
 
 from scinr.newton.config import get_config
 from scinr.newton.graph import get_graph_store
+from scinr.newton.losses import LossCounter
 from scinr.newton.progress import _NULL_EMITTER, _ProgressEmitter
 from scinr.newton.results import DocumentResult, StageResult
 from scinr.newton.tabular.agent import decide_content_type
@@ -69,6 +70,8 @@ async def run_tabular_pipeline(
     parallel_docs: int = 1,
     tabular_extensions: set | None = None,
     tabular_delimiter: str | None = None,
+    tabular_header_row: int | None = None,
+    tabular_header_rows: int | None = None,
     tenant_id: str | None = None,
     created_by_user_id: str | None = None,
     job_id: str | None = None,
@@ -114,8 +117,14 @@ async def run_tabular_pipeline(
         Set of file extensions to treat as tabular. Defaults to
         {'.csv', '.xlsx', '.xls'} when None.
     tabular_delimiter:
-        Field delimiter for CSV files. When None, uses the default
-        delimiter of the tabular agent.
+        Field delimiter for CSV files. When None, it is detected from the file.
+    tabular_header_row:
+        1-based row of the file (line of a CSV, row of an XLSX sheet) where the header starts;
+        the rows above it are kept as the table's preamble. When None, it is detected (see
+        ``tabular.reader``). Applies to every sheet of an XLSX.
+    tabular_header_rows:
+        How many rows make up the header (their cells are joined with `` / ``). When None, 1,
+        or 2 for an XLSX whose top header row has merged cells above a second row.
     tenant_id:
         Tenant owning every document this pipeline creates (``None`` = public).
         Part of the :Document identity: versions are resolved within this
@@ -292,7 +301,14 @@ async def run_tabular_pipeline(
                     skip_reason: str | None = None
                     scans: list[SheetScan] = []
                     try:
-                        scans = await asyncio.to_thread(scan_tabular_file, f, tabular_delimiter)
+                        scans = await asyncio.to_thread(
+                            scan_tabular_file,
+                            f,
+                            tabular_delimiter,
+                            None,
+                            tabular_header_row,
+                            tabular_header_rows,
+                        )
                     except Exception as scan_exc:
                         skip_reason = f"unreadable tabular file: {scan_exc}"
                     else:
@@ -347,6 +363,8 @@ async def run_tabular_pipeline(
                         job_id=job_id,
                         delimiter=tabular_delimiter,
                         scans=scans,
+                        header_row=tabular_header_row,
+                        header_rows=tabular_header_rows,
                     )
                 except Exception as exc:
                     logger.exception(
@@ -414,6 +432,7 @@ async def run_tabular_pipeline(
                     nodes_processed=tables,
                     nodes_failed=nodes_failed,
                     errors=errors,
+                    losses=LossCounter(final_state.get("losses")).as_dict(),
                 )
 
         tasks = [

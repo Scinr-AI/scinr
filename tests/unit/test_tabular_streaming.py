@@ -188,7 +188,11 @@ class TestIterSheetBatches:
         p.write_text("a,b,c\n1\n1,2,3,4,5\n\n7,8,9\n", encoding="utf-8")
 
         assert _flatten(iter_sheet_batches(p, "ragged")) == read_csv(p)[0]["all_rows"]
-        assert read_csv(p)[0]["all_rows"] == [["1", "", ""], ["1", "2", "3"], ["7", "8", "9"]]
+        assert read_csv(p)[0]["all_rows"] == [
+            ["1", "", "", "", ""],
+            ["1", "2", "3", "4", "5"],
+            ["7", "8", "9", "", ""],
+        ]
 
     def test_xlsx_sheets_stream_the_same_rows_as_read_tabular_file(self, tmp_path):
         p = _make_xlsx(tmp_path / "book.xlsx")
@@ -296,7 +300,7 @@ class TestWriteTabularDelimiter:
 
         seen: list = []
 
-        def fake_iter(path, sheet_name, batch_size=500, delimiter=None):
+        def fake_iter(path, sheet_name, batch_size=500, delimiter=None, **kwargs):
             seen.append(delimiter)
             return iter(())
 

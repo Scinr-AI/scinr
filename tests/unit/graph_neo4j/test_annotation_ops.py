@@ -668,6 +668,26 @@ class TestWriteAnnotation:
         assert decision_params["node_id"] == "t::d::1::n"
         assert decision_params["matched_model_class"] == "Product"
 
+    async def test_decision_properties_are_set_on_the_model_decision(self, monkeypatch):
+        driver = _use(monkeypatch, lambda q, p: _Result(single={"cnt": 1, "tenant_id": "acme"}))
+        properties = {"column_mapping": '{"a": []}', "unmapped_columns": ["a"]}
+
+        await _annotation_ops().write_annotation(
+            "t::d::1::n", _decision(), "d", catalog_tenants={}, decision_properties=properties
+        )
+
+        query, params = next((q, p) for q, p in driver.calls if "CREATE (md:ModelDecision" in q)
+        assert "SET md += $decision_properties" in query
+        assert params["decision_properties"] == properties
+
+    async def test_without_decision_properties_nothing_extra_is_set(self, monkeypatch):
+        driver = _use(monkeypatch, lambda q, p: _Result(single={"cnt": 1, "tenant_id": "acme"}))
+
+        await _annotation_ops().write_annotation("t::d::1::n", _decision(), "d", catalog_tenants={})
+
+        params = next(p for q, p in driver.calls if "CREATE (md:ModelDecision" in q)
+        assert params["decision_properties"] == {}
+
     async def test_unmatched_decision_writes_the_proposed_model(self, monkeypatch):
         driver = _use(monkeypatch, lambda q, p: _Result(single={"cnt": 1, "tenant_id": "acme"}))
         decision = _decision(

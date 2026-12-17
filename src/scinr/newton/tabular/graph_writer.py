@@ -18,6 +18,7 @@ concurrent tasks per sheet.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterable
@@ -35,19 +36,19 @@ from scinr.newton.graph import get_graph_store
 from scinr.newton.graph.sinks import link_raw_column_values, replace_raw_extraction_results
 from scinr.newton.graph.types import RawColumnLink, RawExtractionRow, RowData, TableNode
 from scinr.newton.ingest.nodes import make_structure_node_id
+from scinr.newton.losses import UNMAPPED_COLUMNS, LossCounter, collecting
 from scinr.newton.tabular.normalization.detector import (
     get_normalization_specs,
     instance_has_normalizable_fields,
 )
 from scinr.newton.tabular.normalization.models import NormalizationEntry
-from scinr.newton.tabular.reader import row_to_markdown
+from scinr.newton.tabular.reader import preamble_text, row_to_markdown
 from scinr.newton.tabular.rows import (
     _ROW_BATCH_SIZE,
     RowBatchFactory,
     RowSchema,
     _build_normalization_dedup_map,
     _build_row_dict,
-    _instantiate_composite_from_row,
     _instantiate_composite_plain,
     _instantiate_composite_with_normalization,
     _sanitize_rel_type,
@@ -76,11 +77,17 @@ class SheetWriteOutcome:
     ``write_tabular_subgraph`` fills it (``outcome=``) while it writes; the caller reads it
     afterwards. A row counts once in ``rows_failed`` however many of its columns failed;
     ``columns_failed`` counts the raw-path columns that were not written.
+
+    ``losses`` accumulates what the write could not keep without failing a row (normalization
+    keys without an answer, submodels stored as text...; see ``scinr.newton.losses``). The
+    normalization engine, the row helpers and (through ``losses.collecting``) the graph mapper
+    increment it.
     """
 
     rows_failed: int = 0
     columns_failed: int = 0
     error_types: Counter[str] = field(default_factory=Counter)
+    losses: LossCounter = field(default_factory=LossCounter)
 
     def row_failed(self, error_type: str) -> None:
         self.rows_failed += 1
@@ -89,6 +96,41 @@ class SheetWriteOutcome:
     def column_failed(self, error_type: str) -> None:
         self.columns_failed += 1
         self.error_types[error_type] += 1
+
+
+def _unmapped_columns(headers: list[str], mapping: ColumnMapping) -> list[str]:
+    """Headers that no model field takes: only ``__extra__`` / low-confidence entries, or none.
+
+    Same rule as the row router (``rows._route_row_values``): those columns do not reach the
+    model, only the row description.
+    """
+    used = {
+        m.column_name
+        for m in mapping.mappings
+        if m.model_field_name != "__extra__" and m.confidence != "low"
+    }
+    return [h for h in headers if h not in used]
+
+
+def _column_mapping_properties(mapping: ColumnMapping, unmapped: list[str]) -> dict[str, Any]:
+    """``ModelDecision`` properties that record the column -> field assignment.
+
+    ``column_mapping`` is JSON ``{column: [{field, target_model, confidence}]}``;
+    ``unmapped_columns`` the columns that no model field takes.
+    """
+    by_column: dict[str, list[dict[str, str]]] = {}
+    for m in mapping.mappings:
+        by_column.setdefault(m.column_name, []).append(
+            {
+                "field": m.model_field_name,
+                "target_model": m.target_model,
+                "confidence": m.confidence,
+            }
+        )
+    return {
+        "column_mapping": json.dumps(by_column, ensure_ascii=False),
+        "unmapped_columns": unmapped,
+    }
 
 
 async def write_tabular_subgraph(
@@ -106,6 +148,7 @@ async def write_tabular_subgraph(
     *,
     tenant_id: str,
     outcome: SheetWriteOutcome | None = None,
+    tried_themes: list[str] | None = None,
 ) -> str:
     """Write the complete Table + Row subgraph for one sheet.
 
@@ -124,6 +167,8 @@ async def write_tabular_subgraph(
         "pharmaceutical_quality"). Written to the Table node and all Row nodes
         as the ``theme`` property. Defaults to "default".
     sheet_page_id : Document-store page_id for this sheet, or "" when no storage backend.
+    tried_themes : The themes whose models the decision was offered, in order (the last is
+        *theme*); stored on the ``ModelDecision`` node as ``tried_themes``. ``None`` = not stored.
     outcome : Filled with the rows and columns that could not be written (a failed row
         is logged and the sheet goes on, so the return value alone does not tell).
         ``None`` = not reported.
@@ -153,6 +198,8 @@ async def write_tabular_subgraph(
     headers = sheet["headers"]
     if outcome is None:
         outcome = SheetWriteOutcome()
+    # What the reader could not keep of the sheet (preamble rows, ragged rows, formulas...).
+    outcome.losses.merge(sheet.get("losses"))
 
     # Step 2: delete existing subgraph if update_mode
     if update_mode:
@@ -173,6 +220,8 @@ async def write_tabular_subgraph(
                 row_count=sheet["total_rows"],
                 doc_key=(tenant_id, doc_path, resolved_version),
                 page_id=sheet_page_id,
+                preamble=preamble_text(sheet.get("preamble")) or None,
+                hidden=bool(sheet.get("hidden")),
             )
         )
         logger.info("write_tabular_subgraph: Table node created: %s", table_composite_id)
@@ -180,11 +229,20 @@ async def write_tabular_subgraph(
         # Step 4: write ModelDecision on the Table (full subgraph via write_annotation)
         classes = [decision.matched_model_class] if decision.matched_model_class else []
         classes += [cm.model_class for cm in decision.complementary_models]
+        decision_properties: dict[str, Any] = {}
+        if tried_themes:
+            decision_properties["tried_themes"] = list(tried_themes)
+        if decision.matched_model_class is not None:
+            # With no model every column goes to the raw path: nothing is "unmapped" then.
+            unmapped = _unmapped_columns(headers, mapping)
+            outcome.losses.add(UNMAPPED_COLUMNS, len(unmapped))
+            decision_properties.update(_column_mapping_properties(mapping, unmapped))
         await store.annotation.write_annotation(
             table_composite_id,
             decision,
             document_name,
             catalog_tenants=catalog_tenants_for(classes),
+            decision_properties=decision_properties,
         )
 
         # Step 5: compute ModelDecision UID for linking Row nodes
@@ -371,14 +429,18 @@ def tabular_normalization_llm(cfg: Any) -> Any:
 
 
 async def normalize_unique_keys(
-    dedup_map: dict[str, NormalizationEntry], cfg: Any, llm: Any
+    dedup_map: dict[str, NormalizationEntry],
+    cfg: Any,
+    llm: Any,
+    losses: LossCounter | None = None,
 ) -> NormalizationEngine:
     """Normalize the unique keys of *dedup_map* with *llm*; the results land in ``result_cache``.
 
-    The keys are grouped by target type (the LLM needs homogeneous batches) and sent in
-    batches of ``cfg.normalization_batch_size``, each under the global ``get_llm_semaphore()``,
-    with at most ``cfg.llm_concurrency`` batch tasks alive. A batch that fails leaves its keys
-    out of the cache (``process_key_batch`` logs it).
+    The keys are grouped by target type and list-ness (the LLM needs homogeneous batches) and
+    sent in batches of ``cfg.normalization_batch_size``, each under the global
+    ``get_llm_semaphore()``, with at most ``cfg.llm_concurrency`` batch tasks alive. A key
+    that gets no answer (after the one-by-one retry) stays out of the cache and is counted in
+    *losses* (``normalization_unanswered``).
     """
     from scinr.newton.tabular.normalization.engine import NormalizationEngine
 
@@ -386,19 +448,18 @@ async def normalize_unique_keys(
     engine = NormalizationEngine(
         llm=llm,
         batch_size=cfg.normalization_batch_size,
+        losses=losses,
     )
 
-    # Group unique keys by target_type (LLM needs homogeneous batches)
-    keys_by_type: dict[str, list[NormalizationEntry]] = {}
+    # Group unique keys by (target_type, is_list): the LLM needs homogeneous batches
+    keys_by_type: dict[tuple[type, bool], list[NormalizationEntry]] = {}
     for entry in dedup_map.values():
-        type_key = entry.target_type.__name__
-        if type_key not in keys_by_type:
-            keys_by_type[type_key] = []
-        keys_by_type[type_key].append(entry)
+        keys_by_type.setdefault((entry.target_type, entry.is_list), []).append(entry)
 
     # Collect all key batches (lists of references to entries already in dedup_map)
     all_key_batches: list[tuple[list[NormalizationEntry], str]] = []
-    for type_name, type_entries in keys_by_type.items():
+    for (target_type, is_list), type_entries in keys_by_type.items():
+        type_name = f"{target_type.__name__}[]" if is_list else target_type.__name__
         for key_batch_start in range(0, len(type_entries), cfg.normalization_batch_size):
             key_batch = type_entries[
                 key_batch_start : key_batch_start + cfg.normalization_batch_size
@@ -465,6 +526,8 @@ async def _write_tabular_with_normalization(
     """
     cfg = get_config()
     norm_llm = tabular_normalization_llm(cfg)
+    if outcome is None:
+        outcome = SheetWriteOutcome()
 
     standard_write_kwargs = dict(
         sink=sink,
@@ -516,7 +579,7 @@ async def _write_tabular_with_normalization(
         return await _write_rows_in_batches(**standard_write_kwargs)
 
     # Normalize the unique keys (results land in engine.result_cache)
-    engine = await normalize_unique_keys(dedup_map, cfg, norm_llm)
+    engine = await normalize_unique_keys(dedup_map, cfg, norm_llm, losses=outcome.losses)
 
     # Pass C: stream the rows again, apply the cached normalization and write.
     # Each row's keys are recomputed with the SAME function used in pass B, so
@@ -647,90 +710,48 @@ async def _write_row_batch(
                 appearance_order=idx + 1,
                 info_uid=make_uid(row_composite_id, "row_data"),
                 description=row_to_markdown(headers, row_values),
+                source_row=getattr(row_values, "source_row", None),
             )
         )
 
     # One transaction: create Row nodes + InfoUnits + HAS_MODEL_DECISION links
     await sink.write_row_batch(table_composite_id, rows_data, decision_uid, theme, sheet_page_id)
 
-    # ── Phase 1 + 2: Use pre-built composites or instantiate inline ────────────
+    # ── Phase 1: Use pre-built composites, or instantiate them without normalization ──────
+    # (normalization-first rows arrive pre-built; this path has no normalizable value:
+    # ``uses_tabular_normalization`` sends every sheet that has one to the other path.)
     if composite_results is None:
-        # Standard path: instantiate + normalize inline (same as before)
-        composite_results: list[tuple[int, list[str], BaseModel | None, str]] = []
-
-        async def _instantiate_row(
-            i: int, row_values: list[str]
-        ) -> tuple[int, list[str], BaseModel | None, str]:
+        composite_results = []
+        for i, row_values in enumerate(rows_batch):
             row_index = batch_start_index + i
-            row_composite_id = f"{table_composite_id}/row_{row_index + 1}"
-            row_dict = _build_row_dict(headers, row_values)
-            extraction_uid = make_uid(
-                "tabular_extraction",
-                row_composite_id,
-                decision.matched_model_class or "raw",
-            )
-
             if (
                 composite_cls is not None
                 and primary_cls is not None
                 and primary_field_name is not None
             ):
-                composite_instance = _instantiate_composite_from_row(
+                _, _, composite_instance, extraction_uid = _instantiate_composite_plain(
+                    table_composite_id=table_composite_id,
+                    row_index=row_index,
+                    headers=headers,
+                    row_values=row_values,
+                    mapping=mapping,
+                    decision=decision,
                     primary_cls=primary_cls,
                     composite_cls=composite_cls,
                     primary_field_name=primary_field_name,
-                    mapping=mapping,
-                    row_dict=row_dict,
                     comp_cls_map=comp_cls_map,
+                    losses=outcome.losses,
                 )
-                return (i, row_values, composite_instance, extraction_uid)
             else:
-                return (i, row_values, None, extraction_uid)
-
-        instantiate_tasks = [
-            _instantiate_row(i, row_values) for i, row_values in enumerate(rows_batch)
-        ]
-        composite_results = await asyncio.gather(*instantiate_tasks)
-
-        # ── Phase 2: Normalization hook (inline, for standard path) ────────────
-        if primary_cls is not None:
-            from scinr.newton.tabular.normalization.engine import NormalizationEngine
-
-            cfg = get_config()
-            normalization_instances: list[tuple[type[BaseModel], BaseModel]] = []
-
-            for _i, _row_values, composite_instance, _extraction_uid in composite_results:
-                if composite_instance is not None:
-                    primary_instance = getattr(composite_instance, primary_field_name, None)
-                    if primary_instance is not None:
-                        normalization_instances.append((primary_cls, primary_instance))
-                    for class_name in comp_class_names:
-                        comp_cls = comp_cls_map.get(class_name)
-                        if comp_cls is None:
-                            continue
-                        snake_name = _to_snake_case(class_name)
-                        comp_instance = getattr(composite_instance, snake_name, None)
-                        if comp_instance is not None:
-                            normalization_instances.append((comp_cls, comp_instance))
-
-            if normalization_instances and cfg.normalization_enabled:
-                norm_llm = cfg.normalization_llm or cfg.llm
-                if norm_llm is None:
-                    raise ConfigurationError(
-                        "Tabular normalization requires an LLM, but none is configured. "
-                        "Pass llm=... to configure() or set MODEL_ID."
-                    )
-                engine = NormalizationEngine(
-                    llm=norm_llm,
-                    batch_size=cfg.normalization_batch_size,
+                composite_instance = None
+                extraction_uid = make_uid(
+                    "tabular_extraction",
+                    f"{table_composite_id}/row_{row_index + 1}",
+                    decision.matched_model_class or "raw",
                 )
-                try:
-                    normalized = await engine.normalize_instances(normalization_instances)
-                    logger.debug("tabular: normalized %d instances", len(normalized))
-                except Exception as _exc:
-                    logger.error("tabular: normalization batch failed: %s", _exc, exc_info=True)
+            composite_results.append((i, row_values, composite_instance, extraction_uid))
 
-    # ── Phase 3: Write to the graph ───────────────────────────────────────────
+    # ── Phase 2: Write to the graph ───────────────────────────────────────────
     # Rows with a model are written one by one (in parallel); the rows without one go to the
     # sink together, as one batch.
     sem = asyncio.Semaphore(get_config().tabular_row_writers)
@@ -771,7 +792,9 @@ async def _write_row_batch(
                 (row_composite_id, _build_row_dict(headers, row_values), extraction_uid)
             )
 
-    await asyncio.gather(*model_writes, _write_raw_rows(sink, raw_rows, document_name, outcome))
+    # The graph mapper counts, through the collector, the submodels it has to store as text.
+    with collecting(outcome.losses):
+        await asyncio.gather(*model_writes, _write_raw_rows(sink, raw_rows, document_name, outcome))
 
 
 async def _write_raw_rows(

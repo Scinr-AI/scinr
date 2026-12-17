@@ -72,8 +72,10 @@ from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 
+from scinr.newton.entity_extraction.model_resolver import _extract_model_classes
 from scinr.newton.graph import get_graph_store
 from scinr.newton.graph.types import Provenance, RawProvenance
+from scinr.newton.losses import SUBMODELS_STRINGIFIED, LossCounter, collecting, record_loss
 from scinr.newton.utils.tenancy import require_stored_tenant
 from scinr.newton.utils.uid import make_instance_uid as _make_instance_uid
 from scinr.newton.utils.uid import make_uid as _make_uid
@@ -163,6 +165,16 @@ def _stringify_if_dict(value: Any) -> Any:
     if isinstance(value, dict):
         return "; ".join(f"{k}: {v}" for k, v in value.items())
     return value
+
+
+def _count_stringified_submodel(field_info: Any) -> None:
+    """Count (``submodels_stringified``) a ``dict`` stored as text in a field that declares a submodel.
+
+    That ``dict`` is a submodel nobody converted; the tabular write collects the count
+    (``losses.collecting``), any other caller ignores it.
+    """
+    if _extract_model_classes(getattr(field_info, "annotation", None)):
+        record_loss(SUBMODELS_STRINGIFIED)
 
 
 def _get_instance_key_fields(instance: BaseModel) -> dict[str, str] | None:
@@ -406,6 +418,7 @@ async def _write_model_fields(
                         await sink.link_reference(parent_label, parent_uid, le_uid, field_name, i)
                         entity_nodes[item_path] = le_uid
                     if isinstance(item, dict):
+                        _count_stringified_submodel(field_info)
                         log.warning(
                             "_write_model_fields: flattening unexpected dict item at "
                             "field_path=%r to a string (Neo4j cannot store nested Maps)",
@@ -429,6 +442,7 @@ async def _write_model_fields(
         if isinstance(value, (str, int, float, bool)):
             scalar_props[field_name] = value
         elif isinstance(value, dict):
+            _count_stringified_submodel(field_info)
             log.warning(
                 "_write_model_fields: flattening unexpected dict value at "
                 "field_path=%r to a string (Neo4j cannot store nested Maps)",

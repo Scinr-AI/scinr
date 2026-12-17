@@ -60,6 +60,8 @@ ER = t.extraction_results
 _ENTITIES_PER_STATEMENT = 500
 
 #: Columns a Row re-merge sets (``SET r.node_id = …, …`` of Cypher, plus its document).
+#: ``props`` is one of them: ``source_row`` lives there and a re-merge must refresh it (only
+#: this sink creates Row nodes, so nothing else is in their ``props``).
 _ROW_SET = (
     "node_id",
     "role",
@@ -70,6 +72,7 @@ _ROW_SET = (
     "tenant_id",
     "created_by_user_id",
     "job_id",
+    "props",
     "_document_key",
 )
 #: Columns an InfoUnit re-merge sets.
@@ -126,6 +129,8 @@ class SqlTabularSink:
                 "theme": table.theme,
                 "column_count": table.col_count,
                 "row_count": table.row_count,
+                "preamble": table.preamble,
+                "hidden": True if table.hidden else None,
                 "source_page_ids": _pages(table.page_id),
                 "tenant_id": doc.tenant_id,
                 "created_by_user_id": doc.created_by_user_id,
@@ -184,7 +189,7 @@ class SqlTabularSink:
                     "tenant_id": prov.tenant_id,
                     "created_by_user_id": prov.created_by_user_id,
                     "job_id": prov.job_id,
-                    "props": {},
+                    "props": {} if row.source_row is None else {"source_row": row.source_row},
                     "_document_key": document_key,
                 }
                 for row in rows

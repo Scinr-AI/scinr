@@ -193,6 +193,8 @@ class TableNode:
     row_count: int
     doc_key: tuple[str, str, int]
     page_id: str
+    preamble: str | None = None  # the rows above the header, one per line; ``None`` when none
+    hidden: bool = False  # XLSX: the sheet is hidden
 
 
 @dataclass(frozen=True)
@@ -205,6 +207,7 @@ class RowData:
     appearance_order: int
     info_uid: str
     description: str
+    source_row: int | None = None  # line (CSV) / row (XLSX) of the file; ``None`` when unknown
 
 
 @dataclass(frozen=True)
