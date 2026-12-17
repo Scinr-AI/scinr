@@ -18,6 +18,8 @@ from scinr.newton.spec.dry_run import (
     dry_run_extraction,
 )
 
+pytestmark = pytest.mark.usefixtures("legacy_converters")
+
 NEO = {"neo4j_user": "neo4j", "neo4j_password": "pw"}
 
 

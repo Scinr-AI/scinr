@@ -16,6 +16,8 @@ from scinr.newton.pipeline import _DEFAULT_TABULAR_EXTENSIONS
 from scinr.newton.pipeline_units import _discover_raw_inputs
 from scinr.newton.utils.naming import tabular_doc_path
 
+pytestmark = pytest.mark.usefixtures("legacy_converters")
+
 
 def _folder(tmp_path):
     (tmp_path / "informe.pdf").write_bytes(b"%PDF-1.4\n")

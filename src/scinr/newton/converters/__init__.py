@@ -1,7 +1,7 @@
 """
 converters — Multi-format document converter for scinr-ingest.
 
-Converts PDF, DOCX, XLSX, CSV, PPTX, HTML, TXT/MD, and API data
+Converts PDF, DOCX, XLSX, CSV, image, audio and video files
 to the intermediate JSON format consumed by the scinr-ingest Stage 1 pipeline.
 
 Intermediate format

@@ -37,6 +37,8 @@ from scinr.newton.storage.models import ConvertedPageRecord  # noqa: E402
 from scinr.newton.storage.mongodb.pages import MongoDBPageRepository  # noqa: E402
 from scinr.newton.storage.null import NullPageRepository  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("legacy_converters")
+
 # ---------------------------------------------------------------------------
 # Models
 # ---------------------------------------------------------------------------

@@ -12,8 +12,13 @@ import pytest
 import scinr.newton.converters.registry as registry_module
 
 # Import directly from submodules — NOT from scinr.newton (top-level)
-from scinr.newton.converters.base import BaseConverter, IntermediateDocument
+from scinr.newton.converters.base import (
+    BaseConverter,
+    IntermediateDocument,
+    UnsupportedFormatError,
+)
 from scinr.newton.converters.registry import (
+    DisabledFormatError,
     apply_converter_overrides,
     get_converter,
     list_supported_extensions,
@@ -157,5 +162,44 @@ class TestListSupportedExtensions:
     def test_list_supported_extensions_includes_common_formats(self):
         """Common formats are in the supported extensions list."""
         exts = list_supported_extensions()
-        for expected in ("docx", "pdf", "txt", "html"):
+        for expected in ("docx", "pdf", "csv", "xlsx", "png", "mp3", "mp4"):
             assert expected in exts, f"Expected '{expected}' in supported extensions"
+
+    def test_list_supported_extensions_excludes_disabled_formats(self):
+        exts = list_supported_extensions()
+        for blocked in ("html", "htm", "pptx", "txt", "md"):
+            assert blocked not in exts
+
+
+class TestDisabledFormats:
+    @pytest.mark.parametrize("ext", ["html", "htm", "pptx", "txt", "md", "HTML", "TXT"])
+    def test_disabled_extension_raises_with_the_version_message(self, ext):
+        with pytest.raises(DisabledFormatError, match="not supported in scinr 0.8.0") as exc:
+            get_converter(Path(f"file.{ext}"))
+        assert isinstance(exc.value, UnsupportedFormatError)
+
+    def test_unknown_extension_keeps_its_own_message(self):
+        with pytest.raises(UnsupportedFormatError, match="No converter registered") as exc:
+            get_converter(Path("file.xyz"))
+        assert not isinstance(exc.value, DisabledFormatError)
+
+    @pytest.mark.parametrize("ext", ["pdf", "docx", "csv", "xlsx"])
+    def test_supported_extensions_still_resolve(self, ext):
+        assert get_converter(Path(f"file.{ext}")) is not None
+
+    def test_an_override_can_enable_a_disabled_extension(self):
+        class _Custom(BaseConverter):
+            supported_extensions = ["txt"]
+
+            def convert(self, source):  # pragma: no cover
+                raise NotImplementedError
+
+        apply_converter_overrides({"txt": _Custom})
+        assert isinstance(get_converter(Path("a.txt")), _Custom)
+
+    def test_convert_api_is_disabled(self, tmp_path):
+        from scinr.newton.converters.main import convert_api
+
+        for api_type in ("json", "xml"):
+            with pytest.raises(DisabledFormatError, match="not supported in scinr 0.8.0"):
+                convert_api(tmp_path / "c.yaml", "https://x", tmp_path, {}, api_type=api_type)

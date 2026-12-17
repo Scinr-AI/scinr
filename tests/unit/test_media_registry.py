@@ -20,6 +20,8 @@ from scinr.newton.converters.video import VideoConverter
 from scinr.newton.pipeline_units import _discover_raw_inputs
 from scinr.newton.stages.preprocess import run_preprocess
 
+pytestmark = pytest.mark.usefixtures("legacy_converters")
+
 _NEO = {"neo4j_user": "neo4j", "neo4j_password": "pw", "neo4j_database": "neo4j"}
 
 

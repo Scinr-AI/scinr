@@ -52,6 +52,8 @@ from scinr.newton.results import DocumentResult, PipelineResult, StageResult
 from scinr.newton.stages import run_preprocess
 from scinr.newton.utils.document_resolver import LeafDocument
 
+pytestmark = pytest.mark.usefixtures("legacy_converters")
+
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

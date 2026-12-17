@@ -4,6 +4,30 @@ converters/base.py — Core dataclasses and abstract base converter.
 Defines the intermediate document format that all converters produce,
 and the BaseConverter abstract class that all format-specific converters
 must implement.
+
+Source-label vocabulary
+-----------------------
+A converter does not decide what is relevant: it writes everything the file
+holds into the page Markdown and labels where each piece comes from. The
+prompts (and the ontology) decide what to ignore. The labels are shared by
+all converters:
+
+==========================================  ==================================
+Label                                       Use
+==========================================  ==================================
+``<page-header>...</page-header>``          Page header (``variant="first"`` /
+``<page-footer>...</page-footer>``          ``"even"`` for the other variants)
+``[^n]`` and ``[^n]: text``                 Footnote / endnote; the definition
+                                            goes at the end of the page
+``<comment author="...">...</comment>``     Comment, next to the commented text
+``~~...~~``                                 Text deleted under track changes
+``<textbox>...</textbox>``                  Text box, at its anchor position
+``<hidden>...</hidden>``                    Hidden text
+``<image index="N" alt="..."/>``            Image not described by vision
+                                            (the document's alt text, if any)
+==========================================  ==================================
+
+``[[...]]`` is reserved for the paragraph anchors: no label may use it.
 """
 
 from __future__ import annotations
@@ -22,6 +46,49 @@ from scinr.newton.models.file_metadata import FileMetadata
 from scinr.newton.models.transcript import TranscriptCue
 
 logger = logging.getLogger(__name__)
+
+# Source-label vocabulary (see the module docstring). Tag names; converters
+# build the markup with the helpers below.
+TAG_PAGE_HEADER = "page-header"
+TAG_PAGE_FOOTER = "page-footer"
+TAG_COMMENT = "comment"
+TAG_TEXTBOX = "textbox"
+TAG_HIDDEN = "hidden"
+TAG_IMAGE = "image"
+STRIKE_MARK = "~~"
+
+
+def footnote_ref(label: int | str) -> str:
+    """Inline reference to a footnote: ``[^3]``."""
+    return f"[^{label}]"
+
+
+def footnote_definition(label: int | str, text: str) -> str:
+    """Definition line of a footnote, placed at the end of the page: ``[^3]: text``."""
+    return f"[^{label}]: {text}"
+
+
+def wrap_tag(tag: str, text: str, **attrs: str) -> str:
+    """``<tag a="v">text</tag>`` with the attribute values escaped."""
+    attributes = "".join(f' {name}="{_escape_attr(value)}"' for name, value in attrs.items())
+    return f"<{tag}{attributes}>{text}</{tag}>"
+
+
+def image_tag(index: int, alt: str = "") -> str:
+    """``<image index="N" alt="..."/>``: an image that vision did not describe."""
+    alt_attr = f' alt="{_escape_attr(alt)}"' if alt else ""
+    return f'<{TAG_IMAGE} index="{index}"{alt_attr}/>'
+
+
+def _escape_attr(value: str) -> str:
+    return (
+        str(value)
+        .replace("&", "&amp;")
+        .replace('"', "&quot;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+        .replace("\n", " ")
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -186,6 +253,10 @@ class IntermediateDocument(BaseModel):
     missing_images: list[tuple[int, int]] | None = None
     # Imágenes (page_index, image_index) que no pudieron describirse y se
     # omitieron en best_effort. None cuando no se omitió ninguna.
+    losses: dict[str, int] | None = None
+    # Contadores de lo que el conversor no pudo representar o representó por
+    # la rama genérica (p. ej. ``docx_unknown_elements``). None cuando no hay
+    # nada que contar. Se vuelcan a ``DocumentResult.losses``.
 
     def omissions(self) -> dict[str, list[tuple[int, int]]]:
         """The non-empty ``missing_*`` fields, by name (empty when nothing was skipped)."""
@@ -195,6 +266,13 @@ class IntermediateDocument(BaseModel):
             "missing_images": self.missing_images,
         }
         return {name: list(value) for name, value in fields.items() if value}
+
+    def result_fields(self) -> dict[str, Any]:
+        """Keyword arguments for the preprocess ``DocumentResult``: ``omissions()`` plus ``losses``."""
+        fields: dict[str, Any] = dict(self.omissions())
+        if self.losses:
+            fields["losses"] = dict(self.losses)
+        return fields
 
     def to_json(self, indent: int = 2) -> str:
         """Serialise to JSON string.

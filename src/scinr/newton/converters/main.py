@@ -1,7 +1,7 @@
 """
 converters/main.py — Conversion API of the converters module.
 
-Converts source files and API responses to the intermediate JSON format
+Converts source files to the intermediate JSON format
 consumed by the extraction stage. ``run_preprocess()`` and ``run_pipeline()``
 call these functions; they can also be called directly.
 
@@ -15,21 +15,13 @@ Convert a single file::
 
     output_path = await convert_single_file(Path("files/report.pdf"), Path("data/json/"))
 
-Fetch from a JSON or XML/SOAP API::
-
-    output_path = convert_api(
-        config_path=Path("files/api_config.yaml"),
-        url="https://api.example.com/records",
-        output_dir=Path("data/json/"),
-        headers={"Authorization": "Bearer token"},
-        api_type="json",  # or "xml"
-    )
+``convert_api()`` (JSON and XML/SOAP sources) is disabled in this version and
+always raises ``DisabledFormatError``.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import mimetypes
 from pathlib import Path
@@ -38,8 +30,6 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from scinr.newton.storage.base import PageRepository, RawFileRepository
 
-from scinr.newton.converters.api_json import ApiJsonConverter
-from scinr.newton.converters.api_xml import ApiXmlConverter
 from scinr.newton.converters.base import (
     BaseConverter,
     ConversionError,
@@ -48,9 +38,12 @@ from scinr.newton.converters.base import (
     UnsupportedFormatError,
 )
 from scinr.newton.converters.image_store import ImageSink, discard_stored, image_sink
-from scinr.newton.converters.registry import get_converter
+from scinr.newton.converters.registry import (
+    DISABLED_FORMAT_MESSAGE,
+    DisabledFormatError,
+    get_converter,
+)
 from scinr.newton.utils.naming import source_document_name
-from scinr.newton.utils.redaction import redact_uri
 
 # ---------------------------------------------------------------------------
 # Module logger
@@ -172,45 +165,6 @@ async def _store_page(
         job_id=job_id,
         **time_range,
     )
-
-
-def _load_document_name(config_path: Path) -> str:
-    """Read the ``document_name`` field from a YAML or JSON config file.
-
-    Parameters
-    ----------
-    config_path:
-        Path to a ``.yaml``, ``.yml``, or ``.json`` config file.
-
-    Returns
-    -------
-    str
-        Value of the ``document_name`` key.
-
-    Raises
-    ------
-    KeyError
-        If the ``document_name`` key is absent from the config.
-    ValueError
-        If the file extension is not supported.
-    """
-    suffix = config_path.suffix.lower()
-    raw_text = config_path.read_text(encoding="utf-8")
-
-    if suffix in {".yaml", ".yml"}:
-        import yaml  # type: ignore[import-untyped]
-
-        data = yaml.safe_load(raw_text)
-    elif suffix == ".json":
-        data = json.loads(raw_text)
-    else:
-        raise ValueError(
-            f"Unsupported config file extension '{suffix}'. Use .yaml, .yml, or .json."
-        )
-
-    if "document_name" not in data:
-        raise KeyError(f"'document_name' key not found in config file: {config_path}")
-    return str(data["document_name"])
 
 
 # ---------------------------------------------------------------------------
@@ -813,64 +767,15 @@ def convert_api(
     api_type: str = "json",
     dry_run: bool = False,
 ) -> Path | None:
-    """Convert an API response to the intermediate document format.
+    """Disabled: API JSON and XML sources are not supported in this version.
 
-    Dispatches to :class:`~converters.api_json.ApiJsonConverter` or
-    :class:`~converters.api_xml.ApiXmlConverter` based on *api_type*.
-    The output file is named ``{document_name}.json`` where
-    ``document_name`` is read from the config file.
-
-    Parameters
-    ----------
-    config_path:
-        Path to the YAML or JSON converter config file.
-    url:
-        URL of the API endpoint to fetch.
-    output_dir:
-        Directory where the converted JSON file will be written.
-    headers:
-        HTTP headers to include in API requests.
-    api_type:
-        API response format: ``"json"`` (default) or ``"xml"``.
-    dry_run:
-        If ``True``, logs what would be done and returns ``None``.
-
-    Returns
-    -------
-    Path | None
-        Path of the written file, or ``None`` when *dry_run* is ``True``.
+    The converters (:class:`~converters.api_json.ApiJsonConverter` and
+    :class:`~converters.api_xml.ApiXmlConverter`) stay in the package but lose
+    information silently, so this entry point refuses to run.
 
     Raises
     ------
-    ConversionError
-        If the API request or conversion fails.
-    KeyError
-        If ``document_name`` is absent from the config file.
-    ValueError
-        If *api_type* is not ``"json"`` or ``"xml"``.
+    DisabledFormatError
+        Always.
     """
-    document_name = _load_document_name(config_path)
-    output_path = output_dir / f"{document_name}.json"
-
-    if dry_run:
-        logger.info("DRY-RUN: would fetch %s (%s) → %s", redact_uri(url), api_type, output_path)
-        return None
-
-    if api_type == "json":
-        converter = ApiJsonConverter.from_config_file(config_path, headers)
-        document = converter.convert_from_url(url)
-    elif api_type == "xml":
-        converter = ApiXmlConverter.from_config_file(config_path, headers)
-        document = converter.convert_from_url(url)
-    else:
-        raise ValueError(f"Unknown api_type {api_type!r}. Expected 'json' or 'xml'.")
-
-    output_dir.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(document.to_json(), encoding="utf-8")
-    logger.info(
-        "Written API document '%s' → %s (%d page(s))",
-        document_name,
-        output_path,
-        len(document.pages),
-    )
-    return output_path
+    raise DisabledFormatError(f"API {api_type!r} sources are {DISABLED_FORMAT_MESSAGE}.")
