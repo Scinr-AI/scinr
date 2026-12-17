@@ -212,6 +212,7 @@ class TestDocxStoresOnlyTheValidImage:
         assert not image.has_content  # released after the description
         assert not written[0][2].pages[0].images[0].has_content  # discarded, released
 
+    @pytest.mark.usefixtures("legacy_converters")
     async def test_pptx_picture_inside_a_group_is_stored(self, tmp_path, vision):
         configure(**_NEO, vision_llm=vision)
         repo = _RecordingRawRepo()

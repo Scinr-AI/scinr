@@ -117,7 +117,7 @@ async def run_preprocess(
                 document_name=doc.document_name or source_document_name(raw_path),
                 nodes_processed=1,
                 nodes_failed=0,
-                **doc.omissions(),
+                **doc.result_fields(),
             )
         )
 

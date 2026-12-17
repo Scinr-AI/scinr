@@ -14,6 +14,17 @@ from scinr.newton.converters.base import BaseConverter, UnsupportedFormatError
 
 logger = logging.getLogger(__name__)
 
+# Formats whose converters lose information silently and are therefore not
+# registered in this version. The converter classes stay in the package.
+_DISABLED_EXTENSIONS = frozenset({"html", "htm", "pptx", "txt", "md"})
+
+DISABLED_FORMAT_MESSAGE = "not supported in scinr 0.8.0; see the changelog"
+
+
+class DisabledFormatError(UnsupportedFormatError):
+    """Raised for a format whose converter is disabled in this version."""
+
+
 # Populated lazily at first access to avoid circular import issues
 # and to defer heavy imports (e.g. pptx, docx) until actually needed.
 _REGISTRY: dict[str, type[BaseConverter]] | None = None
@@ -30,23 +41,17 @@ def _build_registry() -> dict[str, type[BaseConverter]]:
     from scinr.newton.converters.audio import AudioConverter
     from scinr.newton.converters.csv import CsvConverter
     from scinr.newton.converters.docx import DocxConverter
-    from scinr.newton.converters.html import HtmlConverter
     from scinr.newton.converters.image import ImageConverter
     from scinr.newton.converters.pdf import PdfConverter
-    from scinr.newton.converters.pptx import PptxConverter
-    from scinr.newton.converters.text import TextConverter
     from scinr.newton.converters.video import VideoConverter
     from scinr.newton.converters.xlsx import XlsxConverter
 
     registry: dict[str, type[BaseConverter]] = {}
     for cls in (
-        TextConverter,
         CsvConverter,
-        HtmlConverter,
         PdfConverter,
         DocxConverter,
         XlsxConverter,
-        PptxConverter,
         ImageConverter,
         AudioConverter,
         VideoConverter,
@@ -81,11 +86,14 @@ def get_converter(path: Path) -> BaseConverter:
     Raises
     ------
     UnsupportedFormatError
-        If no converter is registered for the file's extension.
+        If no converter is registered for the file's extension
+        (``DisabledFormatError``, a subclass, if the format is disabled).
     """
     ext = path.suffix.lower().lstrip(".")
     registry = _get_registry()
     cls = registry.get(ext)
+    if cls is None and ext in _DISABLED_EXTENSIONS:
+        raise DisabledFormatError(f"Format {ext!r} is {DISABLED_FORMAT_MESSAGE}.")
     if cls is None:
         supported = sorted(registry)
         raise UnsupportedFormatError(

@@ -41,6 +41,7 @@ from scinr.newton.utils.document_resolver import LeafDocument
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.usefixtures("legacy_converters")
 def test_discover_raw_file_units_nested_two_levels(tmp_path):
     """doc_path for a nested raw file must equal
     f"{relative_parent_dir}/{stem}" — mirroring convert_one()'s
@@ -70,6 +71,7 @@ def test_discover_raw_file_units_nested_two_levels(tmp_path):
     assert nested_unit.document_name_hint == "nested_doc.txt"
 
 
+@pytest.mark.usefixtures("legacy_converters")
 def test_discover_raw_file_units_excludes_tabular_extensions(tmp_path):
     (tmp_path / "data.csv").write_text("a,b\n1,2\n", encoding="utf-8")
     (tmp_path / "doc.txt").write_text("hello", encoding="utf-8")
@@ -80,6 +82,7 @@ def test_discover_raw_file_units_excludes_tabular_extensions(tmp_path):
     assert units[0].document_name_hint == "doc.txt"
 
 
+@pytest.mark.usefixtures("legacy_converters")
 def test_discover_raw_file_units_skips_unsupported_format(tmp_path):
     (tmp_path / "unsupported.xyz").write_text("binary-ish", encoding="utf-8")
     (tmp_path / "doc.txt").write_text("hello", encoding="utf-8")
@@ -90,12 +93,27 @@ def test_discover_raw_file_units_skips_unsupported_format(tmp_path):
     assert units[0].document_name_hint == "doc.txt"
 
 
+def test_discover_raw_inputs_skips_disabled_formats_with_their_own_reason(tmp_path):
+    (tmp_path / "a.pdf").write_bytes(b"%PDF-1.4")
+    (tmp_path / "b.html").write_text("<p>hi</p>", encoding="utf-8")
+    (tmp_path / "c.md").write_text("# hi", encoding="utf-8")
+
+    inputs = _discover_raw_inputs(str(tmp_path), tabular_extensions=None)
+
+    assert [u.document_name_hint for u in inputs.units] == ["a.pdf"]
+    assert inputs.skipped == [
+        (tmp_path / "b.html", "unsupported format in this version: .html"),
+        (tmp_path / "c.md", "unsupported format in this version: .md"),
+    ]
+
+
 def test_discover_raw_file_units_missing_root_raises(tmp_path):
     missing = tmp_path / "does-not-exist"
     with pytest.raises(FileNotFoundError):
         _discover_raw_file_units(str(missing), tabular_extensions=None)
 
 
+@pytest.mark.usefixtures("legacy_converters")
 def test_discover_raw_inputs_sorts_tabular_units_and_skipped(tmp_path):
     (tmp_path / "data.csv").write_text("a,b\n1,2\n", encoding="utf-8")
     (tmp_path / "doc.txt").write_text("hello", encoding="utf-8")
@@ -117,6 +135,7 @@ def test_discover_raw_inputs_sorts_tabular_units_and_skipped(tmp_path):
     ]
 
 
+@pytest.mark.usefixtures("legacy_converters")
 def test_discover_raw_inputs_without_tabular_extensions_has_no_tabular(tmp_path):
     (tmp_path / "doc.txt").write_text("hello", encoding="utf-8")
 
@@ -383,6 +402,7 @@ async def test_discover_units_rejects_no_source():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("legacy_converters")
 async def test_discover_units_dispatches_raw_file(tmp_path):
     (tmp_path / "doc.txt").write_text("hello", encoding="utf-8")
 

@@ -35,8 +35,15 @@ class DocumentResult:
         missing_images: Preprocess only. Images ``(page_index, image_index)`` (embedded
             images, video frames) that could not be described and were skipped in
             best-effort mode. None when nothing was skipped.
+        losses: What the ingestion could not keep of the document, as counts by
+            key (see ``scinr.newton.losses`` for the keys and how they are
+            incremented). Tabular stage: ``normalization_unanswered``,
+            ``normalization_rejected``, ``row_revalidation_failed``,
+            ``submodel_items_dropped``, ``submodels_stringified``. Preprocess:
+            ``docx_unknown_elements``, ``docx_numbering_unresolved`` (copied from
+            ``IntermediateDocument.losses``). None when nothing was lost.
 
-    A document with any of the three is ingested from the parts that were
+    A document with any of the four is ingested from the parts that were
     converted: it counts as processed, not failed. See :attr:`has_omissions`
     and :attr:`PipelineResult.documents_with_omissions`.
     """
@@ -48,11 +55,14 @@ class DocumentResult:
     missing_page_ranges: list[tuple[int, int]] | None = None
     missing_segments: list[tuple[int, int]] | None = None
     missing_images: list[tuple[int, int]] | None = None
+    losses: dict[str, int] | None = None
 
     @property
     def has_omissions(self) -> bool:
-        """True when part of the document was skipped in best-effort mode."""
-        return bool(self.missing_page_ranges or self.missing_segments or self.missing_images)
+        """True when part of the document was skipped (best-effort mode) or not kept (``losses``)."""
+        return bool(
+            self.missing_page_ranges or self.missing_segments or self.missing_images or self.losses
+        )
 
     def __post_init__(self) -> None:
         # Error strings are built from driver exceptions and returned to API
@@ -120,10 +130,12 @@ class PipelineResult:
 
     @property
     def documents_with_omissions(self) -> list[DocumentResult]:
-        """Preprocess results of the documents with parts skipped in best-effort mode."""
-        if self.preprocess is None:
-            return []
-        return [d for d in self.preprocess.documents if d.has_omissions]
+        """Preprocess and tabular results of the documents with parts skipped or lost.
+
+        Preprocess: parts skipped in best-effort mode. Tabular: counts in ``losses``.
+        """
+        stages = [s for s in (self.preprocess, self.tabular) if s is not None]
+        return [d for stage in stages for d in stage.documents if d.has_omissions]
 
 
 @dataclass

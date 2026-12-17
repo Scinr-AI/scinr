@@ -20,6 +20,8 @@ from scinr.newton.pipeline_units import _discover_raw_inputs
 from scinr.newton.stages import extraction
 from scinr.newton.utils.naming import source_doc_path, source_document_name
 
+pytestmark = pytest.mark.usefixtures("legacy_converters")
+
 
 @pytest.fixture
 def no_llm_extraction(monkeypatch):

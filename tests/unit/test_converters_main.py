@@ -15,6 +15,8 @@ import pytest
 
 from scinr.newton.converters.main import convert_folder
 
+pytestmark = pytest.mark.usefixtures("legacy_converters")
+
 # Short guard timeout: if the `parallel_docs < 1` validation is ever removed
 # or bypassed, convert_folder() would hang indefinitely on an unacquirable
 # asyncio.Semaphore(0)/negative-sized semaphore. Wrapping the call in

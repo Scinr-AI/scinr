@@ -215,7 +215,7 @@ def _discover_raw_inputs(
             ``convert_one()`` does.
     """
     from scinr.newton.converters.base import UnsupportedFormatError
-    from scinr.newton.converters.registry import get_converter
+    from scinr.newton.converters.registry import DisabledFormatError, get_converter
 
     root = Path(input_raw)
     if not root.exists():
@@ -232,6 +232,10 @@ def _discover_raw_inputs(
             continue
         try:
             get_converter(entry)
+        except DisabledFormatError:
+            logger.warning("Skipping %s: format not supported in this version", entry.name)
+            skipped.append((entry, f"unsupported format in this version: {entry.suffix.lower()}"))
+            continue
         except UnsupportedFormatError:
             logger.warning("Skipping %s: unsupported format", entry.name)
             skipped.append(

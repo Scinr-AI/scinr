@@ -36,6 +36,8 @@ from scinr.newton.converters.enrichment import EnrichmentState, enrich_pages  # 
 from scinr.newton.media.transcriber import Transcriber  # noqa: E402
 from scinr.newton.results import DocumentResult, PipelineResult, StageResult  # noqa: E402
 
+pytestmark = pytest.mark.usefixtures("legacy_converters")
+
 _NEO = {"neo4j_user": "neo4j", "neo4j_password": "pw", "neo4j_database": "neo4j"}
 
 
@@ -149,6 +151,28 @@ async def test_preprocess_result_carries_the_omissions(tmp_path, monkeypatch):
     assert doc_result.missing_segments is None
     assert doc_result.missing_images == [(0, 1)]
     assert doc_result.has_omissions
+
+
+async def test_preprocess_result_carries_the_converter_losses(tmp_path, monkeypatch):
+    from scinr.newton.losses import DOCX_NUMBERING_UNRESOLVED, DOCX_UNKNOWN_ELEMENTS
+    from scinr.newton.stages.preprocess import run_preprocess
+
+    configure(**_NEO)
+    lossy = _doc("texto", losses={DOCX_UNKNOWN_ELEMENTS: 2, DOCX_NUMBERING_UNRESOLVED: 1})
+    monkeypatch.setattr(converters_main, "get_converter", lambda path: _Fixed(lossy))
+    (tmp_path / "sop.pdf").write_bytes(b"%PDF")
+
+    result, _docs = await run_preprocess(input_raw=str(tmp_path))
+
+    (doc_result,) = result.documents
+    assert doc_result.losses == {DOCX_UNKNOWN_ELEMENTS: 2, DOCX_NUMBERING_UNRESOLVED: 1}
+    assert doc_result.missing_page_ranges is None
+    assert doc_result.has_omissions
+    assert result.success is True
+
+
+def test_result_fields_without_losses_has_no_losses_key():
+    assert "losses" not in _doc("texto").result_fields()
 
 
 def test_pipeline_result_lists_documents_with_omissions():
