@@ -15,28 +15,32 @@ generator) or `ALL SHORTEST` (Phase B by the owner's decision of 2026-12-02).
 
 | Corpus | Engine | Queries | Out of scope | Neo4j error | Denominator | Supported | % | Equal | Known difference | Different | SQL error | Timeout | Skipped |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| fuzz | postgres | 2000 | 697 | 0 | 1303 | 1298 | 99.6 | 1297 | 1 | 0 | 0 | 0 | 0 |
-| fuzz | sqlite | 2000 | 697 | 0 | 1303 | 1207 | 92.6 | 1206 | 1 | 0 | 0 | 0 | 0 |
-| guard | postgres | 1227 | 0 | 3 | 1224 | 1224 | 100.0 | 1224 | 0 | 0 | 0 | 0 | 0 |
-| guard | sqlite | 1227 | 0 | 3 | 1224 | 1224 | 100.0 | 1224 | 0 | 0 | 0 | 0 | 0 |
-| library | postgres | 1735 | 0 | 3 | 1732 | 1732 | 100.0 | 1732 | 0 | 0 | 0 | 0 | 0 |
-| library | sqlite | 1735 | 0 | 3 | 1732 | 1732 | 100.0 | 1732 | 0 | 0 | 0 | 0 | 0 |
+| fuzz | postgres | 2000 | 697 | 0 | 1303 | 1298 | 99.6 | 1297 | 0 | 1 | 0 | 0 | 0 |
+| fuzz | sqlite | 2000 | 697 | 0 | 1303 | 1207 | 92.6 | 1206 | 0 | 1 | 0 | 0 | 0 |
+| guard | postgres | 1380 | 0 | 3 | 1377 | 1375 | 99.9 | 1373 | 0 | 2 | 0 | 0 | 0 |
+| guard | sqlite | 1380 | 0 | 3 | 1377 | 1375 | 99.9 | 1373 | 0 | 2 | 0 | 0 | 0 |
+| library | postgres | 1838 | 0 | 3 | 1835 | 1834 | 99.9 | 1833 | 0 | 1 | 0 | 0 | 0 |
+| library | sqlite | 1838 | 0 | 3 | 1835 | 1834 | 99.9 | 1833 | 0 | 1 | 0 | 0 | 0 |
 
 ## Runs by verdict
 
 | Corpus | Engine | Verdicts |
 |---|---|---|
-| fuzz | postgres | equal 11615, equal_unordered 66, known_difference 1, rejected 6318 |
-| fuzz | sqlite | equal 10794, equal_unordered 68, known_difference 1, rejected 7137 |
-| guard | postgres | equal 2230, equal_count 174, equal_unordered 44, neo4j_error 6 |
-| guard | sqlite | equal 2230, equal_count 174, equal_unordered 44, neo4j_error 6 |
-| library | postgres | equal 7085, equal_count 418, equal_unordered 184, neo4j_error 9 |
-| library | sqlite | equal 7088, equal_count 418, equal_unordered 181, neo4j_error 9 |
+| fuzz | postgres | different 2, equal 11608, equal_unordered 71, known_difference 1, rejected 6318 |
+| fuzz | sqlite | different 2, equal 10788, equal_unordered 72, known_difference 1, rejected 7137 |
+| guard | postgres | different 2, equal 2512, equal_count 186, equal_unordered 50, neo4j_error 6, rejected 4 |
+| guard | sqlite | different 2, equal 2512, equal_count 186, equal_unordered 50, neo4j_error 6, rejected 4 |
+| library | postgres | different 5, equal 7529, equal_count 434, equal_unordered 201, neo4j_error 9, rejected 6 |
+| library | sqlite | different 5, equal 7532, equal_count 434, equal_unordered 198, neo4j_error 9, rejected 6 |
 
 ## Rejections by reason (queries)
 
 - fuzz / postgres: `limits` 5
 - fuzz / sqlite: `limits` 4, `unsupported` 92
+- guard / postgres: `phase_b` 2
+- guard / sqlite: `phase_b` 2
+- library / postgres: `phase_b` 1
+- library / sqlite: `phase_b` 1
 
 ## Rejected queries (first run of each, with the message)
 
@@ -78,15 +82,40 @@ generator) or `ALL SHORTEST` (Phase B by the owner's decision of 2026-12-02).
   - e.g. fuzz:679
 - fuzz / sqlite (1): unsupported: This OPTIONAL MATCH uses `s2` from an earlier clause outside its pattern; SQLite has no LATERAL joins, so an OPTIONAL MATCH can only depend on the 
   - e.g. fuzz:1409
+- guard / postgres (2): phase_b: using a value (not a node variable) as a node pattern is not supported yet (Phase B).
+  - e.g. guard:578, guard:579
+- guard / sqlite (2): phase_b: using a value (not a node variable) as a node pattern is not supported yet (Phase B).
+  - e.g. guard:578, guard:579
+- library / postgres (1): phase_b: using a value (not a node variable) as a node pattern is not supported yet (Phase B).
+  - e.g. library:542
+- library / sqlite (1): phase_b: using a value (not a node variable) as a node pattern is not supported yet (Phase B).
+  - e.g. library:542
 
 ## Known differences (accepted, progreso.md WP12)
 
-- `fuzz:1556` sqlite s7_freeze_restore: pattern comprehension (no ORDER BY) used as grouping key: list order differs; rows neo4j=24 sql=22; only neo4j: ['[["L", ["GoldenProduct", null]], ["i", 2]]', '[["L", ["GoldenProduct", null]], ["i", 2]]'] only sql: ['[["L", ["GoldenProduct", "GoldenSupplier", null, null]], ["i", 4]]', '[["L", ["Gold
-- `fuzz:1556` postgres s7_freeze_restore: pattern comprehension (no ORDER BY) used as grouping key: list order differs; rows neo4j=24 sql=22; only neo4j: ['[["L", ["GoldenProduct", null]], ["i", 2]]', '[["L", ["GoldenProduct", null]], ["i", 2]]'] only sql: ['[["L", ["GoldenProduct", null]], ["i", 4]]', '[["L", ["GoldenProduct", "GoldenSuppl
+- `fuzz:1556` sqlite s7_freeze_restore: pattern comprehension (no ORDER BY) used as grouping key: list order differs; rows neo4j=25 sql=22; only neo4j: ['[["L", ["GoldenProduct", null, null]], ["i", 2]]', '[["L", ["GoldenProduct", null, null]], ["i", 2]]'] only sql: ['[["L", ["GoldenProduct", "GoldenSupplier", null, null]], ["i", 4]]', '[
+- `fuzz:1556` postgres s7_freeze_restore: pattern comprehension (no ORDER BY) used as grouping key: list order differs; rows neo4j=25 sql=22; only neo4j: ['[["L", ["GoldenProduct", null, null]], ["i", 2]]', '[["L", ["GoldenProduct", null, null]], ["i", 2]]'] only sql: ['[["L", ["GoldenProduct", null]], ["i", 4]]', '[["L", ["GoldenProduct", 
 
 ## Differences, SQL errors, timeouts
 
-None.
+- `fuzz:1556` sqlite s2_replace_mixed: **different** rows neo4j=19 sql=18; only neo4j: ['[["L", ["GoldenRow", null]], ["i", 2]]', '[["L", ["GoldenRow", null]], ["i", 2]]'] only sql: ['[["L", ["GoldenRow", null]], ["i", 4]]']
+- `fuzz:1556` postgres s2_replace_mixed: **different** rows neo4j=19 sql=18; only neo4j: ['[["L", ["GoldenRow", null]], ["i", 2]]', '[["L", ["GoldenRow", null]], ["i", 2]]'] only sql: ['[["L", ["GoldenRow", null]], ["i", 4]]']
+- `library:540` sqlite s3_annotation: **different** only neo4j: ['[["L", ["parts", "primary_part", "spec", "supplier_codes", "tags", "category", "manufacturer", "product_name"]]]'] only sql: ['[["L", ["category", "manufacturer", "parts", "primary_part", "product_name", "spec", "supplier_codes", "tags"]]]']
+- `library:540` postgres s3_annotation: **different** only neo4j: ['[["L", ["parts", "primary_part", "spec", "supplier_codes", "tags", "category", "manufacturer", "product_name"]]]'] only sql: ['[["L", ["category", "manufacturer", "parts", "primary_part", "product_name", "spec", "supplier_codes", "tags"]]]']
+- `library:540` sqlite s4_extraction: **different** only neo4j: ['[["L", ["parts", "primary_part", "spec", "supplier_codes", "tags", "category", "manufacturer", "product_name"]]]'] only sql: ['[["L", ["category", "manufacturer", "parts", "primary_part", "product_name", "spec", "supplier_codes", "tags"]]]']
+- `library:540` postgres s4_extraction: **different** only neo4j: ['[["L", ["parts", "primary_part", "spec", "supplier_codes", "tags", "category", "manufacturer", "product_name"]]]'] only sql: ['[["L", ["category", "manufacturer", "parts", "primary_part", "product_name", "spec", "supplier_codes", "tags"]]]']
+- `library:540` sqlite s5_tabular: **different** only neo4j: ['[["L", ["parts", "primary_part", "spec", "supplier_codes", "tags", "category", "manufacturer", "product_name"]]]'] only sql: ['[["L", ["category", "manufacturer", "parts", "primary_part", "product_name", "spec", "supplier_codes", "tags"]]]']
+- `fuzz:1556` sqlite s5_tabular: **different** rows neo4j=23 sql=22; only neo4j: ['[["L", ["Acme", "GoldenNormRow"]], ["i", 1]]', '[["L", ["Acme", "GoldenNormRow"]], ["i", 1]]'] only sql: ['[["L", ["Acme", "GoldenNormRow"]], ["i", 2]]']
+- `library:540` postgres s5_tabular: **different** only neo4j: ['[["L", ["parts", "primary_part", "spec", "supplier_codes", "tags", "category", "manufacturer", "product_name"]]]'] only sql: ['[["L", ["category", "manufacturer", "parts", "primary_part", "product_name", "spec", "supplier_codes", "tags"]]]']
+- `fuzz:1556` postgres s5_tabular: **different** rows neo4j=23 sql=22; only neo4j: ['[["L", ["Acme", "GoldenNormRow"]], ["i", 1]]', '[["L", ["Acme", "GoldenNormRow"]], ["i", 1]]'] only sql: ['[["L", ["Acme", "GoldenNormRow"]], ["i", 2]]']
+- `library:540` sqlite s7_freeze_restore: **different** only neo4j: ['[["L", ["parts", "primary_part", "spec", "supplier_codes", "tags", "category", "manufacturer", "product_name"]]]'] only sql: ['[["L", ["category", "manufacturer", "parts", "primary_part", "product_name", "spec", "supplier_codes", "tags"]]]']
+- `library:540` postgres s7_freeze_restore: **different** only neo4j: ['[["L", ["parts", "primary_part", "spec", "supplier_codes", "tags", "category", "manufacturer", "product_name"]]]'] only sql: ['[["L", ["category", "manufacturer", "parts", "primary_part", "product_name", "spec", "supplier_codes", "tags"]]]']
+- `library:540` sqlite s8_tenants: **different** only neo4j: ['[["L", ["parts", "primary_part", "spec", "supplier_codes", "tags", "category", "manufacturer", "product_name"]]]'] only sql: ['[["L", ["category", "manufacturer", "parts", "primary_part", "product_name", "spec", "supplier_codes", "tags"]]]']
+- `guard:574` sqlite s8_tenants: **different** only neo4j: ['[["L", ["parts", "primary_part", "spec", "supplier_codes", "tags", "category", "manufacturer", "product_name"]]]'] only sql: ['[["L", ["category", "manufacturer", "parts", "primary_part", "product_name", "spec", "supplier_codes", "tags"]]]']
+- `guard:575` sqlite s8_tenants: **different** only neo4j: ['[["L", ["parts", "primary_part", "spec", "supplier_codes", "tags", "category", "manufacturer", "product_name"]]]'] only sql: ['[["L", ["category", "manufacturer", "parts", "primary_part", "product_name", "spec", "supplier_codes", "tags"]]]']
+- `library:540` postgres s8_tenants: **different** only neo4j: ['[["L", ["parts", "primary_part", "spec", "supplier_codes", "tags", "category", "manufacturer", "product_name"]]]'] only sql: ['[["L", ["category", "manufacturer", "parts", "primary_part", "product_name", "spec", "supplier_codes", "tags"]]]']
+- `guard:574` postgres s8_tenants: **different** only neo4j: ['[["L", ["parts", "primary_part", "spec", "supplier_codes", "tags", "category", "manufacturer", "product_name"]]]'] only sql: ['[["L", ["category", "manufacturer", "parts", "primary_part", "product_name", "spec", "supplier_codes", "tags"]]]']
+- `guard:575` postgres s8_tenants: **different** only neo4j: ['[["L", ["parts", "primary_part", "spec", "supplier_codes", "tags", "category", "manufacturer", "product_name"]]]'] only sql: ['[["L", ["category", "manufacturer", "parts", "primary_part", "product_name", "spec", "supplier_codes", "tags"]]]']
 
 ## Queries Neo4j fails on (excluded), by error
 

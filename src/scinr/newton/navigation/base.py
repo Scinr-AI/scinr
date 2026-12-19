@@ -98,6 +98,7 @@ from scinr.newton.navigation.models import (
     GraphSummary,
     InfoUnitRef,
     LabeledEntityRef,
+    MemoryFingerprint,
     ModelClassStat,
     ModelClassSummary,
     ModelDecisionRef,
@@ -2160,11 +2161,16 @@ class GraphNavigator(ABC):
         include_public: bool = False,
         created_by_user_id: str | Sequence[str] | None = None,
         job_id: str | Sequence[str] | None = None,
+        include_entities: bool = False,
     ) -> list[ModelClassSummary]:
         """Count the records of each ``model_class``: real, empty and placeholders.
 
-        ``records`` is the total minus ``empty`` and ``placeholders``. ``selectable`` is
-        ``CatalogModel.selectable`` of the class (``None`` without a catalogue entry).
+        ``records`` is the total minus ``empty`` and ``placeholders``. ``extracted`` is the
+        number of records some ``:ExtractionResult`` points at (of any kind). ``selectable``
+        is ``CatalogModel.selectable`` of the class (``None`` without a catalogue entry).
+        With *include_entities*, one extra row per ``label`` of the ``:LabeledEntity`` nodes
+        in the scope is added with ``kind="entity"``: ``records`` is the number of entities,
+        ``empty``, ``placeholders`` and ``extracted`` are ``0`` and ``selectable`` is ``None``.
         *ignore_keys* are bookkeeping keys that do not count as fields (for example
         ``tenant_id``, ``job_ids``, ``created_by_user_ids``, ``embedding``). Ordered by
         ``records`` descending, then ``model_class``.
@@ -2180,6 +2186,7 @@ class GraphNavigator(ABC):
         include_public: bool = False,
         created_by_user_id: str | Sequence[str] | None = None,
         job_id: str | Sequence[str] | None = None,
+        include_entities: bool = False,
     ) -> list[ModelLinkSummary]:
         """Aggregate the relationships between ``:ModelInstance`` nodes.
 
@@ -2188,6 +2195,29 @@ class GraphNavigator(ABC):
         from how many distinct records they start (``from_to_empty``). Both ends must be
         inside the scope. Ordered by ``links`` descending, then ``from_class``,
         ``rel_type``, ``to_class``.
+
+        With *include_entities*, one extra row per ``(from_class, field_name, label)`` of the
+        ``REFERENCES`` relationships to ``:LabeledEntity`` nodes is added: ``rel_type`` is
+        ``"REFERENCES"``, ``to_class`` the entity label, ``to_kind="entity"``, ``field_name``
+        the referencing field, ``links`` the number of relationships, ``to_empty`` and
+        ``from_to_empty`` are ``0`` and ``shared`` is the number of entities of that row
+        referenced by two or more distinct ``model_class`` es.
+        """
+
+    @abstractmethod
+    async def memory_fingerprint(
+        self,
+        *,
+        tenant_id: str | None = None,
+        include_public: bool = False,
+        created_by_user_id: str | Sequence[str] | None = None,
+        job_id: str | Sequence[str] | None = None,
+    ) -> MemoryFingerprint:
+        """A cheap fingerprint of the memory in the scope, to detect that it changed.
+
+        Counts the ``latest`` documents and all their versions, the greatest ``load_date``,
+        the frozen documents, the greatest ``frozen_at`` and the ``:ModelInstance`` nodes
+        with a ``model_class``. It aggregates in the database and does not load nodes.
         """
 
     @abstractmethod

@@ -701,6 +701,11 @@ def build_calls(dump: dict[str, Any]) -> list[Call]:
         add(method, {})
         add(method, {"ignore_keys": bookkeeping, "limit": 2})
     add("summarize_model_classes", {"ignore_keys": ["bad key"]}, scoped=False)
+    # Entities as extra rows (kind="entity"), and the cheap fingerprint.
+    for method in ("summarize_model_classes", "summarize_model_instance_links"):
+        add(method, {"include_entities": True})
+        add(method, {"include_entities": True, "ignore_keys": bookkeeping, "limit": 2})
+    add("memory_fingerprint", {})
     add("get_model_instance_links", {"uids": [instance["uid"], MISSING]})
     add("get_model_instance_links", {"uids": [instance["uid"]], "limit": 1})
     add("get_model_instance_links", {"uids": []}, scoped=False)

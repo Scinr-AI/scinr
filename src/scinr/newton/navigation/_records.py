@@ -22,6 +22,7 @@ from scinr.newton.navigation.models import (
 __all__ = [
     "RecordKind",
     "build_sources",
+    "build_sources_from_groups",
     "cap",
     "class_summaries",
     "field_keys",
@@ -89,7 +90,12 @@ def class_summaries(
     ignore_keys: Collection[str],
     limit: int | None,
 ) -> list[ModelClassSummary]:
-    """``summarize_model_classes`` from ``(record node, extracted)`` pairs."""
+    """``summarize_model_classes`` from ``(record node, extracted)`` pairs.
+
+    Kept as the **oracle** of the parity tests: the backends aggregate in the database and
+    must return what this function returns for the same records (it does not fill
+    ``extracted``, which the parity tests derive from the pairs).
+    """
     totals: dict[str, dict[str, int]] = defaultdict(
         lambda: {"real": 0, "empty": 0, "placeholder": 0}
     )
@@ -115,7 +121,10 @@ def link_summaries(
     limit: int | None,
 ) -> list[ModelLinkSummary]:
     """``summarize_model_instance_links`` from ``(from uid, from class, rel type, to node,
-    to extracted)`` tuples (one per relationship)."""
+    to extracted)`` tuples (one per relationship).
+
+    Kept as the **oracle** of the parity tests (see :func:`class_summaries`).
+    """
     count: dict[tuple[str, str, str], int] = defaultdict(int)
     to_empty: dict[tuple[str, str, str], int] = defaultdict(int)
     sources: dict[tuple[str, str, str], set[str]] = defaultdict(set)
@@ -154,12 +163,26 @@ def build_sources(
     limit: int | None,
 ) -> list[SourceSummary]:
     """``summarize_sources`` from the latest documents, all the versions by ``(tenant, path)``
-    and ``(record node, extracted)`` pairs."""
+    and ``(record node, extracted)`` pairs.
+
+    Kept as the **oracle** of the parity tests (see :func:`class_summaries`).
+    """
     groups: dict[tuple[tuple[str, ...], str], int] = defaultdict(int)
     for node, extracted in records:
         jobs = record_jobs(node)
         if jobs and record_kind_of(node, extracted, ignore_keys) == "real":
             groups[(tuple(jobs), node["model_class"])] += 1
+    return build_sources_from_groups(latest, versions, groups, limit)
+
+
+def build_sources_from_groups(
+    latest: Sequence[Mapping[str, Any]],
+    versions: Mapping[tuple[str, str], Sequence[Mapping[str, Any]]],
+    groups: Mapping[tuple[tuple[str, ...], str], int],
+    limit: int | None,
+) -> list[SourceSummary]:
+    """:func:`build_sources` from the real records already counted by ``(job ids, model_class)``
+    (what the backends compute in the database)."""
     out: list[SourceSummary] = []
     for node in latest:
         history = sorted(

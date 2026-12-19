@@ -6,10 +6,10 @@ generated; do not edit them by hand. `tests/cypher/test_corpus_files.py` checks 
 
 | File | Lines | What it is |
 |---|---|---|
-| `library.jsonl` | 1735 | Queries the Neo4j navigator runs (`_read`), deduplicated by text, D16 exclusions removed. `{query, params, method, methods, scenarios}` |
+| `library.jsonl` | 1838 | Queries the Neo4j navigator runs (`_read`), deduplicated by text, D16 exclusions removed. `{query, params, method, methods, scenarios}` |
 | `library_excluded.jsonl` | 57 | The queries D16 removed, with `reasons`. For review; they are not tests |
-| `guard.jsonl` | 1227 | `library.jsonl` through graphApi's `TenantCypherGuard` (one entry per tenant). `{query, params, tenant, scenario, method, methods, source_query}`; `query` starts with `CYPHER 25 ` |
-| `guard_rejected.jsonl` | 912 | Library queries the guard refuses, with its `reason` and `message`. Not a failure of WP0 |
+| `guard.jsonl` | 1380 | `library.jsonl` through graphApi's `TenantCypherGuard` (one entry per tenant). `{query, params, tenant, scenario, method, methods, source_query}`; `query` starts with `CYPHER 25 ` |
+| `guard_rejected.jsonl` | 916 | Library queries the guard refuses, with its `reason` and `message`. Not a failure of WP0 |
 | `fuzz.jsonl` | 2000 | Random queries (seed `20261124`) through the guard, tenant `golden-a`. `{query, params, tenant, source_query}` |
 
 `methods` lists every public `GraphNavigator` method in the call stack of the query, outermost
