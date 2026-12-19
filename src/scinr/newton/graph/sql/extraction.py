@@ -579,6 +579,10 @@ class SqlExtractionOps(ExtractionOps):
         *shared_transaction*, all of them are one transaction committed when the block ends."""
         return _open_extraction_sink(shared_transaction)
 
+    async def retry_shared_transaction(self, work: Callable[[], Awaitable[Any]]) -> Any:
+        """Repeat *work* on a transient SQL error, within ``TABULAR_RETRY_BUDGET``."""
+        return await with_sql_retry(work, max_elapsed=TABULAR_RETRY_BUDGET)
+
     async def fetch_targets(
         self,
         *,

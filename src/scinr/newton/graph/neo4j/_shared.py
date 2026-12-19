@@ -148,5 +148,21 @@ def provenance_set_clause(alias: str) -> str:
     )
 
 
+def provenance_changed_condition(alias: str) -> str:
+    """Cypher condition: whether :func:`provenance_set_clause` would change the node *alias*.
+
+    False when the node already has the tenant and already lists the user and the job (or
+    they are ``None``). Lets a writer in a long transaction skip the SET, and with it the
+    lock the SET would hold on a node shared with other transactions until it commits.
+    """
+    return (
+        f"(NOT coalesce({alias}.tenant_id = $tenant_id, false) "
+        f"OR {alias}.created_by_user_ids IS NULL OR {alias}.job_ids IS NULL "
+        f"OR ($created_by_user_id IS NOT NULL "
+        f"AND NOT $created_by_user_id IN {alias}.created_by_user_ids) "
+        f"OR ($job_id IS NOT NULL AND NOT $job_id IN {alias}.job_ids))"
+    )
+
+
 # ---------------------------------------------------------------------------
 # Core writer

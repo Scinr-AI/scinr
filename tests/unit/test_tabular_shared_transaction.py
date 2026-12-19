@@ -199,12 +199,7 @@ async def test_a_store_without_the_mode_is_written_as_before():
     assert opened == [{}]  # no shared_transaction asked of a store that does not support it
 
 
-def test_the_neo4j_sink_refuses_the_shared_transaction():
-    from scinr.newton.graph.neo4j.extraction import Neo4jExtractionOps
-
-    with pytest.raises(ValueError, match="shared-transaction"):
-        Neo4jExtractionOps().sink(shared_transaction=True)
-    assert Neo4jExtractionOps.supports_shared_transaction is False
+# Neo4j has the mode too: tests/unit/graph_neo4j/test_extraction_shared_transaction.py
 
 
 def test_a_translated_transient_error_counts_as_transient_for_the_retry():

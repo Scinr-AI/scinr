@@ -29,8 +29,10 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel
 
 from scinr.newton.config import get_config
-from scinr.newton.entity_extraction.graph_mapper import write_extraction_subgraph
-from scinr.newton.entity_extraction.schema_composer import _to_snake_case
+from scinr.newton.entity_extraction.graph_mapper import (
+    prewrite_shared_nodes,
+    write_extraction_subgraph,
+)
 from scinr.newton.exceptions import ConfigurationError
 from scinr.newton.graph import get_graph_store
 from scinr.newton.graph.sinks import link_raw_column_values, replace_raw_extraction_results
@@ -780,6 +782,18 @@ async def _write_row_batch(
                     row_composite_id,
                     exc,
                 )
+
+    # The nodes several rows share (a repeated organisation or substance) are written once
+    # first: the rows then find them up to date and do not take turns on their locks.
+    shared_rows = [
+        (f"{table_composite_id}/row_{batch_start_index + i + 1}", composite_instance)
+        for i, _, composite_instance, _ in composite_results
+        if composite_instance is not None
+    ]
+    try:
+        await prewrite_shared_nodes(shared_rows)
+    except Exception as exc:  # an optimisation only: every row still writes its whole subgraph
+        logger.warning("tabular: prewrite of shared nodes failed, rows write them: %s", exc)
 
     raw_rows: list[tuple[str, dict[str, str], str]] = []
     model_writes = []

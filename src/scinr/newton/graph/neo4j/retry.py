@@ -49,6 +49,13 @@ BASE_DELAY: float = 1.0
 MAX_DELAY_EXP: float = 60.0
 """Upper cap on the exponential back-off delay and fixed plateau delay (seconds)."""
 
+TABULAR_RETRY_BUDGET: float = 300.0
+"""``max_elapsed`` of the tabular writer's retries (seconds in total, attempts included).
+
+A row is written in one transaction and repeated whole when it fails with a transient error
+(a deadlock with another row over a shared node). Retries go on within this budget, so a row
+that keeps losing is given up in minutes rather than after the twelve attempts of the default."""
+
 T = TypeVar("T")
 
 
@@ -70,9 +77,20 @@ def _is_transient_error(exc: Exception) -> bool:
       ``NotALeader`` / ``ForbiddenOnReadOnlyDatabase`` (a write routed to a
       member that just lost the leader role) and ``AuthorizationExpired``.
       Their codes are ``Neo.ClientError.*``, so the message check misses them.
+    - ``TransientGraphError``: one of the errors above already translated by a store
+      method. A caller that repeats a whole unit of work (a tabular row written in one
+      transaction) sees the translated error, not the driver's. Every other translated
+      error is not transient: ``GraphConnectionError`` (the server is unreachable: a
+      row that retried it would wait out the whole budget, row after row, during an
+      outage), ``GraphAuthenticationError`` and ``GraphResourceError`` (whose message
+      still says ``Neo.TransientError``, but which a retry does not cure).
     """
     import neo4j.exceptions as _neo4j_exc
 
+    from scinr.newton.exceptions import ScinrError, TransientGraphError
+
+    if isinstance(exc, ScinrError):
+        return isinstance(exc, TransientGraphError)
     if isinstance(exc, (_neo4j_exc.ServiceUnavailable, _neo4j_exc.SessionExpired)):
         return True
     if isinstance(exc, (_neo4j_exc.Neo4jError, _neo4j_exc.DriverError)) and exc.is_retryable():
@@ -113,6 +131,24 @@ def _check_retry_or_raise(exc: Exception, attempt: int, total_retries: int) -> N
         raise exc
 
 
+def _give_up_if_over_budget(
+    exc: Exception, started: float, delay: float, max_elapsed: float | None
+) -> None:
+    """Raise *exc* if *max_elapsed* seconds since the first attempt are used up, or would be by *delay*."""
+    if max_elapsed is None:
+        return
+    elapsed = time.monotonic() - started
+    if elapsed >= max_elapsed or elapsed + delay > max_elapsed:
+        logger.error(
+            "Neo4j transient error: the %.0fs retry budget is used up (%.0fs elapsed). "
+            "Re-raising last exception: %s",
+            max_elapsed,
+            elapsed,
+            exc,
+        )
+        raise exc
+
+
 def _log_retry_warning(attempt: int, total_retries: int, delay: float, exc: Exception) -> None:
     logger.warning(
         "Neo4j transient error (attempt %d/%d) — waiting %.1fs before retry. Error: %s",
@@ -133,6 +169,7 @@ async def with_neo4j_retry(
     plateau_retries: int = PLATEAU_RETRIES,
     base_delay: float = BASE_DELAY,
     max_delay_exp: float = MAX_DELAY_EXP,
+    max_elapsed: float | None = None,
 ) -> T:
     """Await *coro_fn()* with two-phase retry on transient Neo4j errors.
 
@@ -151,6 +188,11 @@ async def with_neo4j_retry(
         Base wait time in seconds for the exponential phase.
     max_delay_exp:
         Cap on the exponential delay and the fixed plateau delay (seconds).
+    max_elapsed:
+        Total time budget in seconds, counted from the first attempt and
+        including the time the attempts themselves take: the last exception
+        is raised when it is used up or when the next wait would pass it.
+        ``None`` (the default) = no budget, the retry counts alone decide.
 
     Returns
     -------
@@ -160,10 +202,11 @@ async def with_neo4j_retry(
     Raises
     ------
     Exception
-        Re-raises the last transient exception once all retries are exhausted,
-        or immediately re-raises any non-transient exception.
+        Re-raises the last transient exception once all retries are exhausted
+        (or the budget is), or immediately re-raises any non-transient exception.
     """
     total_retries = exp_retries + plateau_retries
+    started = time.monotonic()
 
     for attempt in range(total_retries + 1):
         try:
@@ -171,6 +214,7 @@ async def with_neo4j_retry(
         except Exception as exc:  # noqa: BLE001
             _check_retry_or_raise(exc, attempt, total_retries)
             delay = _delay_for(attempt, exp_retries, base_delay, max_delay_exp)
+            _give_up_if_over_budget(exc, started, delay, max_elapsed)
             _log_retry_warning(attempt, total_retries, delay, exc)
             await asyncio.sleep(delay)
 
