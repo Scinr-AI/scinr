@@ -7,6 +7,100 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-15
+
+Faithful ingestion: ingestion no longer discards content silently; what cannot be kept is counted in
+`DocumentResult.losses`. See `plans/ingesta-fiel/`.
+
+### Breaking
+
+- **Formats removed.** `.html`, `.htm`, `.pptx`, `.txt` and `.md` are no longer converted: ingestion skips them with
+  the reason `unsupported format in this version: .ext`. `get_converter` raises `DisabledFormatError` (subclass of
+  `UnsupportedFormatError`) and `list_supported_extensions` no longer lists them. `convert_api` (API JSON/XML) always
+  raises `DisabledFormatError`. The converter classes stay in the package, unregistered, and can be re-enabled with
+  `extra_converters`. Supported: PDF, DOCX, CSV, XLSX, plus image, audio and video. `.xls` is still rejected.
+- **Normalization.** `list[X]` fields now receive a list with one item per element (before: one loose, unvalidated
+  object). A result the field rejects is no longer assigned bypassing validation: it is counted as
+  `normalization_rejected`. The unique key of a list field is `X[]:md5`. The LLM identifies entries by number
+  (`--- Entry N ---`); custom prompts or fake LLMs that parsed the long key must adapt (answers by full key still
+  match). Unanswered entries are retried one by one. `process_key_batch` no longer takes `retry_count` and splits
+  mixed target types; `_call_llm_batch` and `_apply_to_instance` are removed.
+- Tabular rows are revalidated after normalization (child keys derived by the parent appear, `dict` submodels become
+  instances, pydantic coercions apply).
+- `DocumentResult.losses` is new; `has_omissions` and `PipelineResult.documents_with_omissions` take it into
+  account (tabular documents are included now). `IntermediateDocument` gains `losses` and `result_fields()`.
+- **Tabular reader.** `SheetScan` has new fields; `iter_sheet_batches` signature is
+  `(path, sheet, batch_size=500, delimiter=None, *, header_row=None, header_rows=None, layout=None)`. Rows are no
+  longer trimmed to the header width (extra columns are `col_N` / the column letter; empty headers too). A title or
+  report line above the table is now preamble, not the header, so such files produce different rows when re-ingested.
+  Each `Row` has `source_row`; `row_n` ids do not change. Row descriptions escape `|` and turn line breaks into
+  `<br>`. `_merge_values` removes only identical values. XLSX values are read as displayed (ISO dates, `7.5%`,
+  `00123`); formulas, comments, links, hidden cells and merged ranges are annotated. CSV: detected encoding with
+  strict decoding (UTF-16 is read), delimiter chosen by field-count stability. `run_pipeline` /
+  `run_tabular_pipeline` accept `tabular_header_row` and `tabular_header_rows`. `ModelDecision` stores
+  `column_mapping`, `unmapped_columns` and `tried_themes`. The SQL upsert of `Row` now overwrites `props`.
+- **DOCX.** The converter no longer discards content: page headers/footers, automatic numbering, hyperlinks, content
+  controls, revisions, fields, equations, text boxes, nested tables, notes, comments, `~~deleted~~` and `<hidden>`
+  text are emitted with source tags. Merged cells no longer repeat text; a page break inside a paragraph no longer
+  drops its text; images without vision description are written as `<image index="N" alt="..."/>`. More text per
+  page means more tokens in structure extraction.
+- `losses["row_revalidation_failed"]` counts only rows where the fallback plan leaves a submodel unconverted or
+  drops items.
+- **Prompts.** Structure prompts no longer discard the cover page or metadata lines: a document identification block
+  is extracted as a `field_group` wherever it appears. Revision history, index and bibliography are still dropped.
+  Entity extraction adds `<document_context>` (document name and identification, up to 2000 characters) to every
+  section. `ExtractionStore.fetch_targets` returns `role`; `process_single_extraction_target` and
+  `_extract_entities` accept `document_context`.
+
+### Added
+
+- Common source-tag vocabulary in `converters/base.py`; automatic numbering resolver (`converters/docx_numbering.py`).
+- Loss counters (`scinr.newton.losses`): `normalization_unanswered`, `normalization_rejected`,
+  `row_revalidation_failed`, `submodel_items_dropped`, `submodels_stringified`, `unmapped_columns`, `extra_columns`,
+  `ragged_rows`, `preamble_rows`, `formulas_without_value`, `docx_unknown_elements`, `docx_numbering_unresolved`.
+- Alternative themes in the tabular graph: `classify_theme` proposes up to 2 `alternative_themes`; if `decide_model`
+  finds no model, `next_theme` retries with the next one.
+- `charset-normalizer` is a direct dependency.
+- `ModelClassSummary.extracted` (records an `ExtractionResult` points at) and `kind`; `ModelLinkSummary.to_kind`,
+  `field_name` and `shared`. Defaults keep the previous values.
+- `include_entities=True` on `summarize_model_classes` and `summarize_model_instance_links`: labeled entities as extra
+  rows, and how many are shared by two or more classes.
+- `memory_fingerprint()` and `MemoryFingerprint`: a cheap read that changes when documents are ingested, deleted,
+  frozen or restored (for caches). Neo4j and SQL backends.
+
+### Changed
+
+- `summarize_model_classes`, `summarize_model_instance_links` and the records part of `summarize_sources` are now
+  aggregated in the database (Cypher / SQL) instead of loading every node and edge. Same results; the Python
+  functions in `navigation/_records.py` stay as the reference for the parity tests.
+
+### Fixed
+
+- **Neo4j: tabular rows half written by deadlocks.** Rows of a sheet written in parallel deadlocked on the nodes they
+  share (`Neo.TransientError.Transaction.DeadlockDetected`), and the statements that hit it were not retried. Each
+  statement committed on its own, so the row kept its `ExtractionResult` and only part of its subgraph, looked like a
+  complete row, and was reported as lost (`N row(s) ... lost`) although it was in the graph. Now each row with a model
+  is one Neo4j transaction, as on the SQL backends: it is written whole or not at all, and a deadlock rewrites the
+  whole row (`with_neo4j_retry`, 300 s budget, `TABULAR_RETRY_BUDGET` in `graph/neo4j/retry.py`). So that rows do not
+  take turns on the locks a transaction keeps until it commits:
+  - before the rows of a batch, `prewrite_shared_nodes()` writes once the nodes two or more rows share (with this
+    job's provenance, their properties and the links between them), but only the writes two or more rows make: a
+    value or link of a single row stays in that row's transaction, so a row that fails leaves nothing of its own
+    behind. Only on Neo4j (`ExtractionOps.prewrites_shared_nodes`): the SQL stores update a matched row anyway;
+  - inside a row, a matched node is only `SET` when its provenance or properties change, and a link from one of the
+    row's own new nodes is created after checking it does not exist instead of `MERGE`d (the `MERGE` locked the
+    `CatalogModel` every row links).
+
+  Measured on a throwaway Neo4j 2026.09 with 40 rows over shared organisations and 20 ms per statement: before, 4–13
+  of the rows were left truncated per run; now none, in 4.4–4.8 s instead of 3.1 s (the prewrite is serial, once per
+  batch of 500 rows). Documents keep writing statement by statement, with the same Cypher.
+  Only a transient error repeats the row: a `GraphConnectionError` (server unreachable), an authentication error or a
+  `GraphResourceError` (`MemoryPoolOutOfMemoryError`) fails it at once, so an outage does not hold every row for
+  300 s. A repeated row counts its losses (`DocumentResult.losses`) once, and a row that is never written counts none.
+  New API: `ExtractionOps.retry_shared_transaction(work)` (the SQL stores keep `with_sql_retry`),
+  `ExtractionOps.prewrites_shared_nodes`, `Neo4jExtractionOps.supports_shared_transaction = True`, and
+  `with_neo4j_retry(..., max_elapsed=)`, which also retries a `TransientGraphError` (and no other translated error).
+
 ## [0.7.3] - 2026-12-14
 
 ### Changed

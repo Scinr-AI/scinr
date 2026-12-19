@@ -18,7 +18,7 @@ It uses LLMs and Pydantic models to extract structured, domain-specific informat
 
 * **Tabular data pipeline** — Normalize scientific spreadsheets and extract structured entities from tabular data.
 
-* **Multi-format ingestion** — Supports `.pdf`, `.docx`, `.xlsx`, `.xls`, and `.csv`. Converters for `.pptx`, `.json`, `.xml`, `.html`, and `.txt` exist in the codebase but are not yet officially supported.
+* **Multi-format ingestion** — Supports `.pdf`, `.docx`, `.xlsx`, `.csv`, images, audio and video. `.pptx`, `.html`/`.htm`, `.txt`, `.md` and the JSON/XML API sources are blocked since 0.8.0 (they lose information silently); those files are skipped with the reason "unsupported format in this version". `.xls` files are recognised but rejected with an explicit error (Excel 97-2003 is not supported; save them as `.xlsx`).
 
 * **Images, audio and video** — Image files are transcribed and described by a configurable vision model, audio and video are transcribed segment by segment with time ranges (video frames described too), and the images embedded in PDF, DOCX and PPTX are described in place. Cloud or self-hosted providers, open interfaces. See [Multimodal Ingestion](user-guides/multimodal-ingestion.md).
 

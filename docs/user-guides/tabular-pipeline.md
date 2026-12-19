@@ -28,21 +28,23 @@ The tabular pipeline takes structured tabular files (CSV, XLSX) and converts eac
 load_sheets → prepare_sheet → classify_theme → decide_model → map_columns → write_tabular → (loop for next sheet)
 ```
 
+When `decide_model` finds no model, it is repeated with an alternative theme (`next_theme`, see [§2.2](#22-per-sheet-processing)).
+
 ### How it differs from the unstructured pipeline
 
-The standard pipeline (Stages 0-4) is designed for unstructured documents (PDF, DOCX, PPTX). It converts files to intermediate representations, extracts document structure via LLM, ingests a hierarchical graph of `:Document` and `:StructureNode` nodes, annotates each section with a model, and extracts entities from free text.
+The standard pipeline (Stages 0-4) is designed for unstructured documents (PDF, DOCX). It converts files to intermediate representations, extracts document structure via LLM, ingests a hierarchical graph of `:Document` and `:StructureNode` nodes, annotates each section with a model, and extracts entities from free text.
 
 The tabular pipeline replaces this entire flow for structured data:
 
 | Aspect | Unstructured Pipeline (Stages 0-4) | Tabular Pipeline |
 | :--- | :--- | :--- |
-| **Input** | PDF, DOCX, PPTX, HTML, TXT, MD | CSV, XLSX |
+| **Input** | PDF, DOCX | CSV, XLSX |
 | **Stages** | 0 → 1 → 2 → 3 → 4 | Direct (bypasses 0-4) |
 | **Internal flow** | Sequential stages with intermediate files | LangGraph StateGraph per file |
 | **Document hierarchy** | Full hierarchy (`:Document` → `:StructureNode` tree) | `:Document` + `:Table` + `:Row` (flat per sheet) |
 | **Model selection** | LLM annotation per structure node (Stage 3) | LLM column mapping per sheet |
 | **Entity extraction** | LLM extracts from free text per section | Column values mapped to model fields directly |
-| **LLM calls** | One per section (annotation) + one per section (extraction) | Three per sheet: classify theme, decide model, map columns |
+| **LLM calls** | One per section (annotation) + one per section (extraction) | Three per sheet: classify theme, decide model, map columns (one more `decide_model` per alternative theme tried) |
 | **Normalization** | Optional (LLM hint via `description=`) | **Primary use case** for `normalization_model` fields |
 | **Graph output** | `:Document` + `:StructureNode` tree + entities | `:Document` + `:Table` + `:Row` + `:ModelInstance` + `:LabeledEntity` |
 
@@ -88,8 +90,8 @@ The tabular pipeline uses a LangGraph `StateGraph` that processes one file at a 
        ▼
 ┌───────────────┐
 │ decide_model  │  LLM Call 1: select best extraction model
-└──────┬────────┘
-       │
+└──────┬────────┘  no model and alternative themes left:
+       │           next_theme → decide_model again
        ▼
 ┌───────────────┐
 │ map_columns   │  LLM Call 2: map columns → model fields
@@ -112,11 +114,13 @@ The tabular pipeline uses a LangGraph `StateGraph` that processes one file at a 
 
 Each sheet goes through three LLM calls:
 
-1. **`classify_theme`** — The LLM examines column headers and a data preview to classify the sheet's thematic domain (e.g., `"pharmaceutical_quality"`). This narrows the model catalog to the relevant theme.
+1. **`classify_theme`** — The LLM examines column headers and a data preview to classify the sheet's thematic domain (e.g., `"pharmaceutical_quality"`). This narrows the model catalog to the relevant theme. The same call also proposes up to two **alternative themes** (`alternative_themes`, most likely first); the ones that are not registered themes or repeat the main theme are discarded.
 
 2. **`decide_model`** — The LLM receives the sheet preview (headers + up to 5 representative rows as Markdown) and the catalog of models from the classified theme. It selects the best `AnnotationDecision` (primary model class, optional complementary models, supplementary fields).
 
-3. **`map_columns`** — The LLM maps each column header to a field in the selected model, producing a `ColumnMapping` with confidence scores and notes. Unmapped columns are tracked separately.
+   If it returns no model (`matched_model_class` is `None`) and alternative themes are left, the `next_theme` node switches the sheet to the next one and `decide_model` runs again with that theme's catalog, until a model is found or the alternatives run out (then the sheet is written as `GenericTabularRow`, as before). A sheet that finds its model at the first theme costs no extra call; each alternative tried costs one more `decide_model` call. The themes offered, in order, are stored on the `ModelDecision` node as `tried_themes` (the last one is the `theme` of the `:Table` and its rows). A failed decision (parse error after repair) is not retried.
+
+3. **`map_columns`** — The LLM maps each column header to a field in the selected model, producing a `ColumnMapping` with confidence scores and notes. Unmapped columns are tracked separately and stored on the `ModelDecision` ([§6.3](#63-column-to-field-mapping-llm-call-2)).
 
 After mapping, `write_tabular` instantiates Pydantic models from each row, runs normalization (if enabled), and writes the complete subgraph to the graph.
 
@@ -124,7 +128,7 @@ After mapping, `write_tabular` instantiates Pydantic models from each row, runs 
 
 Before anything is stored, `run_tabular_pipeline()` scans each file (headers, row count and preview — the same scan `load_sheets` then reuses, so the file is not read twice). A file is **skipped** when:
 
-- it cannot be read: binary content in a `.csv` (for example an AppleDouble `__MACOSX/._name.csv` from a macOS zip), a corrupt workbook, or an `.xls` file;
+- it cannot be read: binary content in a `.csv` (for example an AppleDouble `__MACOSX/._name.csv` from a macOS zip), a `.csv` whose encoding cannot be detected or that is not valid in the detected one, a corrupt workbook, or an `.xls` file;
 - none of its sheets has a data row (empty file, header only).
 
 A skipped file stores no raw file and creates no `:Document`. Files are judged only by extension and content; there is no list of names or folders to ignore.
@@ -231,6 +235,8 @@ async def run_tabular_pipeline(
     parallel_docs: int = 1,
     tabular_extensions: set | None = None,
     tabular_delimiter: str | None = None,
+    tabular_header_row: int | None = None,
+    tabular_header_rows: int | None = None,
     tenant_id: str | None = None,
     created_by_user_id: str | None = None,
     job_id: str | None = None,
@@ -247,7 +253,9 @@ async def run_tabular_pipeline(
 | `update_mode` | `bool` | `False` | If `True`, wipe existing Table/Row subgraph and re-insert at the same version. |
 | `parallel_docs` | `int` | `1` | Maximum number of files to process concurrently. Default is 1 (sequential). |
 | `tabular_extensions` | `set[str] \| None` | `{".csv", ".xlsx", ".xls"}` | File extensions to treat as tabular. |
-| `tabular_delimiter` | `str \| None` | `None` | Field delimiter for CSV files. When `None`, auto-detected. |
+| `tabular_delimiter` | `str \| None` | `None` | Field delimiter for CSV files. When `None`, auto-detected ([§4.3](#43-custom-delimiter)). |
+| `tabular_header_row` | `int \| None` | `None` | 1-based row of the file where the header starts. `None` detects it ([§5.1](#51-header-preamble-and-width)). Applies to every sheet of every file of the call. |
+| `tabular_header_rows` | `int \| None` | `None` | How many rows make up the header (their cells are joined with ` / `). `None` is one row, or two when an XLSX header has merged cells over a second row. Applies to every sheet of every file of the call. |
 | `tenant_id` | `str \| None` | `None` | Tenant owning every document created (`None` = public). |
 | `created_by_user_id`, `job_id` | `str \| None` | `None` | Provenance metadata written onto every `:Document` created. |
 | `files` | `Sequence[tuple[Path, int]] \| None` | `None` | Files already discovered, each with its `document_index` for progress events. `None` discovers them under `input_raw`. Used by `run_pipeline()`. |
@@ -296,23 +304,33 @@ result = await run_pipeline(
 )
 ```
 
-When `tabular_delimiter` is `None` (default), the pipeline uses Python's `csv.Sniffer` to auto-detect the delimiter from a 4096-byte sample. Supported delimiters: `,`, `;`, `\t`, `|`. Falls back to `,` if detection fails.
+When `tabular_delimiter` is `None` (default), the delimiter is detected from the first 50 non-empty records: for each of `,`, `;`, `\t` and `|` the fields per record are counted, and the candidate whose field count is stable (at least 80 % of the records that have several fields agree) wins; `csv.Sniffer` breaks a tie. A file in which no candidate is stable (a short or ragged file, or a title above the header) uses the candidate that splits the most records, provided it splits the first record or at least 75 % of them. When no candidate splits the file at all, it is read as **one column** and nothing is split. The delimiter chosen (`""` for one column) is logged at `DEBUG` and is available as `SheetScan.delimiter`.
+
+Pass `tabular_header_row` / `tabular_header_rows` when the header is not where the detection looks for it:
+
+```python
+# The table starts at row 4 and has a two-row header (rows 4 and 5)
+result = await run_tabular_pipeline(
+    input_raw="./tabular_data",
+    tabular_header_row=4,
+    tabular_header_rows=2,
+)
+```
+
+Both must be positive integers (`ValueError` otherwise). They apply to every sheet of every file of the call.
 
 ---
 
 ## 5. File Reading and Header Normalization
 
-### 5.1 CSV Reading
+### 5.1 Header, preamble and width
 
-CSV files are read with UTF-8-BOM awareness (`utf-8-sig` encoding). The reader:
+The reader keeps what the file says. These rules are the same for CSV and XLSX:
 
-1. Auto-detects delimiter via `csv.Sniffer` on the first 4096 characters, then rewinds.
-2. Streams the file once (it is never loaded as a whole text), skipping empty rows.
-3. Parses each row.
-4. Treats row 0 as headers, rows 1+ as data.
-5. Converts all cell values to strings (strips whitespace).
-6. **Deduplicates headers** — if duplicate column names exist, appends `_2`, `_3`, etc. to subsequent occurrences.
-7. Pads or trims each data row to match the header count.
+1. **Header.** It is the first row that is not *sparse*: a row with at least half as many cells with text as the typical width of the (up to 10) rows below it. The rows above it are the **preamble** (a title, a report line, the date of the export): they are not data rows. The preamble goes to the LLM as a `<preamble>` block in `classify_theme`, `decide_model` and `map_columns`, is stored on the `:Table` node (`preamble`, one source row per line, cells joined with ` | `) and is counted in `losses["preamble_rows"]`. A sheet without a sparse row above the table has no preamble: row 1 is the header, as before. Set `tabular_header_row` when the detection is wrong.
+2. **Multi-row header.** `tabular_header_rows=N` joins the cells of N rows with ` / ` (`Sales / Q1`). Without it, an XLSX whose first header row has merged cells over a second row that fills every merged column is read as a two-row header.
+3. **Nothing is trimmed.** The width of a sheet is that of its widest row. A column beyond the header gets the name `col_N` (CSV) or its column letter (XLSX), and so does a header cell without text. Short CSV records are padded with empty cells. Previously a row longer than the header lost its extra cells without notice. They are counted in `losses["extra_columns"]` (columns beyond the header) and `losses["ragged_rows"]` (CSV rows whose length differs from the header's).
+4. **Headers never collide.** A repeated name gets `_2`, `_3`, ... and a suffix that is already taken by another header is skipped:
 
 ```python
 # Example: CSV with duplicate headers
@@ -323,21 +341,47 @@ CSV files are read with UTF-8-BOM awareness (`utf-8-sig` encoding). The reader:
 # headers = ["Name", "Code", "Name_2", "Value"]
 ```
 
-### 5.2 XLSX Reading
+5. **Rows.** Empty rows are skipped; the other rows are streamed in file order. Each keeps the line (CSV) or row (XLSX) of the file it came from: it is written as the `source_row` property of the `:Row` node. The identifiers do not change: the n-th data row is still `row_n`, whatever its `source_row`.
+6. **Text.** Cell values are strings with the whitespace at both ends removed. In the Markdown of a row (`InfoUnit.description`) a `|` in a value is written `\|` and a line break `<br>`, so a cell cannot split the table.
 
-XLSX files are read via `openpyxl` in `read_only=True, data_only=True` mode. The reader:
+### 5.2 CSV Reading
 
-1. Opens the workbook.
-2. Iterates over all worksheets.
-3. For each worksheet: converts cells to strings, strips whitespace, skips empty rows.
-4. Treats row 0 as headers.
-5. Deduplicates headers (same as CSV).
-6. Pads/trims data rows to header count.
-7. Skips empty worksheets entirely.
+The CSV is streamed once (never loaded as a whole text):
 
-Each worksheet becomes a separate `TabularSheet` entry, processed independently through the LangGraph.
+1. **Encoding.** A BOM decides (UTF-8, UTF-16, UTF-32). Without one, the file is UTF-8 when its first MiB is valid UTF-8; otherwise the encoding is detected with `charset-normalizer` (a direct dependency). On short Western text the detector often ranks the look-alike Latin code pages (Windows-1250) first, and then Windows-1252 is used when it is among the candidates, so `ñ` stays `ñ`. A Central-European file that is read as Windows-1252 must be re-saved as UTF-8. The file is decoded strictly: a byte that does not decode is an error (`ConversionError` naming the file and the line), never a replacement character. The encoding chosen is `SheetScan.encoding`.
+2. **Binary files.** A NUL byte without a UTF-16/32 BOM makes the file "binary content" and it is skipped ([§2.3](#23-validation-and-outcome-of-each-file)).
+3. **Delimiter.** See [§4.3](#43-custom-delimiter).
+4. **Fields.** The limit of the size of a field is the platform maximum, so a cell of several hundred KB is read.
 
-### 5.3 Preview Generation
+### 5.3 XLSX Reading
+
+XLSX files are read via `openpyxl` in `read_only=True, data_only=True` mode, for every worksheet, plus a pass over the sheet XML for what `openpyxl` does not expose. The reader keeps:
+
+- **The value that is shown.** Dates are ISO (`2024-03-01`, with the time when it is not midnight), percentages as shown (`7.5%`), zero-padded numbers as shown (`00123`), whole numbers without `.0` or an exponent.
+- **Formulas.** The formula is a note of the cell: `<formula>=A2*2</formula>`. When the file has no cached value for it (it was never calculated, for example one written by a library) the cell is empty and `losses["formulas_without_value"]` counts it.
+- **Merged cells.** The value of the top-left cell is copied to the others, marked `<merged from="A9">`; the copies do not count as content.
+- **Comments and hyperlinks.** `<comment author="...">text</comment>`, and `[text](url)` (or `<link>url</link>` when the cell has no text).
+- **Hidden content.** Cells in hidden rows or columns are marked `<hidden>`; a hidden sheet is read and the `:Table` node gets `hidden = true`.
+- **List validations** (drop-downs with a literal list): the allowed values go to the LLM as `<column_context>` for the column.
+- A wrong `<dimension>` in the sheet no longer hides rows: the real extent of the sheet is read.
+
+The notes are written after the value of the cell in the Markdown of the row and in the preview the LLM sees; the prompts include a legend of the tags. A part of the workbook that cannot be read (a corrupt comments part) is logged and treated as absent.
+
+Each worksheet becomes a separate `TabularSheet` entry, processed independently through the LangGraph. Empty worksheets are skipped.
+
+### 5.4 What is counted as lost
+
+Everything the pipeline cannot keep as data is counted in `DocumentResult.losses` (and flags the document in `has_omissions`):
+
+| Key | Meaning |
+| :--- | :--- |
+| `preamble_rows` | Rows above the header (kept as context, not as data). |
+| `extra_columns` | Columns beyond the header (named `col_N` / letter). |
+| `ragged_rows` | CSV rows with more or fewer cells than the header. |
+| `formulas_without_value` | XLSX formulas with no cached value: the cell is empty. |
+| `unmapped_columns` | Columns that the column mapping does not take into a model field (only on sheets where a model matched). |
+
+### 5.5 Preview Generation
 
 For LLM calls (classify_theme, decide_model, map_columns), the pipeline generates a preview of up to 5 representative rows:
 
@@ -346,7 +390,7 @@ For LLM calls (classify_theme, decide_model, map_columns), the pipeline generate
 
 The preview is rendered as a GFM Markdown table for LLM context.
 
-### 5.4 Memory: rows are streamed, not held in the graph state
+### 5.6 Memory: rows are streamed, not held in the graph state
 
 The pipeline never keeps a sheet's data rows in memory. `load_sheets` only *scans* each sheet (headers, row count and the preview above — a sheet with more than 5 rows is read twice to pick the preview rows), so the LangGraph state carries no rows. The rows are re-read from the source file in batches of 500 when the sheet is written, so the memory of the write path depends on the batch, not on the number of rows. With normalization enabled the file is read in three sequential passes (scan the normalization keys → normalize the unique keys → write). Memory is O(batch + unique normalization keys); time and LLM calls still grow with the number of unique values.
 
@@ -366,7 +410,7 @@ Before model selection, the pipeline classifies the sheet's thematic domain. The
 - All column headers.
 - Preview rows as Markdown table.
 
-Output: a `ThemeClassification` with the detected theme path and a justification. On any failure, falls back to `"default"` (never crashes the graph).
+Output: a `ThemeClassification` with the detected theme path, a justification and up to two `alternative_themes` (validated against the theme registry). On any failure, falls back to `"default"` (never crashes the graph).
 
 ### 6.2 Model Decision (LLM Call 1)
 
@@ -396,6 +440,8 @@ The LLM receives:
 Output: a `ColumnMapping` containing:
 - `mappings` — list of `ColumnFieldMapping` entries (column name → model field name, with confidence and notes).
 - `unmapped_columns` — columns that could not be mapped to any field.
+
+The mapping is stored on the sheet's `ModelDecision` node, so a query can tell which column fed which field: `column_mapping` is a JSON text `{"column": [{"field": "...", "target_model": "...", "confidence": "high"}]}` and `unmapped_columns` a list with the columns that no field takes (those mapped to `__extra__` or with `confidence == "low"`, or absent from the mapping). Both are stored only for sheets where a model matched; the number of unmapped columns is added to `losses["unmapped_columns"]`.
 
 Each mapping entry:
 
@@ -445,7 +491,7 @@ It is common for the LLM column mapping (`map_columns`) to map **two or more col
 **Combination logic — applies only to `str` and `list[str]` fields:**
 
 1. Every non-empty value routed to the same field is collected, in the order the LLM emitted the corresponding entries in `ColumnMapping.mappings` — **not** the column's left-to-right position in the source file.
-2. The collected values are deduplicated **by containment**, not by exact string match: if a value is fully contained in — or all of its individual words appear in — another, more complete value in the same group, the shorter/redundant value is dropped and only the more complete value survives.
+2. Repeated values are dropped: a value is discarded only when an earlier one is **identical** to it once the whitespace is collapsed (case matters). A value that is merely contained in another (`"500 mg"` inside `"Amox 500 mg"`) is information of its own and is kept. Before 0.8.0 contained values were dropped.
 3. The surviving values are combined:
    - **`str` fields:** joined with `"; "` as the separator.
    - **`list[str]` fields:** appended as separate list elements (no string concatenation).
@@ -461,13 +507,13 @@ Three columns — `"Drug"`, `"Strength (mg)"`, `"Unit"` — are all mapped to th
 "Unit"           → "mg"
 ```
 
-Both `"500 mg"` and `"mg"` are fully contained (as a substring, and word-for-word) inside `"Amox 500 mg"`, so they are discarded as redundant. The final value written to `product_description` is:
+The three values are different, so all of them are kept. The final value written to `product_description` is:
 
 ```
-"Amox 500 mg"
+"Amox 500 mg; 500 mg; mg"
 ```
 
-If the field were `list[str]` instead of `str`, the same containment-based dedup applies, but the surviving value(s) are appended as list elements rather than joined into a single string.
+If a column repeated `"Amox 500 mg"`, the repeat would be dropped. If the field were `list[str]` instead of `str`, the same dedup applies, but the surviving values are appended as list elements rather than joined into a single string.
 
 **Any other field type (`int`, `float`, `bool`, `date`, `datetime`, `Enum`, nested submodels, …):**
 
@@ -722,6 +768,13 @@ Both must be >= 1 (`ConfigurationError` otherwise). The ceiling of simultaneous 
 - A sheet **without a model** (raw rows): the rows of each batch are written together, one transaction for their `ExtractionResults` and one for the entities and links of their columns. A value repeated within a batch is written once, with the provenance of all its rows.
 - Retries use the exponential back-off of `with_sql_retry`, with a total budget of 300 s per write (`TABULAR_RETRY_BUDGET`). A `query_wait_timeout` from PgBouncer counts as transient since 0.7.3. A write that runs out of budget fails with its original error and is counted as described in [§2.3](#23-validation-and-outcome-of-each-file).
 
+**On Neo4j, a sheet with a model** is written the same way since 0.8.0: each row is one explicit transaction, a row that fails halfway leaves nothing behind (before, a deadlock could leave the `ExtractionResult` with only part of its subgraph, counted as a lost row although it was in the graph), and a deadlock with another row rewrites the whole row (`with_neo4j_retry`, same 300 s budget). A row keeps its locks until it commits, so the writer avoids the ones other rows would queue on:
+
+- before the rows of a batch, the nodes two or more of them share (a repeated organisation, substance or strength, its `LabeledEntity` and the links between them) are written once, with this job's provenance. Only what two or more rows write goes there: a value or link of a single row is written by that row, so a row that fails leaves nothing of its own (what every row of a batch shares can outlive them only if all of them fail; then no `ExtractionResult` reaches it and `collect_orphans()` removes it);
+- inside a row, a matched node is only written when its provenance or properties change, and a link that starts from one of the row's own new nodes (its `ExtractionResult`, a keyless instance) is created after checking it is not there, instead of `MERGE`, which would lock the other end (the `CatalogModel` every row links) until the commit.
+
+Only a transient error (a deadlock) rewrites the row. A Neo4j server that cannot be reached, an authentication error or a full transaction memory pool (`GraphResourceError`) fails the row at once, so an outage does not hold every row for 300 s. Documents (not tabular) keep writing statement by statement, as before.
+
 **LLM calls.** Tabular normalization LLM calls share the global LLM semaphore configured via `llm_concurrency` in `configure()`. This prevents the normalization engine from exceeding the provider's connection pool limits. The `NormalizationEngine.concurrency` parameter is kept for API compatibility but no longer creates a local semaphore.
 
 ---
@@ -848,7 +901,7 @@ asyncio.run(main())
 | Validation errors on row | Extra columns not mapped to model fields | Add missing fields to model, or use `default=None` |
 | Duplicate headers cause issues | Source file has repeated column names | Headers are auto-deduped (`col`, `col_2`, `col_3`) — check mapping |
 | XLSX sheet skipped | Worksheet is entirely empty | Empty worksheets are silently skipped (expected behavior) |
-| Model decision is `None` | No model in catalog matches the sheet data | Add appropriate extraction models to your theme catalog |
+| Model decision is `None` | No model in the catalog of the classified theme or of its alternative themes matches the sheet data | Add appropriate extraction models to your theme catalog, or improve the model descriptions; `tried_themes` on the `ModelDecision` shows which themes were tried |
 | All columns mapped to `__extra__` | Model decision failed + repair loop exhausted | Check LLM connectivity and model catalog availability |
 
 ### 12.2 Debugging Column Mapping
@@ -886,7 +939,7 @@ RETURN count(parent) AS unnormalized_count;
 
 ### 13.1 LLM Call Budget
 
-Each sheet requires exactly 3 LLM calls (classify theme, decide model, map columns). Normalization adds additional calls proportional to unique source-value combinations divided by `normalization_batch_size`.
+Each sheet requires 3 LLM calls (classify theme, decide model, map columns), plus one `decide_model` call per alternative theme tried (at most 2, only when no model was found with the previous theme). Normalization adds additional calls proportional to unique source-value combinations divided by `normalization_batch_size`.
 
 For a file with N sheets and M unique normalization entries per type:
 

@@ -74,9 +74,12 @@ session per call instead of sharing one. A sink may also implement the optional
 element; `replace_raw_extraction_results` and `link_raw_column_values` call them when the
 sink defines them and otherwise loop over the per-row methods (the Neo4j sink does this).
 `store.extraction.sink(shared_transaction=True)` (only when
-`store.extraction.supports_shared_transaction` is true, as on the SQL stores) makes every call
-of the sink part of one transaction, which `write_extraction_subgraph(...,
-shared_transaction=True)` uses to write a whole tabular row atomically.
+`store.extraction.supports_shared_transaction` is true: the SQL stores and, since 0.8.0, Neo4j)
+makes every call of the sink part of one transaction, which `write_extraction_subgraph(...,
+shared_transaction=True)` uses to write a whole tabular row atomically. A call cannot be retried
+alone inside that transaction, so the caller repeats the whole block through
+`store.extraction.retry_shared_transaction(work)`, which retries the store's transient errors
+within the tabular budget (300 s). The base implementation runs `work` once.
 
 ::: scinr.newton.graph.sinks
 

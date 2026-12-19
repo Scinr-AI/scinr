@@ -96,6 +96,7 @@ The `NormalizationEngine` calls `get_normalization_specs(model_class)` for each 
 - **`field_name`** — the name of the normalization target field on the parent model
 - **`target_type`** — the Pydantic class of the normalized model (extracted from the field annotation, handling `X | None`, `list[X]`, `Annotated[X, ...]`)
 - **`source_fields`** — the list of source field names declared in `normalization_source_fields`, or `None` if omitted (implicit fallback)
+- **`is_list`** — `True` when the annotation is a list of models (`list[X]`, `list[X] | None`, `Annotated[list[X], ...]`). The LLM is then asked for a list, and the field receives a list with every element
 
 ```python
 # detector.py — simplified
@@ -111,6 +112,7 @@ def get_normalization_specs(model_class: type[BaseModel]) -> list[NormalizationS
             field_name=field_name,
             target_type=target_type,
             source_fields=source_fields if source_fields else None,
+            is_list=_is_list_annotation(field_info.annotation),
         ))
     return specs
 ```
@@ -129,34 +131,34 @@ class NormalizationEntry:
     field_name: str             # e.g. "normalized_address"
     target_type: type[BaseModel]  # e.g. NormalizedAddress
     source_values: dict[str, object]  # e.g. {"raw_address": "123 Main St..."}
-    unique_key: str             # "{target_type_name}:{md5_hash}"
+    unique_key: str             # "{target_type_name}:{md5_hash}" ("{target_type_name}[]:{md5_hash}" for lists)
     row_indices: list[int]      # deprecated: no longer populated (rows are streamed, not indexed)
+    is_list: bool               # the LLM must return list[target_type]
 ```
 
-The **unique key** is constructed as `{target_type.__name__}:{md5_hash}` where the MD5 hash is computed from the sorted, lowercased string representation of the source values. This ensures identical source values across different rows produce the same key.
+The **unique key** is constructed as `{target_type.__name__}:{md5_hash}` where the MD5 hash is computed from the sorted, lowercased string representation of the source values. This ensures identical source values across different rows produce the same key. For a `list[X]` field the key is `X[]:{md5_hash}`, so a list field never shares a cached result with a simple `X` field that has the same source values.
 
 #### Phase 3: Batching (group by target type)
 
-Entries are grouped by `target_type.__name__` because the LLM structured output call requires a homogeneous target type. Within each group, entries are batched by `normalization_batch_size` (default: 5). Duplicate entries (same unique key from different rows) are deduplicated — only unique keys proceed to the LLM.
+Entries are grouped by `(target_type, is_list)` because the LLM structured output call requires a homogeneous output schema. Within each group, entries are batched by `normalization_batch_size` (default: 5). Duplicate entries (same unique key from different rows) are deduplicated — only unique keys proceed to the LLM.
 
 ```python
 # engine.py — simplified
-unique_entries: dict[str, list[NormalizationEntry]] = {}
+groups: dict[tuple[type, bool], list[NormalizationEntry]] = {}
 for entry in entries:
     if entry.unique_key in seen_keys:
         continue  # dedup
     seen_keys.add(entry.unique_key)
-    type_key = entry.target_type.__name__
-    unique_entries.setdefault(type_key, []).append(entry)
+    groups.setdefault((entry.target_type, entry.is_list), []).append(entry)
 ```
 
 #### Phase 4: LLM call (structured output)
 
 For each batch, the engine:
 
-1. Builds dynamic Pydantic output schemas (`BatchOutput` and `BatchResponse`) wrapping the target type
+1. Builds dynamic Pydantic output schemas (`BatchOutput` and `BatchResponse`) wrapping the target type (`result: X`, or `result: list[X]` for list fields)
 2. Calls `self.llm.with_structured_output(BatchResponse)` to create a structured-output LLM
-3. Builds a prompt with the system message and all entries' source data
+3. Builds a prompt with the system message and all entries' source data. Each entry is numbered (`--- Entry 1 ---`, `--- Entry 2 ---`, ...) and the LLM answers with that number, not with the long unique key
 4. Calls `ainvoke()` with retry via `with_llm_retry()`
 5. Coerces the result to `BatchResponse` (handles dict returns from some providers)
 
@@ -167,7 +169,7 @@ BatchOutput = type(
     f"BatchOutput_{target_type.__name__}",
     (BaseModel,),
     {
-        "__annotations__": {"key": str, "result": target_type},
+        "__annotations__": {"key": str, "result": target_type},  # list[target_type] if is_list
         "model_config": ConfigDict(extra="forbid"),
     },
 )
@@ -192,19 +194,26 @@ confidently identify from the source data. Leave uncertain fields as null.
 
 #### Phase 5: Result caching and application
 
-Results from the LLM are stored in `self.result_cache` keyed by unique key. The engine then applies each result back to the original model instances via `setattr`, with `object.__setattr__` as a fallback for models with `validate_assignment=True` or class identity mismatches:
+Each answer is paired with its entry in this order: entry number, full unique key, hash part of the key (only if it identifies a single entry of the batch). Unknown or duplicate answers are dropped with a warning. Matched results are stored in `self.result_cache` keyed by unique key, and applied to the instances with `setattr`:
 
 ```python
-def _apply_to_instance(self, instance_id, field_name, normalized, all_instances):
-    for _, instance in all_instances:
-        if id(instance) == instance_id:
-            try:
-                setattr(instance, field_name, normalized)
-            except Exception:
-                # Fallback: bypass Pydantic validation
-                object.__setattr__(instance, field_name, normalized)
-            return
+def apply_cached_to_instance(self, instance, field_name, unique_key) -> bool:
+    try:
+        setattr(instance, field_name, self.result_cache[unique_key])
+    except Exception:
+        # Not assigned: no unvalidated object is left in the field.
+        self.losses.add("normalization_rejected")
+        return False
+    return True
 ```
+
+A value the field rejects is never stored by bypassing validation: it is counted in `losses["normalization_rejected"]` and logged with the field and the key.
+
+#### Phase 5b: Revalidation of the row (tabular pipeline)
+
+A tabular row is built with `model_construct` (the data may not satisfy the model) and `validate_assignment` drops what a `mode="before"` validator changes in the assigned field itself. So, after the results are applied, each instance that received one is validated again with `model_validate`, as the document path would, and replaces the instance in the row. This recomputes the keys a parent derives for its children and converts the `dict` a validator put in a submodel field into submodel instances.
+
+If the instance does not validate (typically because a required field has no column, which is normal in a spreadsheet row), it is kept and the reserve plan runs field by field: each submodel field holding `dict` values is converted; in a list that does not convert as a whole, the items that fail are dropped. Counts: `submodel_items_dropped` for each dropped item, and `row_revalidation_failed` only when the reserve plan leaves a submodel unconverted or drops items; an instance that fails `model_validate` and is fully converted by the reserve plan is not counted. Rows without normalization are also revalidated when a submodel field holds a `dict`.
 
 #### Phase 6: Write to the graph
 
@@ -212,7 +221,27 @@ Once all normalization fields are populated, the instances proceed to the graph 
 
 ### Missing results retry
 
-If the LLM returns fewer results than entries in the batch (e.g., it skips one entry), the engine automatically retries the missing keys **once**. The retry is done with the same batch mechanism but only for the missing entries.
+If the LLM returns fewer results than entries in the batch (e.g., it skips one entry, or answers with a key that matches none), the engine re-sends each missing entry **on its own, once** (one LLM call per entry, inside the global LLM semaphore). An entry that still has no answer is counted in `losses["normalization_unanswered"]`; its field keeps its default value.
+
+### Losses
+
+Whatever normalization could not keep is counted, not only logged, and is returned in `DocumentResult.losses` (a `dict[str, int]`, `None` when nothing was lost) of the tabular stage; a document with `losses` appears in `PipelineResult.documents_with_omissions`:
+
+| Key | Meaning |
+|---|---|
+| `normalization_unanswered` | Normalization keys the LLM did not answer, even after the one-by-one retry (or whose batch call failed) |
+| `normalization_rejected` | Results that did not validate against the field they were meant for |
+| `row_revalidation_failed` | Row instances where the reserve plan, after `model_validate` failed, left a submodel unconverted or dropped items |
+| `submodel_items_dropped` | Items of a submodel list that could not be converted and were dropped |
+| `submodels_stringified` | A `dict` that reached the graph mapper for a submodel field and was stored as text |
+| `preamble_rows`, `extra_columns`, `ragged_rows`, `formulas_without_value`, `unmapped_columns` | What the CSV / XLSX reader and the column mapping could not keep as data; see [Tabular pipeline §5.4](tabular-pipeline.md#54-what-is-counted-as-lost) |
+
+The preprocess stage reports its own keys in the same field (`DocumentResult.losses` of the `preprocess` stage, copied from `IntermediateDocument.losses`; see [DOCX conversion](running-pipeline.md#docx-conversion)):
+
+| Key | Meaning |
+|---|---|
+| `docx_unknown_elements` | DOCX elements with text that no rule covers; written anyway by the generic branch |
+| `docx_numbering_unresolved` | DOCX paragraphs whose automatic number could not be resolved |
 
 ---
 
@@ -561,6 +590,7 @@ class NormalizationEngine:
         llm: BaseLanguageModel,
         batch_size: int = 5,
         concurrency: int = 5,  # kept for API compat, not used
+        losses: LossCounter | None = None,  # accumulator of what could not be normalized
     ) -> None:
 
     async def normalize_instances(
@@ -571,8 +601,7 @@ class NormalizationEngine:
     async def process_key_batch(
         self,
         entries: list[NormalizationEntry],
-        retry_count: int = 0,
-    ) -> dict[str, BaseModel]:
+    ) -> dict[str, BaseModel | list[BaseModel]]:
 
     def apply_cached_to_instance(
         self,
@@ -589,6 +618,7 @@ class NormalizationEngine:
 | `llm` | `BaseLanguageModel` | — | LangChain LLM for normalization calls |
 | `batch_size` | `int` | `5` | Maximum entries per LLM batch call |
 | `concurrency` | `int` | `5` | **Deprecated** — kept for API compatibility. Real concurrency is governed by `config.get_llm_semaphore()` |
+| `losses` | `LossCounter \| None` | `None` | Accumulator of what could not be normalized (`normalization_unanswered`, `normalization_rejected`); the engine keeps its own when omitted. Exposed as `engine.losses` |
 
 The `concurrency` parameter is no longer used to create a local semaphore. All LLM calls (extraction, entity extraction, annotation, normalization) share a single global semaphore from `config.get_llm_semaphore()` to avoid exceeding the Bedrock botocore connection pool.
 
@@ -598,12 +628,13 @@ The main entry point. Takes a list of `(model_class, instance)` tuples and retur
 
 **Internal phases:**
 
-1. **Collect entries** — scan each instance's model class for normalization specs, extract source values, build unique keys
-2. **Build key-to-targets map** — maps each unique key to the list of `(instance_id, field_name)` pairs that need the result
-3. **Group by target type** — separate entries by `target_type.__name__` (LLM needs homogeneous batches)
-4. **Deduplicate** — skip entries with duplicate unique keys (same source values from different rows)
-5. **Batch and dispatch** — split each type group into batches of `batch_size`, create async tasks with `get_llm_semaphore()`
-6. **Await all tasks** — `asyncio.gather(*tasks)` runs all batches concurrently (bounded by global semaphore)
+1. **Collect entries** — scan each instance's model class for normalization specs, extract source values, build unique keys (`NormalizationEngine.make_unique_key`)
+2. **Group by `(target_type, is_list)`** — the LLM needs homogeneous batches
+3. **Deduplicate** — skip entries with duplicate unique keys (same source values from different rows)
+4. **Batch and process** — split each group into batches of `batch_size` and run [`process_key_batch()`](#process_key_batch) on each under `get_llm_semaphore()`; `asyncio.gather(*tasks)` runs them concurrently (bounded by the global semaphore)
+5. **Apply** — assign each cached result to every instance that asked for it (`apply_cached_to_instance()`)
+
+It shares the whole core with the streaming path (`process_key_batch`): there is a single implementation of batching, matching, retry and application.
 
 ### `process_key_batch()`
 
@@ -613,20 +644,20 @@ Returns `{unique_key: normalized_result}` for successfully processed keys. Resul
 
 **Internal flow:**
 
-1. Validate all entries share the same `target_type`
-2. Build dynamic `BatchOutput` and `BatchResponse` schemas
+1. Split the entries by `(target_type, is_list)` (one LLM call each)
+2. Build dynamic `BatchOutput` and `BatchResponse` schemas (`result: X` or `result: list[X]`)
 3. Create structured-output LLM: `self.llm.with_structured_output(BatchResponse)`
-4. Build prompt messages via `_build_batch_messages()`
+4. Build prompt messages via `_build_batch_messages()` (entries numbered from 1)
 5. Call LLM with retry: `await with_llm_retry(lambda: structured_llm.ainvoke(messages))`
 6. Coerce result to `BatchResponse` (handles dict returns)
-7. Cache results in `self.result_cache`
-8. Retry missing keys once (if `retry_count < 1`)
+7. Match answers to entries (number, full key, hash) and cache them in `self.result_cache`
+8. Re-send each unanswered entry on its own, once; count the ones that stay unanswered in `self.losses`
 
 ### `apply_cached_to_instance()`
 
-Applies a cached normalization result to a specific instance field. Returns `True` if the key was found and applied, `False` otherwise.
+Applies a cached normalization result to a specific instance field. Returns `True` if the key was found and the value assigned, `False` otherwise.
 
-Uses `setattr()` with `object.__setattr__()` fallback to handle models with `validate_assignment=True`.
+Uses `setattr()`. A value the field does not accept is **not** assigned (there is no `object.__setattr__` fallback): it is counted in `losses["normalization_rejected"]` and logged.
 
 ### `_build_batch_messages()`
 
@@ -642,15 +673,15 @@ Constructs the prompt for a batch of entries:
 "Normalize the following extracted data entries into structured format.
 
 For each entry, return a result with:
-- key: the exact unique key from the entry (must match exactly)
+- key: the entry number (for example "1")
 - result: the normalized structured output
 
 Entries:
---- Entry NormalizedAddress:abc123 ---
+--- Entry 1 ---
 Source data:
   raw_address: 123 Main St, Springfield, IL 62704
 
---- Entry NormalizedAddress:def456 ---
+--- Entry 2 ---
 Source data:
   raw_address: 456 Oak Ave, Portland, OR 97201
 
@@ -691,7 +722,7 @@ Sorting ensures the hash is independent of dict ordering. Lowercasing ensures ca
 
 ### Caching (deduplication)
 
-The engine caches results by unique key (`{target_type}:{md5_hash}`). This means:
+The engine caches results by unique key (`{target_type}:{md5_hash}`, `{target_type}[]:{md5_hash}` for list fields). This means:
 
 - **Identical source values** across rows trigger only one LLM call
 - **Different source values** for the same target type still batch together
@@ -742,9 +773,9 @@ configure(
 The normalization-first write path in `tabular/graph_writer.py` performs a **pre-scan** of all rows before any LLM calls:
 
 1. Scans all rows to build a global dedup map of unique normalization keys
-2. Groups unique keys by target type
-3. Dispatches all key batches concurrently via `asyncio.gather()`
-4. Instantiates composites with cached normalization results
+2. Groups unique keys by target type and list-ness
+3. Dispatches all key batches concurrently (at most `llm_concurrency` tasks alive, under the global LLM semaphore)
+4. Instantiates composites with cached normalization results and revalidates them
 5. Writes to the graph in row batches
 
 This approach ensures:
@@ -870,9 +901,9 @@ This triggers two separate LLM calls (different target types) with the same sour
 | Slow normalization | Too many unique entries | Check for dedup opportunities |
 | LLM errors | `normalization_llm` not configured and main LLM unavailable | Pass `normalization_llm` or verify main `llm` |
 | LLM errors | Context overflow (too many entries per batch) | Decrease `normalization_batch_size` |
-| Missing results | LLM skipped an entry in the batch | Engine retries once; check logs for warnings |
+| Missing results | LLM skipped an entry in the batch, or answered with an unknown key | Engine re-sends each missing entry on its own, once; what stays unanswered is counted in `losses["normalization_unanswered"]` |
 | Type errors | Target type not a Pydantic model | Ensure annotation resolves to `BaseModel` subclass |
-| Validation errors | `validate_assignment=True` rejecting normalized value | Engine uses `object.__setattr__` fallback automatically |
+| Validation errors | `validate_assignment=True` rejecting normalized value | The value is not assigned; it is counted in `losses["normalization_rejected"]` and logged with the field and key. Fix the target model or the prompt |
 
 ### Debug logging
 
@@ -899,7 +930,7 @@ Key log messages to watch for:
 "Normalization batch returned {N} results"
 
 # Missing results retry
-"Normalization: {N}/{M} results missing, retrying: {keys}"
+"Normalization: {N}/{M} results missing, retrying one by one: {keys}"
 
 # Batch failure
 "Normalization batch failed for {TargetType} ({N} entries): {error}"
