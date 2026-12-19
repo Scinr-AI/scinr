@@ -27,7 +27,7 @@ Every group has its final signatures.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Hashable, Iterable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Hashable, Iterable, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, AbstractContextManager
 from typing import TYPE_CHECKING, Any, Literal, Protocol, TypeVar
 
@@ -362,6 +362,11 @@ class ExtractionOps(ABC):
     supports_shared_transaction: bool = False
     """Whether :meth:`sink` can run all its calls in one transaction (``shared_transaction=True``)."""
 
+    prewrites_shared_nodes: bool = False
+    """Whether the tabular writer writes the nodes rows share before the rows themselves
+    (``prewrite_shared_nodes``). Only worth it where a row transaction that finds a node
+    up to date takes no lock on it (Neo4j); the SQL stores update the row anyway."""
+
     @abstractmethod
     async def fetch_targets(
         self,
@@ -409,7 +414,8 @@ class ExtractionOps(ABC):
         ``write_extraction_subgraph`` and ``write_triple_subgraph`` in
         :mod:`scinr.newton.entity_extraction.graph_mapper`, which walk the
         extracted instance and call the sink once per statement. Calls are
-        autocommit. Engine failures leave the sink methods as ``GraphError``.
+        autocommit unless *shared_transaction*. Engine failures leave the sink
+        methods as ``GraphError``.
 
         Args:
             shared_transaction: Run every call of the sink in ONE transaction, committed when
@@ -420,6 +426,19 @@ class ExtractionOps(ABC):
         Raises:
             GraphError: If the engine fails.
         """
+
+    async def retry_shared_transaction(self, work: Callable[[], Awaitable[T]]) -> T:
+        """Run *work*, a whole ``sink(shared_transaction=True)`` block, again on a transient error.
+
+        A sink call cannot be retried alone inside a shared transaction (the engine has already
+        spoiled it), so the caller repeats the whole block, which rolled back entirely. The
+        store decides what is transient and how long to keep trying (the tabular budget).
+        The default runs *work* once, for a store without ``supports_shared_transaction``.
+
+        Raises:
+            Exception: The last error, once it is not transient or the budget is used up.
+        """
+        return await work()
 
 
 class TabularOps(ABC):

@@ -702,9 +702,11 @@ async def write_extraction_subgraph(
         Deterministic UID for the ExtractionResult node.
     shared_transaction:
         Write the whole subgraph in ONE transaction (the tabular writer does): either all of it
-        is written or none, and a transient engine error repeats the whole subgraph (within
-        ``TABULAR_RETRY_BUDGET``), which is safe because the old ExtractionResult is deleted
-        first. Only for a store that supports it (SQL); any other store writes as usual.
+        is written or none, and a transient engine error (a deadlock with another row over a
+        shared node) repeats the whole subgraph (``store.extraction.retry_shared_transaction``,
+        within the tabular budget). The failed attempt rolled back entirely, so the repeat finds
+        no ExtractionResult of its own to delete. Only for a store that supports it (SQL, Neo4j);
+        any other store writes as usual.
 
     Raises
     ------
@@ -726,20 +728,27 @@ async def write_extraction_subgraph(
         )
         return
 
-    from scinr.newton.sql.retry import TABULAR_RETRY_BUDGET, with_sql_retry
+    # Each attempt counts its losses apart: only those of the attempt that commits count
+    # (a repeated row is not lost twice, and a row that is never written loses nothing more)
+    attempt_losses = LossCounter()
 
-    await with_sql_retry(
-        lambda: _write_extraction_subgraph_once(
-            node_full_id,
-            composite_instance,
-            primary_model_class,
-            complementary_model_classes,
-            document_name,
-            extraction_uid,
-            shared_transaction=True,
-        ),
-        max_elapsed=TABULAR_RETRY_BUDGET,
-    )
+    async def attempt() -> None:
+        nonlocal attempt_losses
+        attempt_losses = LossCounter()
+        with collecting(attempt_losses):
+            await _write_extraction_subgraph_once(
+                node_full_id,
+                composite_instance,
+                primary_model_class,
+                complementary_model_classes,
+                document_name,
+                extraction_uid,
+                shared_transaction=True,
+            )
+
+    await extraction.retry_shared_transaction(attempt)
+    for key, count in attempt_losses.items():
+        record_loss(key, count)
 
 
 async def _write_extraction_subgraph_once(
@@ -865,6 +874,198 @@ async def _write_extraction_subgraph_once(
         node_full_id,
         len(entity_nodes),
     )
+
+
+# ---------------------------------------------------------------------------
+# Shared nodes of a batch of rows, written once before the rows
+# ---------------------------------------------------------------------------
+
+#: Calls of one prewrite transaction (the rest go in the next one), to bound its size.
+PREWRITE_CALLS_PER_TRANSACTION = 1000
+
+#: Sink calls that MERGE a node other rows can reach too, and the argument naming that node.
+_SHARED_NODE_ARG = {
+    "merge_keyed_instance": "child_uid",
+    "merge_instance_shell": "tgt_uid",
+    "merge_labeled_entity": "uid",
+}
+#: Sink calls that write on, or link from, an existing node: (argument naming the node it
+#: starts from, argument naming the node it links to or ``None``).
+_FROM_NODE_ARGS = {
+    "link_reference": ("parent_uid", "le_uid"),
+    "link_instance_relationship": ("src_uid", "tgt_uid"),
+    "set_instance_properties": ("parent_uid", None),
+    "link_field_relationship": ("src_uid", "tgt_uid"),
+}
+
+
+class _RecordingSink:
+    """An extraction sink that writes nothing and keeps every call a traversal makes."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+
+    def __getattr__(self, name: str) -> Any:
+        import inspect
+
+        from scinr.newton.graph.sinks import ExtractionSink
+
+        signature = inspect.signature(getattr(ExtractionSink, name))
+
+        async def record(*args: Any, **kwargs: Any) -> None:
+            bound = signature.bind(None, *args, **kwargs)
+            bound.apply_defaults()
+            arguments = dict(bound.arguments)
+            arguments.pop("self", None)
+            self.calls.append((name, arguments))
+
+        return record
+
+
+async def prewrite_shared_nodes(rows: list[tuple[str, BaseModel]]) -> int:
+    """Write, once and before the rows themselves, the nodes two or more *rows* share.
+
+    The tabular writer writes each row in its own transaction and several rows at once. A
+    row keeps its locks until it commits, so rows that MERGE the same node (the organisation
+    or substance a whole sheet repeats) and append their job to its provenance would take
+    turns on it, or deadlock. Written here first, those nodes already carry this job's
+    provenance, properties and links when the rows write: a row's MERGE only matches them and
+    its conditional SET writes nothing, so the rows no longer wait on each other.
+
+    Only writes that two or more rows make: each of those rows writes them again in its own
+    transaction (idempotently), so the prewrite adds nothing a successful row would not
+    write. A write can outlive its rows only when every row that makes it fails (for
+    example all the rows of the batch); then no ``ExtractionResult`` reaches its nodes and
+    ``collect_orphans()`` removes them. A write left out here, or a prewrite that fails,
+    costs contention, not data. Only for a store with ``prewrites_shared_nodes`` (Neo4j).
+
+    Args:
+        rows: ``(StructureNode id, composite instance)`` of each row with a model, in order.
+            The provenance of the first row is used for all of them (the rows of one sheet
+            come from the same job).
+
+    Returns:
+        Number of sink calls written (0 when nothing is shared, or the store does not
+        prewrite).
+
+    Raises:
+        GraphError: If the engine fails (after the store's retries).
+    """
+    extraction = get_graph_store().extraction
+    if len(rows) < 2 or not getattr(extraction, "prewrites_shared_nodes", False):
+        return 0
+    async with extraction.sink() as sink:
+        raw = await sink.read_node_provenance(rows[0][0])
+    if raw is None:
+        return 0  # the rows fail on their own, with the error of a missing StructureNode
+    prov = _provenance(raw, rows[0][0])
+
+    # 1. Record what each row would write (no losses are counted outside the writer's collector)
+    per_row: list[list[tuple[str, dict[str, Any]]]] = []
+    for _, composite in rows:
+        recorder = _RecordingSink()
+        entity_nodes: dict[str, str] = {}
+        await _write_model_fields(
+            sink=recorder,  # type: ignore[arg-type]
+            instance=composite,
+            parent_uid="",
+            parent_label="ExtractionResult",
+            field_path_prefix="",
+            entity_nodes=entity_nodes,
+            depth=0,
+            prov=prov,
+        )
+        await _apply_field_relationships(
+            sink=recorder,  # type: ignore[arg-type]
+            instance=composite,
+            entity_nodes=entity_nodes,
+            field_path_prefix="",
+        )
+        per_row.append(recorder.calls)
+
+    # 2. The nodes two or more rows reach
+    rows_per_node: dict[str, int] = {}
+    for calls in per_row:
+        for uid in {
+            args[_SHARED_NODE_ARG[name]] for name, args in calls if name in _SHARED_NODE_ARG
+        }:
+            rows_per_node[uid] = rows_per_node.get(uid, 0) + 1
+    shared = {uid for uid, count in rows_per_node.items() if count >= 2}
+    if not shared:
+        return 0
+
+    # 3. The calls that write those nodes, their properties and the links between them, as
+    #    each row would make them (a shared child of the row's own node becomes a shell)
+    def candidates(calls: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
+        out: list[tuple[str, dict[str, Any]]] = []
+        for name, args in calls:
+            if name == "merge_keyed_instance":
+                if args["parent_uid"] in shared:
+                    out.append((name, args))  # links the shared parent to its child
+                elif args["child_uid"] in shared:
+                    # The parent is the row's own node: only the shared child is written here
+                    shell = {k: args[k] for k in ("model_class", "key_fields", "prov")}
+                    out.append(("merge_instance_shell", {"tgt_uid": args["child_uid"], **shell}))
+            elif name in ("merge_instance_shell", "merge_labeled_entity"):
+                if args[_SHARED_NODE_ARG[name]] in shared:
+                    out.append((name, args))
+            elif name in _FROM_NODE_ARGS and args[_FROM_NODE_ARGS[name][0]] in shared:
+                out.append((name, args))
+        return out
+
+    def call_key(name: str, args: dict[str, Any]) -> str:
+        return repr((name, sorted(args.items())))
+
+    per_row_candidates = [candidates(calls) for calls in per_row]
+    # 4. Only the calls two or more rows make: a call of a single row stays in that row, so a
+    #    row that fails leaves nothing of its own behind
+    rows_per_call: dict[str, int] = {}
+    for row_calls in per_row_candidates:
+        for key in {call_key(name, args) for name, args in row_calls}:
+            rows_per_call[key] = rows_per_call.get(key, 0) + 1
+    # A link needs the node it points to: the call that merges that node goes first (a link
+    # to a node that is not there matches nothing). The rows that make the link merge it too.
+    creating: dict[str, tuple[str, dict[str, Any]]] = {}
+    for calls in per_row:
+        for name, args in calls:
+            if name in ("merge_instance_shell", "merge_labeled_entity"):
+                creating.setdefault(args[_SHARED_NODE_ARG[name]], (name, args))
+    selected: list[tuple[str, dict[str, Any]]] = []
+    seen: set[str] = set()
+
+    def add(name: str, args: dict[str, Any]) -> None:
+        key = call_key(name, args)
+        if key not in seen:
+            seen.add(key)
+            selected.append((name, args))
+
+    for row_calls in per_row_candidates:
+        for name, args in row_calls:
+            if rows_per_call[call_key(name, args)] < 2:
+                continue
+            target_arg = _FROM_NODE_ARGS.get(name, (None, None))[1]
+            target = args[target_arg] if target_arg else None
+            if target is not None and target in creating:
+                add(*creating[target])
+            add(name, args)
+
+    # 5. Written in transactions of bounded size, each one repeated whole on a transient error
+    for start in range(0, len(selected), PREWRITE_CALLS_PER_TRANSACTION):
+        chunk = selected[start : start + PREWRITE_CALLS_PER_TRANSACTION]
+
+        async def write_chunk(chunk: list[tuple[str, dict[str, Any]]] = chunk) -> None:
+            async with extraction.sink(shared_transaction=True) as tx_sink:
+                for name, args in chunk:
+                    await getattr(tx_sink, name)(**args)
+
+        await extraction.retry_shared_transaction(write_chunk)
+    log.info(
+        "prewrite_shared_nodes: %d node(s) shared by two or more of %d rows, %d call(s) written",
+        len(shared),
+        len(rows),
+        len(selected),
+    )
+    return len(selected)
 
 
 async def write_triple_subgraph(

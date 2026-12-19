@@ -9,14 +9,15 @@ lives in :mod:`scinr.newton.entity_extraction.graph_mapper` and calls the sink
 once per statement, in the order the statements were always emitted.
 
 The sink uses **one session** for a whole write, with autocommit statements, and
-keeps the retries that wrapped the same statements before the split.
-Semaphores are the callers' business.
+keeps the retries that wrapped the same statements before the split. The tabular
+writer asks for a shared transaction instead: one explicit transaction per row,
+repeated whole on a transient error. Semaphores are the callers' business.
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -28,10 +29,11 @@ from scinr.newton.graph.base import ExtractionOps
 from scinr.newton.graph.neo4j import driver as _driver
 from scinr.newton.graph.neo4j._shared import (
     delete_stale_extraction_result,
+    provenance_changed_condition,
     provenance_set_clause,
 )
 from scinr.newton.graph.neo4j.errors import neo4j_errors
-from scinr.newton.graph.neo4j.retry import with_neo4j_retry
+from scinr.newton.graph.neo4j.retry import TABULAR_RETRY_BUDGET, with_neo4j_retry
 from scinr.newton.graph.types import Provenance, RawProvenance
 from scinr.newton.utils.tenancy import tenant_key
 
@@ -65,18 +67,76 @@ class Neo4jExtractionSink:
     Each method is one autocommit statement with the Cypher the extraction
     writers always ran; the ones that were retried on transient errors still
     are. Built by :meth:`Neo4jExtractionOps.sink`.
+
+    With *shared_transaction* the runner is an explicit transaction that the caller
+    opened (``_open_extraction_sink`` does): nothing commits until the caller's block
+    ends, and a failure rolls back the whole block. A statement cannot be retried
+    alone then (a deadlock has already terminated the transaction on the server), so
+    no method retries and the retry belongs to the caller, which repeats the whole
+    block (``write_extraction_subgraph`` through
+    :meth:`Neo4jExtractionOps.retry_shared_transaction`).
+
+    A shared transaction keeps every lock until it commits, so in that mode the sink avoids
+    the locks other rows would queue on (the rows of a sheet share their CatalogModel and,
+    often, the same normalized organisations and substances):
+
+    * a relationship from a node this transaction created (its ExtractionResult, a keyless
+      ModelInstance) is created after checking it does not exist, not MERGEd: MERGE locks
+      both ends until commit, and nobody else can see those nodes before it anyway;
+    * a node that is matched is only SET when the values would change (a SET locks it).
+
+    Autocommit statements keep the Cypher they always had.
     """
 
-    def __init__(self, session) -> None:
-        self._session = session
+    def __init__(self, runner, *, shared_transaction: bool = False) -> None:
+        # An AsyncSession (autocommit statements) or an AsyncTransaction (shared transaction)
+        self._runner = runner
+        self._shared = shared_transaction
         # Data tenant of each ExtractionResult this sink created, to check its catalog links
         self._result_tenants: dict[str, str] = {}
+        # uids of the nodes created by this sink (ExtractionResult, keyless ModelInstances)
+        self._created: set[str] = set()
+
+    async def _retried(self, work: Callable[[], Awaitable[Any]]) -> Any:
+        """Run one statement, retried on transient errors unless it is inside a shared transaction."""
+        if self._shared:
+            return await work()
+        return await with_neo4j_retry(work)
+
+    def _owns(self, uid: str) -> bool:
+        """Whether *uid* is a node created inside this sink's shared transaction (no one else
+        can see it until the commit)."""
+        return self._shared and uid in self._created
+
+    def _link(self, src: str, rel: str, tgt: str, *, owned: bool) -> str:
+        """The clause that links *src* to *tgt* by *rel* (a pattern such as ``[:`R`]``).
+
+        MERGE, or, when *src* is owned by this transaction, a CREATE guarded by a check that the
+        relationship is not there yet: the same result without the MERGE lock on *tgt*.
+        """
+        if not owned:
+            return f"MERGE ({src})-{rel}->({tgt})"
+        return (
+            f"WITH {src}, {tgt} WHERE NOT EXISTS {{ ({src})-{rel}->({tgt}) }}\n"
+            f"CREATE ({src})-{rel}->({tgt})"
+        )
+
+    def _on_match_set(self, carry: str, set_clause: str, changed: str) -> str:
+        """The ``ON MATCH SET`` of a MERGE, which in a shared transaction writes only when
+        *changed* (a Cypher condition) holds. *carry* lists the variables the rest of the
+        statement uses."""
+        if not self._shared:
+            return f"ON MATCH  SET {set_clause}"
+        return (
+            f"WITH {carry}\n"
+            f"FOREACH (_ IN CASE WHEN {changed} THEN [1] ELSE [] END | SET {set_clause})"
+        )
 
     # ── Shared ────────────────────────────────────────────────────────────
 
     @neo4j_errors()
     async def read_node_provenance(self, node_full_id: str) -> RawProvenance | None:
-        result = await self._session.run(
+        result = await self._runner.run(
             "MATCH (n:StructureNode {id: $nid}) "
             "RETURN count(n) AS cnt, n.tenant_id AS tenant_id, "
             "n.created_by_user_id AS created_by_user_id, n.job_id AS job_id",
@@ -96,7 +156,7 @@ class Neo4jExtractionSink:
 
     @neo4j_errors()
     async def delete_stale_extraction_result(self, node_full_id: str) -> None:
-        await delete_stale_extraction_result(self._session, node_full_id)
+        await delete_stale_extraction_result(self._runner, node_full_id)
 
     @neo4j_errors()
     async def create_extraction_result(
@@ -121,7 +181,7 @@ class Neo4jExtractionSink:
                 "spec_hash": spec_hash,
             }
         trace_props = "".join(f",\n                {key}: ${key}" for key in trace)
-        await self._session.run(
+        await self._runner.run(
             f"""
             MATCH (n:StructureNode {{id: $nid}})
             CREATE (er:ExtractionResult {{
@@ -145,6 +205,7 @@ class Neo4jExtractionSink:
             **trace,
         )
         self._result_tenants[uid] = prov.tenant_id
+        self._created.add(uid)
 
     @neo4j_errors()
     async def link_catalog_model(
@@ -152,7 +213,7 @@ class Neo4jExtractionSink:
     ) -> None:
         data_tenant = self._result_tenants.get(er_uid)
         if data_tenant is None:
-            result = await self._session.run(
+            result = await self._runner.run(
                 "MATCH (er:ExtractionResult {uid: $uid}) RETURN er.tenant_id AS tenant_id",
                 uid=er_uid,
             )
@@ -162,7 +223,15 @@ class Neo4jExtractionSink:
             data_tenant = self._result_tenants[er_uid] = record["tenant_id"]
         checked_data_link(catalog_tenant_id, data_tenant)
         params = dict(uid=er_uid, name=name, catalog_tenant=catalog_tenant_id)
-        if primary:
+        if self._owns(er_uid):
+            # Every row links the same CatalogModel: a MERGE would make them take turns
+            rel = "[:USES_PRIMARY_MODEL]" if primary else "[:USES_COMPLEMENTARY_MODEL]"
+            query = f"""
+            MATCH (er:ExtractionResult {{uid: $uid}})
+            MERGE (cm:CatalogModel {{tenant_id: $catalog_tenant, name: $name}})
+            {self._link("er", rel, "cm", owned=True)}
+            """
+        elif primary:
             query = """
             MATCH (er:ExtractionResult {uid: $uid})
             MERGE (cm:CatalogModel {tenant_id: $catalog_tenant, name: $name})
@@ -174,7 +243,7 @@ class Neo4jExtractionSink:
                 MERGE (cm:CatalogModel {tenant_id: $catalog_tenant, name: $name})
                 MERGE (er)-[:USES_COMPLEMENTARY_MODEL]->(cm)
                 """
-        await with_neo4j_retry(lambda: self._session.run(query, **params))
+        await self._retried(lambda: self._runner.run(query, **params))
 
     @neo4j_errors()
     async def merge_keyed_instance(
@@ -197,13 +266,18 @@ class Neo4jExtractionSink:
         else:
             rel = f"[:`{rel_name}` {{index: $idx}}]"
             extra = {"idx": list_index}
-        await self._session.run(
+        # The key is folded into the uid, so a matched node already has it (the raw value a
+        # later set_instance_properties writes over it is no change): only provenance counts
+        changed = provenance_changed_condition("child")
+        on_match = self._on_match_set("parent, child", f"{key_props_set}, {prov_set}", changed)
+        link = self._link("parent", rel, "child", owned=self._owns(parent_uid))
+        await self._runner.run(
             f"""
                     MATCH (parent:{parent_label} {{uid: $parent_uid}})
                     MERGE (child:ModelInstance {{uid: $child_uid}})
                     ON CREATE SET child.model_class = $model_class, {key_props_set}, {prov_set}
-                    ON MATCH  SET {key_props_set}, {prov_set}
-                    MERGE (parent)-{rel}->(child)
+                    {on_match}
+                    {link}
                     """,
             parent_uid=parent_uid,
             child_uid=child_uid,
@@ -231,7 +305,7 @@ class Neo4jExtractionSink:
         else:
             rel = f"[:`{rel_name}` {{index: $idx}}]"
             extra = {"idx": list_index}
-        await self._session.run(
+        await self._runner.run(
             f"""
                     MATCH (parent:{parent_label} {{uid: $parent_uid}})
                     CREATE (child:ModelInstance {{
@@ -249,6 +323,7 @@ class Neo4jExtractionSink:
             **extra,
             **_prov_params(prov),
         )
+        self._created.add(child_uid)
 
     @neo4j_errors()
     async def merge_labeled_entity(
@@ -262,13 +337,13 @@ class Neo4jExtractionSink:
             value=value,
             **_prov_params(prov),
         )
-        await with_neo4j_retry(
-            lambda: self._session.run(
+        await self._retried(
+            lambda: self._runner.run(
                 f"""
         MERGE (le:LabeledEntity {{uid: $uid}})
         ON CREATE SET le.label = $label, le.normalized_value = $normalized_value,
                       le.value = $value, {prov_set}
-        ON MATCH  SET {prov_set}
+        {self._on_match_set("le", prov_set, provenance_changed_condition("le"))}
         """,
                 **params,
             )
@@ -284,8 +359,25 @@ class Neo4jExtractionSink:
         list_index: int | None,
     ) -> None:
         _check_label(parent_label)
-        if list_index is None:
-            await self._session.run(
+        if self._owns(parent_uid):
+            props = (
+                "{field_name: $field_name}"
+                if list_index is None
+                else ("{field_name: $field_name, list_index: $idx}")
+            )
+            await self._runner.run(
+                f"""
+                MATCH (parent:{parent_label} {{uid: $parent_uid}})
+                MATCH (le:LabeledEntity {{uid: $le_uid}})
+                {self._link("parent", f"[:REFERENCES {props}]", "le", owned=True)}
+                """,
+                parent_uid=parent_uid,
+                le_uid=le_uid,
+                field_name=field_name,
+                **({} if list_index is None else {"idx": list_index}),
+            )
+        elif list_index is None:
+            await self._runner.run(
                 f"""
                 MATCH (parent:{parent_label} {{uid: $parent_uid}})
                 MATCH (le:LabeledEntity {{uid: $le_uid}})
@@ -296,7 +388,7 @@ class Neo4jExtractionSink:
                 field_name=field_name,
             )
         else:
-            await self._session.run(
+            await self._runner.run(
                 f"""
                             MATCH (parent:{parent_label} {{uid: $parent_uid}})
                             MATCH (le:LabeledEntity {{uid: $le_uid}})
@@ -314,18 +406,22 @@ class Neo4jExtractionSink:
     ) -> None:
         key_set = ", ".join(f"tgt.`{k}` = ${k}" for k in key_fields)
         prov_set = provenance_set_clause("tgt")
+        # As in merge_keyed_instance: the key is in the uid, only provenance counts
+        on_match = self._on_match_set(
+            "tgt", f"{key_set}, {prov_set}", provenance_changed_condition("tgt")
+        )
         params: dict[str, Any] = {
             "tgt_uid": tgt_uid,
             "model_class": model_class,
             **_prov_params(prov),
             **key_fields,
         }
-        await with_neo4j_retry(
-            lambda: self._session.run(
+        await self._retried(
+            lambda: self._runner.run(
                 f"""
                     MERGE (tgt:ModelInstance {{uid: $tgt_uid}})
                     ON CREATE SET tgt.model_class = $model_class, {key_set}, {prov_set}
-                    ON MATCH  SET {key_set}, {prov_set}
+                    {on_match}
                     """,
                 **params,
             )
@@ -337,12 +433,12 @@ class Neo4jExtractionSink:
     ) -> None:
         _check_label(src_label)
         params = {"src_uid": src_uid, "tgt_uid": tgt_uid}
-        await with_neo4j_retry(
-            lambda: self._session.run(
+        await self._retried(
+            lambda: self._runner.run(
                 f"""
                     MATCH (src:{src_label} {{uid: $src_uid}})
                     MATCH (tgt:ModelInstance {{uid: $tgt_uid}})
-                    MERGE (src)-[:`{rel_type}`]->(tgt)
+                    {self._link("src", f"[:`{rel_type}`]", "tgt", owned=self._owns(src_uid))}
                     """,
                 **params,
             )
@@ -354,15 +450,23 @@ class Neo4jExtractionSink:
     ) -> None:
         _check_label(parent_label)
         set_clause = ", ".join(f"parent.`{k}` = ${k}" for k in props)
-        await self._session.run(
-            f"MATCH (parent:{parent_label} {{uid: $parent_uid}}) SET {set_clause}",
+        where = ""
+        if self._shared:
+            # A node shared with other rows is SET only when a value would change
+            where = (
+                "WHERE "
+                + " OR ".join(f"NOT coalesce(parent.`{k}` = ${k}, false)" for k in props)
+                + " "
+            )
+        await self._runner.run(
+            f"MATCH (parent:{parent_label} {{uid: $parent_uid}}) {where}SET {set_clause}",
             parent_uid=parent_uid,
             **props,
         )
 
     @neo4j_errors()
     async def link_field_relationship(self, src_uid: str, tgt_uid: str, rel_type: str) -> None:
-        await self._session.run(
+        await self._runner.run(
             f"""
                             MATCH (src:LabeledEntity {{uid: $src_uid}})
                             MATCH (tgt:LabeledEntity {{uid: $tgt_uid}})
@@ -378,7 +482,7 @@ class Neo4jExtractionSink:
     async def delete_triple_extraction_result(self, node_full_id: str) -> None:
         # DETACH DELETE removes HAS_EXTRACTION and HAS_ENTITY relationships
         # but leaves :Entity nodes intact (they are deduplicated within a tenant).
-        await self._session.run(
+        await self._runner.run(
             """
             MATCH (n:StructureNode {id: $nid})-[:HAS_EXTRACTION]->(er:ExtractionResult)
             DETACH DELETE er
@@ -390,7 +494,7 @@ class Neo4jExtractionSink:
     async def create_triple_extraction_result(
         self, node_full_id: str, uid: str, document_name: str, timestamp: str, prov: Provenance
     ) -> None:
-        await self._session.run(
+        await self._runner.run(
             """
             MATCH (n:StructureNode {id: $nid})
             CREATE (er:ExtractionResult {
@@ -423,8 +527,8 @@ class Neo4jExtractionSink:
             value=value,
             **_prov_params(prov),
         )
-        await with_neo4j_retry(
-            lambda: self._session.run(
+        await self._retried(
+            lambda: self._runner.run(
                 f"""
                 MERGE (e:Entity {{uid: $uid}})
                 ON CREATE SET e.normalized_value = $normalized_value,
@@ -440,7 +544,7 @@ class Neo4jExtractionSink:
         self, er_uid: str, entity_uid: str, role: Literal["subject", "object"]
     ) -> None:
         if role == "subject":
-            await self._session.run(
+            await self._runner.run(
                 """
                 MATCH (er:ExtractionResult {uid: $er_uid})
                 MATCH (subj:Entity {uid: $subj_uid})
@@ -450,7 +554,7 @@ class Neo4jExtractionSink:
                 subj_uid=entity_uid,
             )
         elif role == "object":
-            await self._session.run(
+            await self._runner.run(
                 """
                 MATCH (er:ExtractionResult {uid: $er_uid})
                 MATCH (obj:Entity {uid: $obj_uid})
@@ -466,7 +570,7 @@ class Neo4jExtractionSink:
     async def merge_predicate(
         self, subj_uid: str, obj_uid: str, rel_type: str, predicate_raw: str
     ) -> None:
-        await self._session.run(
+        await self._runner.run(
             f"""
                 MATCH (subj:Entity {{uid: $subj_uid}})
                 MATCH (obj:Entity {{uid: $obj_uid}})
@@ -480,32 +584,46 @@ class Neo4jExtractionSink:
 
 
 @asynccontextmanager
-async def _open_extraction_sink() -> AsyncIterator[Neo4jExtractionSink]:
+async def _open_extraction_sink(
+    shared_transaction: bool = False,
+) -> AsyncIterator[Neo4jExtractionSink]:
     """One session on the shared async driver, closed when the block ends.
 
-    Driver errors raised while acquiring or closing the session are translated.
+    With *shared_transaction* every statement runs in one explicit transaction, committed
+    when the block ends and rolled back if it raises. Driver errors raised while acquiring
+    or closing the session, or while committing, are translated.
     """
     cfg = get_config()
     with neo4j_errors():
         driver = _driver.get_async_driver()
         async with driver.session(database=cfg.neo4j_database) as session:
-            yield Neo4jExtractionSink(session)
+            if not shared_transaction:
+                yield Neo4jExtractionSink(session)
+                return
+            # The transaction's context manager commits on a clean exit and rolls back otherwise
+            async with await session.begin_transaction() as tx:
+                yield Neo4jExtractionSink(tx, shared_transaction=True)
 
 
 class Neo4jExtractionOps(ExtractionOps):
     """Extraction operations over Neo4j (asynchronous, shared async driver)."""
 
+    supports_shared_transaction = True
+    prewrites_shared_nodes = True
+
     def sink(
         self, *, shared_transaction: bool = False
     ) -> AbstractAsyncContextManager[ExtractionSink]:
-        """Open the extraction sink: one session on the shared async driver, autocommit statements.
+        """Open the extraction sink: one session on the shared async driver.
 
-        Raises:
-            ValueError: If *shared_transaction* is set (this store does not support it).
+        Each call is an autocommit statement, or, with *shared_transaction*, all of them are
+        one explicit transaction committed when the block ends.
         """
-        if shared_transaction:
-            raise ValueError("The Neo4j extraction sink has no shared-transaction mode")
-        return _open_extraction_sink()
+        return _open_extraction_sink(shared_transaction)
+
+    async def retry_shared_transaction(self, work: Callable[[], Awaitable[Any]]) -> Any:
+        """Repeat *work* on a transient Neo4j error (a deadlock), within ``TABULAR_RETRY_BUDGET``."""
+        return await with_neo4j_retry(work, max_elapsed=TABULAR_RETRY_BUDGET)
 
     @neo4j_errors()
     async def fetch_targets(
