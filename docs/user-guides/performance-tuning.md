@@ -528,7 +528,6 @@ Measured with `scripts/memory_bench/bench_media.py` (tracemalloc, library only, 
 | --- | --- |
 | 300-page PDF, text only / with one image per page described | 1.9 / 23.9 MiB |
 | DOCX with 20 / 100 images, extra cost of describing them | +3.0 / +4.1 MiB |
-| PPTX with 20 / 100 images, extra cost of describing them | +3.7 / +3.7 MiB |
 | Audio of 30 min / 2 h | 1.5 / 1.5 MiB |
 | Video of 7.8 MB / 363 MB | 5.2 / 5.7 MiB |
 | 8 audios with `parallel_docs=4` | 1.4 MiB, one conversion in flight |

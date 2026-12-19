@@ -246,7 +246,7 @@ GridFS handles files of arbitrary size, removing the 16 MB BSON document limit. 
 
 #### `page_images` — Stored Images and Frames
 
-One document per described image stored at Stage 0: an embedded image of a DOCX, PPTX or PDF page (`kind: "embedded"`, its original bytes) or a described video frame (`kind: "frame"`, the JPEG that was described). See [Multimodal Ingestion](multimodal-ingestion.md#retrieving-images-and-frames) for what is and is not stored. The bytes live in the `page_image_binaries` GridFS bucket, never in `raw_binaries`.
+One document per described image stored at Stage 0: an embedded image of a DOCX or PDF page (`kind: "embedded"`, its original bytes) or a described video frame (`kind: "frame"`, the JPEG that was described). See [Multimodal Ingestion](multimodal-ingestion.md#retrieving-images-and-frames) for what is and is not stored. The bytes live in the `page_image_binaries` GridFS bucket, never in `raw_binaries`.
 
 ```json
 {

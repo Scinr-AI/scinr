@@ -118,12 +118,12 @@ mkdir -p raw_docs
 | :--- | :--- | :--- |
 | PDF | `.pdf` | Converted via the Mistral OCR API — requires `MISTRAL_API_KEY` |
 | Word | `.docx` | Full text + structure extraction |
-| Excel | `.xlsx`, `.xls` | Auto-routed to tabular pipeline |
+| Excel | `.xlsx` | Auto-routed to tabular pipeline |
 | CSV | `.csv` | Auto-routed to tabular pipeline |
 
-> **Roadmap:** `.pptx`, `.html`, `.json`, `.xml`, and `.txt` converters exist in the codebase but are not yet officially supported or tested. Stick to the formats above for production use.
+> **Blocked since 0.8.0:** `.pptx`, `.html`/`.htm`, `.txt`, `.md` and the JSON/XML API sources lose information silently, so they are not ingested; those files appear in `skipped` with the reason "unsupported format in this version". `.xls` files are recognised but rejected with an explicit error (Excel 97-2003 is not supported; save them as `.xlsx`).
 
-> **Warning:** Tabular files (`.csv`, `.xlsx`, `.xls`) are automatically routed to the tabular pipeline and bypass the standard extraction flow (Stages 0–4). This is intentional — spreadsheets have a fundamentally different structure than narrative documents.
+> **Warning:** Tabular files (`.csv`, `.xlsx`) are automatically routed to the tabular pipeline and bypass the standard extraction flow (Stages 0–4). This is intentional — spreadsheets have a fundamentally different structure than narrative documents.
 
 ---
 

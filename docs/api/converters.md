@@ -12,23 +12,17 @@ Document format converters used in Stage 0 (Preprocess).
 
 ## Format Converters
 
+The PPTX, HTML, TXT/MD and API JSON/XML converters are not registered since 0.8.0 (they lose information silently), so they are not documented here; `convert_api()` always raises.
+
 ::: scinr.newton.converters.pdf
 
 ::: scinr.newton.converters.docx
 
-::: scinr.newton.converters.pptx
+::: scinr.newton.converters.docx_numbering
 
 ::: scinr.newton.converters.xlsx
 
 ::: scinr.newton.converters.csv
-
-::: scinr.newton.converters.html
-
-::: scinr.newton.converters.api_json
-
-::: scinr.newton.converters.api_xml
-
-::: scinr.newton.converters.text
 
 ## Image, Audio and Video Converters
 

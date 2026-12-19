@@ -108,7 +108,7 @@ See [Multimodal Ingestion](user-guides/multimodal-ingestion.md). `vision_llm` an
 
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `DESCRIBE_EMBEDDED_IMAGES` | `true` | Describe the embedded images of PDF, DOCX and PPTX. **Only acts with a `vision_llm` configured**; without one, nothing is requested from Mistral and no image blob is read. |
+| `DESCRIBE_EMBEDDED_IMAGES` | `true` | Describe the embedded images of PDF and DOCX. **Only acts with a `vision_llm` configured**; without one, nothing is requested from Mistral and no image blob is read. |
 | `STORE_DESCRIBED_IMAGES` | `true` | Store the original of each embedded image that gets a description. Only acts with a persistent storage backend that stores images (`RawFileRepository.stores_images`). See [Retrieving images and frames](user-guides/multimodal-ingestion.md#retrieving-images-and-frames). |
 | `STORE_VIDEO_FRAMES` | `true` | Store each described video frame, with its instant. Long videos take about `video_frames_per_minute × minutes` JPEGs. |
 | `MEDIA_ERROR_STRATEGY` | `best_effort` | A failed embedded image, audio/video segment or frame: `best_effort` skips it and records it in `missing_images` / `missing_segments`; `fail_fast` fails the document. |

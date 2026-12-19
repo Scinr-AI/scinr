@@ -469,13 +469,37 @@ sources = await acme.summarize_sources(ignore_keys=IGNORE)
 
 An *empty* record has no fields; a *placeholder* has exactly one field and no extraction result
 points at it. `ignore_keys` are the bookkeeping keys that do not count as fields.
+The counts are computed inside the database (one grouped query per summary), not by loading
+the records.
+
+`ModelClassSummary.extracted` counts the records of the class that an `ExtractionResult` points
+at (the types chosen for extraction); it is independent of `records`.
+
+With `include_entities=True`, `summarize_model_classes` and `summarize_model_instance_links`
+also return the labeled entities:
+
+- a class row per entity label (`kind="entity"`, `records` = number of entities, `empty`,
+  `placeholders` and `extracted` are 0, `selectable` is `None`);
+- a link row per `(origin class, field_name, label)` of the `REFERENCES` edges
+  (`rel_type="REFERENCES"`, `to_kind="entity"`, `field_name` set, `to_empty` and
+  `from_to_empty` are 0). `shared` is how many of that row's entities are referenced by two
+  or more different classes, which is what unifies records of different types.
+
+`limit` applies after the entity rows are merged in. Without the flag, `kind` is `"model"`,
+`to_kind` is `"model"` and `field_name` and `shared` are `None`.
+
+`memory_fingerprint()` is a cheap read for caches: a `MemoryFingerprint` with the latest
+documents, total versions, newest `load_date`, frozen documents, newest `frozen_at` and the
+number of records in scope. It changes when something is ingested, deleted, frozen or
+restored.
 `summarize_sources` assigns a record to a source through its job ids, across every version of
 the same path.
 
 | Method | Returns |
 |---|---|
-| `summarize_model_classes(ignore_keys=, limit=)` | `list[ModelClassSummary]`, by `records` descending |
-| `summarize_model_instance_links(ignore_keys=, limit=)` | `list[ModelLinkSummary]`, by `links` descending |
+| `summarize_model_classes(ignore_keys=, limit=, include_entities=)` | `list[ModelClassSummary]`, by `records` descending |
+| `summarize_model_instance_links(ignore_keys=, limit=, include_entities=)` | `list[ModelLinkSummary]`, by `links` descending |
+| `memory_fingerprint()` | `MemoryFingerprint` of the scope |
 | `summarize_sources(ignore_keys=, limit=)` | `list[SourceSummary]`, newest `added_at` first |
 | `get_model_instance_links(uids, limit=)` | `list[ModelInstanceLink]`: relationships between records that touch any of `uids` (both ends in scope) |
 | `get_extraction_links(document_paths=, field_contains=, limit=)` | `list[ExtractionLink]`: extraction result to record, below the documents. Each `(key, value)` of `field_contains` is an AND condition (case-sensitive substring on a property of the extraction result or of the record) |
@@ -844,7 +868,7 @@ if original is not None:
     # or: data = await original.read()
 ```
 
-**Images and frames.** The described images of a page (embedded in DOCX, PPTX
+**Images and frames.** The described images of a page (embedded in DOCX
 or PDF) and the described video frames are stored with it (see
 [Multimodal Ingestion — Retrieving images and frames](multimodal-ingestion.md#retrieving-images-and-frames)):
 

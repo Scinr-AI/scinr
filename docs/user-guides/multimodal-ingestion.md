@@ -1,7 +1,7 @@
 # Multimodal Ingestion
 
 Since 0.5.0 `scinr` ingests images, audio and video, and describes the images
-embedded in PDF, DOCX and PPTX. Everything is turned into **text first**:
+embedded in PDF and DOCX. Everything is turned into **text first**:
 images become descriptions, audio becomes a transcription, and video becomes both.
 From there the document follows the usual pipeline (structure extraction,
 ingestion, annotation, entity extraction) with no change. The prompts, the graph
@@ -9,7 +9,7 @@ model, deletion, freezing and progress events are unchanged.
 
 | Input | What it becomes | Needs |
 | --- | --- | --- |
-| Images embedded in `.pdf`, `.docx`, `.pptx` | A description block in the page where the image is | `vision_llm` (and `describe_embedded_images=True`, the default) |
+| Images embedded in `.pdf`, `.docx` | A description block in the page where the image is | `vision_llm` (and `describe_embedded_images=True`, the default) |
 | `.jpg` `.jpeg` `.png` `.webp` `.tif` `.tiff` `.heic` `.heif` | One page: visible text transcribed, then a description | `vision_llm`; HEIC/HEIF also need `scinr[media]` |
 | `.mp3` `.m4a` `.wav` `.ogg` `.flac` | One page per segment, with its transcription | `transcriber`, `ffmpeg` |
 | `.mp4` `.mov` `.mkv` `.webm` | One page per segment: transcription, then described frames | `ffmpeg`; `transcriber` if it has audio; `vision_llm` for the frames |
@@ -184,7 +184,7 @@ The contract:
 
 ---
 
-## Embedded images (PDF, DOCX, PPTX)
+## Embedded images (PDF, DOCX)
 
 With a `vision_llm` configured and `describe_embedded_images=True` (the
 default), each embedded image is described and the description is written
@@ -207,7 +207,7 @@ The second quarter...
 
 - The block **replaces the image reference** `![…](ref)` in the markdown when
   the page has one (PDF via Mistral OCR, DOCX). Otherwise it goes **at the end
-  of the page**, in image order (PPTX).
+  of the page**, in image order.
 - **Trivial images are skipped** before anything is sent:
   - images whose shorter side is below `image_min_side_px` (64);
   - an image identical to one already seen in the document (a logo on every
@@ -224,13 +224,12 @@ Responses with images are much heavier than text only, so these PDFs are sent
 in chunks of `mistral_ocr_image_max_pages` (50) pages. Each chunk's images are
 described, and their bytes released, before the next chunk is sent.
 
-**DOCX.** The pictures of body paragraphs are covered, inline or floating.
-Images in headers, footers and table cells are not.
-
-**PPTX.** Every picture of a slide is covered, including those inside group
-shapes. With description off, the
-intermediate JSON of a PPTX no longer carries the base64 of its images. Before
-0.5.0 it did, and nothing read it.
+**DOCX.** Every picture the converter reaches is covered, inline or floating:
+body, table cells, text boxes, headers and footers. A picture is referenced as
+`![docx-img-N](docx-img-N)` right after the paragraph, table, or header or
+footer block that holds it (never inside a table row). Without a `vision_llm`
+the picture is written as `<image index="N" alt="…"/>`, with the alt text of
+the document, and no image blob is read.
 
 No base64 of an image exists until that image is described, and it is dropped
 right after. The intermediate JSON never carries image bytes: an `images`
@@ -349,8 +348,8 @@ before this change.
 Each image that gets a description is stored in the document base, linked to
 its page, so it can be shown to the user as it was:
 
-- **Embedded images** (DOCX, PPTX, PDF): the original bytes, not resized. For
-  DOCX and PPTX, the picture as stored in the package. For PDF, the crop that
+- **Embedded images** (DOCX, PDF): the original bytes, not resized. For
+  DOCX, the picture as stored in the package. For PDF, the crop that
   Mistral OCR returns, which is what was described and what the page shows.
 - **Video frames**: the JPEG that was described, already scaled to
   `image_max_side_px`, with its `time_ms`. The full-resolution frame can be
@@ -498,8 +497,9 @@ like a 30-minute one, and a 363 MB video like a 7.8 MB one. See
 - No speaker diarisation (`TranscriptSegment.speaker` is reserved), no scene
   detection, and no identification of people by their appearance (the prompts
   forbid it).
-- DOCX: no images from headers, footers or table cells.
-- Native charts of DOCX and PPTX (inserted as a Word or PowerPoint chart, not
+- DOCX: the text of Word charts and SmartArt, and `w:altChunk` content, is not
+  converted (see [Running the pipeline](running-pipeline.md#docx-conversion)).
+- Native charts of DOCX (inserted as a Word chart, not
   pasted as a picture) are not images, so they are not described. Their data is
   not converted either. A chart pasted as a picture is described like any
   other image.

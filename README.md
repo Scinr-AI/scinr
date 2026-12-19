@@ -10,7 +10,7 @@
 
 📖 **[Documentation Site](https://scinr-ai.github.io/scinr/)** &nbsp;|&nbsp; 🤖 **[llms.txt for Agents](https://scinr-ai.github.io/scinr/llms.txt)** ([Full Context](https://scinr-ai.github.io/scinr/llms-full.txt))
 
-Its **`newton` module** (`scinr.newton`) is the document ingestion engine: a complete 5-stage LLM pipeline that converts raw documents (PDF, DOCX, XLSX, PPTX, HTML, CSV, JSON, XML), images, audio and video into structured knowledge graphs (Neo4j, PostgreSQL or SQLite).
+Its **`newton` module** (`scinr.newton`) is the document ingestion engine: a complete 5-stage LLM pipeline that converts raw documents (PDF, DOCX, XLSX, CSV), images, audio and video into structured knowledge graphs (Neo4j, PostgreSQL or SQLite).
 
 ---
 
@@ -41,8 +41,8 @@ SCINR is the first agentic memory platform purpose-built for life sciences domai
 
 ## Features
 
-- **Multi-format ingestion** — PDF (Mistral OCR), DOCX, XLSX, PPTX, CSV, HTML, TXT, MD, XML/SOAP APIs, JSON APIs — all normalized to the same intermediate format
-- **Images, audio and video** — image files transcribed and described by a configurable vision model; audio and video transcribed segment by segment with time ranges (video frames described too); images embedded in PDF, DOCX and PPTX described in place. Cloud or self-hosted providers (OpenAI-compatible endpoints, Bedrock, Ollama, faster-whisper)
+- **Multi-format ingestion** — PDF (Mistral OCR), DOCX, XLSX, CSV — all normalized to the same intermediate format
+- **Images, audio and video** — image files transcribed and described by a configurable vision model; audio and video transcribed segment by segment with time ranges (video frames described too); images embedded in PDF and DOCX described in place. Cloud or self-hosted providers (OpenAI-compatible endpoints, Bedrock, Ollama, faster-whisper)
 - **Provider-agnostic** — OpenAI, AWS Bedrock, Ollama, Anthropic, or any LangChain-compatible model
 - **LLM-powered extraction** — sliding-window 2-phase extraction with an automatic repair loop; crash-safe intermediate writes after every chunk
 - **Knowledge graph output** — idempotent graph writes (upserts throughout; `MERGE` on Neo4j); safe to re-run at any stage
@@ -69,7 +69,7 @@ SCINR is the first agentic memory platform purpose-built for life sciences domai
 
 ```
  Raw Files
- (PDF, DOCX, XLSX, PPTX, CSV, HTML, XML, TXT, images, audio, video …)
+ (PDF, DOCX, XLSX, CSV, images, audio, video)
         │
         ▼
 ┌──────────────────────┐

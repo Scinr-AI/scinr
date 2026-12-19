@@ -6,11 +6,11 @@ The architecture provides **two independent ingestion pipelines** that write to 
 
 * **Unstructured document pipeline** — A 5-stage pipeline (Stages 0–4) for supported document formats: PDF and DOCX, plus images, audio and video (turned into text at Stage 0, see [Multimodal Ingestion](user-guides/multimodal-ingestion.md)). It handles preprocessing, structural extraction, graph ingestion, annotation, and domain entity extraction.
 
-* **Tabular data pipeline** — A dedicated pipeline for CSV, XLSX, and XLS data. It bypasses the document pipeline and uses structural normalization, LLM-driven mapping, and entity extraction to write structured knowledge directly to the graph.
+* **Tabular data pipeline** — A dedicated pipeline for CSV and XLSX data. It bypasses the document pipeline and uses structural normalization, LLM-driven mapping, and entity extraction to write structured knowledge directly to the graph.
 
 Both pipelines produce compatible entities and relationships in the **same knowledge graph**, sharing graph conventions, node labels, relationship types, and schema constraints.
 
-Converters for `.pptx`, `.html`, `.json`, `.xml`, and `.txt` exist in the codebase but are not yet officially supported or tested. Supported today: `.pdf`, `.docx`, `.xlsx`, `.xls`, `.csv`, and (since 0.5.0) images, audio and video.
+Supported today: `.pdf`, `.docx`, `.xlsx`, `.csv`, and (since 0.5.0) images, audio and video. Since 0.8.0 `.pptx`, `.html`/`.htm`, `.txt`, `.md` and the JSON/XML API sources are blocked: their converters stay in the codebase but are not registered, and `convert_api()` always raises. `.xls` files are recognised but rejected with an explicit error (Excel 97-2003 is not supported; save them as `.xlsx`).
 
 ---
 
@@ -112,7 +112,7 @@ All stage functions are `async def` and return typed `StageResult` dataclasses.
 
 **Purpose:** Convert raw source files into a standardized intermediate JSON format.
 
-**Input:** Directory of raw files. Officially supported: `.pdf`, `.docx`, `.xlsx`, `.xls`, `.csv`, image files, audio and video. (Converters for `.pptx`, `.html`, `.json`, `.xml`, `.txt` exist but are not yet supported.) A document's name and `doc_path` keep the source file extension (`Modulo/informe.pdf`) since 0.5.0.
+**Input:** Directory of raw files. Supported: `.pdf`, `.docx`, `.xlsx`, `.csv`, image files, audio and video. (`.pptx`, `.html`, `.htm`, `.txt`, `.md` are blocked since 0.8.0: the file is skipped with the reason `unsupported format in this version: .ext`.) A document's name and `doc_path` keep the source file extension (`Modulo/informe.pdf`) since 0.5.0.
 
 **Output:**
 - `StageResult` with per-file success/failure counts
@@ -126,19 +126,19 @@ Each file format has a dedicated converter inheriting from `BaseConverter` (abst
 | Converter | File | Supported Extensions | Dependencies | Status |
 |---|---|---|---|---|
 | `PdfConverter` | `converters/pdf.py` | `.pdf` | Mistral OCR API (`MISTRAL_API_KEY` required), `pypdf` for splitting | Supported |
-| `DocxConverter` | `converters/docx.py` | `.docx` | `python-docx` | Supported |
-| `XlsxConverter` | `converters/xlsx.py` | `.xlsx`, `.xls` | `openpyxl`, `pandas` | Supported (tabular) |
+| `DocxConverter` | `converters/docx.py` (numbering in `converters/docx_numbering.py`) | `.docx` | `python-docx`, `lxml` | Supported |
+| `XlsxConverter` | `converters/xlsx.py` | `.xlsx` | `openpyxl`, `pandas` | Supported (tabular) |
 | `CsvConverter` | `converters/csv.py` | `.csv` | `pandas` | Supported (tabular) |
-| `PptxConverter` | `converters/pptx.py` | `.pptx` | `python-pptx` | Registered, not yet supported |
-| `HtmlConverter` | `converters/html.py` | `.html`, `.htm` | — | Registered, not yet supported |
-| `TextConverter` | `converters/text.py` | `.txt`, `.md` | — | Registered, not yet supported |
+| `PptxConverter` | `converters/pptx.py` | `.pptx` | `python-pptx` | Blocked in 0.8.0 (not registered) |
+| `HtmlConverter` | `converters/html.py` | `.html`, `.htm` | — | Blocked in 0.8.0 (not registered) |
+| `TextConverter` | `converters/text.py` | `.txt`, `.md` | — | Blocked in 0.8.0 (not registered) |
 | `ImageConverter` | `converters/image.py` | `.jpg`, `.jpeg`, `.png`, `.webp`, `.tif`, `.tiff`, `.heic`, `.heif` | `vision_llm`; Pillow (`pillow-heif` for HEIC/HEIF, `scinr[media]`) | Supported |
 | `AudioConverter` | `converters/audio.py` | `.mp3`, `.m4a`, `.wav`, `.ogg`, `.flac` | `transcriber`; `ffmpeg` / `ffprobe` system binaries | Supported |
 | `VideoConverter` | `converters/video.py` | `.mp4`, `.mov`, `.mkv`, `.webm` | `ffmpeg` / `ffprobe`; `transcriber` (with audio); `vision_llm` (frames) | Supported |
 
 The image, audio and video converters are always registered and import nothing heavy at load time: a missing requirement fails that document at conversion with a message that says how to configure it.
 
-**Embedded-image enrichment:** right after conversion, before the pages are stored and the JSON is written, `converters/main.py` describes the embedded images of every page with the `vision_llm` (`converters/enrichment.py`) and writes the description into the markdown as an `<image index="N">…</image>` block. It only runs when `describe_embedded_images` is on **and** a `vision_llm` is configured. The PDF converter does it chunk by chunk (requesting the images from Mistral OCR, in chunks of `mistral_ocr_image_max_pages`); DOCX and PPTX attach lazy images that are read only while described. Audio and video pages carry `start_ms` / `end_ms`.
+**Embedded-image enrichment:** right after conversion, before the pages are stored and the JSON is written, `converters/main.py` describes the embedded images of every page with the `vision_llm` (`converters/enrichment.py`) and writes the description into the markdown as an `<image index="N">…</image>` block. It only runs when `describe_embedded_images` is on **and** a `vision_llm` is configured. The PDF converter does it chunk by chunk (requesting the images from Mistral OCR, in chunks of `mistral_ocr_image_max_pages`); DOCX attaches lazy images that are read only while described. Audio and video pages carry `start_ms` / `end_ms`.
 
 Converters are registered in `converters/registry.py` via a lazy-loaded extension-to-class map. Custom converters can be injected at runtime via `configure(extra_converters={...})` — the `apply_converter_overrides()` function handles both new extensions and built-in overrides.
 
@@ -156,10 +156,11 @@ Every converter produces an `IntermediateDocument` (Pydantic model) with:
 - `raw_file_id`: identifier of the stored raw file (an ObjectId on MongoDB; when a storage backend is configured).
 - `context_instructions`: free-text user context passed via `run_pipeline(context_instructions=...)`.
 - `document_name`: stem of the original source file.
+- `losses`: counters of what the converter could not represent or wrote through a generic branch (`None` when there is nothing to count). The DOCX converter sets `docx_unknown_elements` and `docx_numbering_unresolved`.
 
 **Concurrency:** Documents are processed with bounded parallelism via the `parallel_docs` parameter (default: `5` when driven through `run_pipeline()`; `1` for the standalone `run_preprocess()` / `run_tabular_pipeline()` entry points).
 
-The actual per-file conversion is dispatched via `_run_convert()`: synchronous converters (docx, pptx, xlsx, csv, html, text) run on `asyncio.to_thread()`, while async converters (`PdfConverter`, whose conversion is genuine network I/O against the Mistral OCR API) are awaited natively on the event loop — so the concurrency `parallel_docs` schedules translates into real parallel progress instead of blocking the loop.
+The actual per-file conversion is dispatched via `_run_convert()`: synchronous converters (docx, xlsx, csv, image, audio, video) run on `asyncio.to_thread()`, while async converters (`PdfConverter`, whose conversion is genuine network I/O against the Mistral OCR API) are awaited natively on the event loop — so the concurrency `parallel_docs` schedules translates into real parallel progress instead of blocking the loop.
 
 **Storage Integration:**
 
@@ -195,6 +196,10 @@ The extraction engine (`extraction/` module) processes documents in **sliding-wi
    - Insertion of new top-level and nested nodes
    - Preservation of parent-child relationships via `parent_id` references
    - Deduplication of nodes that appear across chunk boundaries
+
+**Document identification and source tags:**
+
+The structure prompts (the three prompt families, in every `info_units_mode`) decide by **content**, not by position, what is a running header and what identifies the document. A single short line that only repeats a document code, title, page numbering, company name or confidentiality notice is a running header and is ignored. A block of labelled fields that identifies the document (document number, title, version, effective date, owner or department, approvals) is content and is extracted as a `field_group` node wherever it appears: cover, first page or `<page-header>`. A table of contents, a revision history and a bibliography are still discarded. The prompts also teach the converters' tag vocabulary: text inside `<page-header>` / `<page-footer>` appears once per section and gets the same criterion; `<comment>`, `~~struck text~~` and `<hidden>` are annotations of the source, not body text, and are not extracted unless the theme asks for them.
 
 **Paragraph anchors and step F:**
 
@@ -397,6 +402,7 @@ The LLM receives:
 - The `StructureNode`'s `InfoUnit` descriptions (the sole content representation)
 - The node's `title` and `role` for context
 - Model field descriptions from the Pydantic schema
+- A `<document_context>` block with the document name and its identification: the InfoUnits (`title: description`, at most 2000 characters) of the `field_group` targets that come before the first `section` / `appendix` target of the document, read from `fetch_targets()` (which returns each target's `role`). Without such a sheet it holds only the name. The system prompt of every family tells the LLM to use it only to fill the identifying fields of the document (number, version, issuer) and never to extract entities from it. The targets that make up the sheet do not receive it. With `only_unextracted=True` the sheet is read from all the document's targets, so a resumed run keeps the context. A `field_group` after the first section (an annex with its own number) does not count
 
 The LLM returns a populated instance of the composite schema.
 
@@ -452,7 +458,7 @@ When the LLM returns malformed JSON, the `utils/llm_repair.py` module attempts r
 
 ### Tabular Pipeline (`run_tabular_pipeline`)
 
-**Purpose:** Ingest CSV, XLSX, and XLS files directly into the graph, bypassing Stages 0–4 entirely.
+**Purpose:** Ingest CSV and XLSX files directly into the graph, bypassing Stages 0–4 entirely.
 
 **Input:** Directory of raw tabular files (`.csv`, `.xlsx`, `.xls`).
 
@@ -462,19 +468,19 @@ When the LLM returns malformed JSON, the `utils/llm_repair.py` module attempts r
 
 The tabular pipeline (`tabular/`) uses a **LangGraph**-based state machine (`tabular/graph.py`) with the following nodes:
 
-1. **`load_sheets`** — Reads the file (CSV via pandas, XLSX/XLS via openpyxl), extracts headers and a 5-row preview, and stores per-sheet data in the `TabularState`.
+1. **`load_sheets`** — Reads the file (CSV via the `csv` module with detected encoding and delimiter, XLSX via openpyxl plus its sheet XML), detects the header (a title above it is kept as preamble), extracts headers and a 5-row preview, and stores per-sheet data in the `TabularState`.
 
 2. **`prepare_sheet`** — Selects the next pending sheet and loads it as the current sheet (headers, preview, row count).
 
-3. **`classify_theme`** — Makes one LLM call per sheet (`ThemeClassification`) to detect the sheet's thematic domain from its name, headers, and preview. Falls back to `"default"` if classification fails.
+3. **`classify_theme`** — Makes one LLM call per sheet (`ThemeClassification`) to detect the sheet's thematic domain from its name, headers, and preview. Also proposes up to two alternative themes. Falls back to `"default"` if classification fails.
 
-4. **`decide_model`** — Makes one LLM call per sheet to decide which extraction model to use. The LLM receives the sheet headers, preview rows, and the model catalog of the classified theme only (not the full catalog). Returns an `AnnotationDecision` with the `matched_model_class`, optional complementary models, and supplementary fields.
+4. **`decide_model`** — Makes one LLM call per sheet to decide which extraction model to use. The LLM receives the sheet headers, preview rows, and the model catalog of the classified theme only (not the full catalog). Returns an `AnnotationDecision` with the `matched_model_class`, optional complementary models, and supplementary fields. When no model matches and alternative themes are left, the **`next_theme`** node switches to the next alternative theme and `decide_model` runs again (one more call per alternative tried; the themes tried are stored as `tried_themes` on the `ModelDecision`).
 
 5. **`map_columns`** — Makes one LLM call per sheet to map column names to model fields. The LLM receives the sheet headers, the selected model's field definitions, and returns a column-to-field mapping. If no model matched, the LLM call is skipped and all columns are mapped to `__extra__`.
 
 6. **`write_tabular`** — Writes the `Table` and `Row` `StructureNode` subgraph to the graph (`write_tabular_subgraph()` in `tabular/graph_writer.py`, through the sink opened by `store.tabular.sink()`). Each row becomes a `:StructureNode {role: "row"}` with `InfoUnit` children for each mapped cell value.
 
-   The rows of a sheet are written in batches. With a model, each row is **one transaction** on the SQL backends: the `ExtractionResult`, its instances, entities and relationships are all written or none are, and a transient failure (for example a deadlock) rewrites the whole row. Without a model (`tabular_raw`), the rows of a batch are written together: one transaction replaces their `ExtractionResults` and another links their column values. At most `tabular_row_writers` rows of a sheet are in flight, and `tabular_parallel_files` files at once. A row or sheet that cannot be written is counted in `nodes_failed` and in `StageResult.errors` (counts and exception types only, never file names or content).
+   The rows of a sheet are written in batches. With a model, each row is **one transaction** on every backend (on Neo4j since 0.8.0): the `ExtractionResult`, its instances, entities and relationships are all written or none are, and a transient failure (for example a deadlock) rewrites the whole row. On Neo4j, before the rows of a batch, `prewrite_shared_nodes()` writes once the nodes two or more of them share (a repeated organisation or substance, with this job's provenance), so the row transactions find them up to date and do not queue on their locks; it writes only what two or more rows write, so a failed row leaves nothing of its own. Without a model (`tabular_raw`), the rows of a batch are written together: one transaction replaces their `ExtractionResults` and another links their column values. At most `tabular_row_writers` rows of a sheet are in flight, and `tabular_parallel_files` files at once. A row or sheet that cannot be written is counted in `nodes_failed` and in `StageResult.errors` (counts and exception types only, never file names or content).
 
 **Per-File Process:**
 
@@ -694,7 +700,8 @@ scinr.newton/
 │   ├── main.py                 # convert_one() (output_dir=None → in-memory only), convert_folder() — parallel conversion
 │   ├── pdf.py                  # PdfConverter (Mistral OCR API)
 │   ├── pdf_splitter.py         # Structural PDF partitioning for OCR chunking (lazy, one chunk in memory at a time)
-│   ├── docx.py                 # DocxConverter (python-docx)
+│   ├── docx.py                 # DocxConverter (python-docx + lxml walk)
+│   ├── docx_numbering.py       # automatic numbering of DOCX paragraphs
 │   ├── xlsx.py                 # XlsxConverter (openpyxl + pandas)
 │   ├── csv.py                  # CsvConverter (pandas)
 │   ├── image.py                # ImageConverter (vision_llm, EXIF metadata)
@@ -828,7 +835,7 @@ scinr.newton/
 │   ├── agent.py                # run_tabular_agent(), run_tabular_agent_sync()
 │   ├── graph.py                # LangGraph state machine (load_sheets → decide_model → map_columns → write)
 │   ├── state.py                # TabularState — LangGraph state schema
-│   ├── reader.py               # CSV/XLSX/XLS file reading
+│   ├── reader.py               # CSV/XLSX file reading
 │   ├── rows.py                 # Cypher-free row logic: value routing, normalization keys, composite instantiation
 │   ├── graph_writer.py         # write_tabular_subgraph(): traversal of a sheet (batches, normalization passes; no Cypher; writes through store.tabular.sink())
 │   ├── nodes.py                # Per-sheet tabular node processing
@@ -1265,7 +1272,7 @@ ScinrError (base)
 ### Retry Mechanisms
 
 - **LLM Retry** (`utils/llm_retry.py`): Exponential backoff retry for LLM calls
-- **Neo4j Retry** (`graph/neo4j/retry.py`): Exponential backoff retry for Neo4j operations, on transient errors (deadlocks, a full transaction memory pool), an expired session and whatever the driver declares retryable (a leader change in a cluster)
+- **Neo4j Retry** (`graph/neo4j/retry.py`): Exponential backoff retry for Neo4j operations, on transient errors (deadlocks, a full transaction memory pool), an expired session and whatever the driver declares retryable (a leader change in a cluster), and on a `TransientGraphError` already translated by a store method (no other translated error: an unreachable server, an authentication error or a `GraphResourceError` is not retried). `with_neo4j_retry` accepts an optional `max_elapsed` budget; a tabular row (one transaction) is repeated whole within 300 s (`TABULAR_RETRY_BUDGET`)
 - **JSON Repair** (`utils/llm_repair.py`): Secondary LLM call to repair malformed JSON output
 - **Bedrock Retry** (`utils/bedrock_retry.py`): Bedrock-specific retry with service-aware backoff
 
@@ -1316,7 +1323,8 @@ DocumentResult
 ├── errors: list[str]
 ├── missing_page_ranges: list[tuple[int, int]] | None   (preprocess, best_effort)
 ├── missing_segments: list[tuple[int, int]] | None      (preprocess, best_effort)
-└── missing_images: list[tuple[int, int]] | None        (preprocess, best_effort)
+├── missing_images: list[tuple[int, int]] | None        (preprocess, best_effort)
+└── losses: dict[str, int] | None                       (preprocess: DOCX counters; tabular: reader, mapping, normalization, rows)
 
 DeletionResult
 ├── path: str | None

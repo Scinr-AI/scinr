@@ -58,12 +58,12 @@ The pipeline consists of six named stages. The default run executes Stages 0-4 i
 
 | Stage | Name | Description |
 | :--- | :--- | :--- |
-| 0 | `"preprocess"` | Convert raw files (PDF, DOCX, XLSX, XLS, CSV) to intermediate JSON/Markdown |
+| 0 | `"preprocess"` | Convert raw files (PDF, DOCX, XLSX, CSV) to intermediate JSON/Markdown |
 | 1 | `"extraction"` | Parse document structure into hierarchical sections via LLM |
 | 2 | `"ingestion"` | Write `:Document` and `:StructureNode` nodes into the graph |
 | 3 | `"annotation"` | LLM agent assigns extraction models to each structure node |
 | 4 | `"entity_extraction"` | Extract typed Pydantic entities and write graph subgraphs |
-| 5 | `"tabular"` | Process CSV/XLSX/XLS with normalization and table understanding |
+| 5 | `"tabular"` | Process CSV/XLSX with normalization and table understanding |
 
 > **Note:** The `"tabular"` stage cannot be combined with other stages in a `stages=` list. When you set `stages=["tabular"]`, it runs exclusively. When you omit `"tabular"` from `stages` (the default), tabular files in `input_raw` are auto-detected and processed automatically alongside the main pipeline.
 
@@ -113,6 +113,8 @@ async def run_pipeline(
     # ── Tabular options (auto-detected from input_raw) ────────────────────────
     tabular_extensions: set[str] | None = None,
     tabular_delimiter: str | None = None,
+    tabular_header_row: int | None = None,
+    tabular_header_rows: int | None = None,
 
     # ── Provenance metadata written onto every :Document node created ─────────
     tenant_id: str | None = None,
@@ -132,7 +134,7 @@ async def run_pipeline(
 
 **Type:** `str | None`  **Default:** `None`
 
-Path to a folder containing raw source files (PDF, DOCX, XLSX, XLS, CSV, images, audio, video). This activates Stage 0 (`"preprocess"`), which converts all supported files into an intermediate representation. (Converters for `.pptx`, `.html`, `.json`, `.xml`, and `.txt` exist but are not yet officially supported.)
+Path to a folder containing raw source files (PDF, DOCX, XLSX, CSV, images, audio, video). This activates Stage 0 (`"preprocess"`), which converts all supported files into an intermediate representation. `.pptx`, `.html`/`.htm`, `.txt` and `.md` files are skipped with the reason `unsupported format in this version`, like any unknown extension (see `skipped`). `.xls` files are recognised but rejected with an explicit error (Excel 97-2003 is not supported; save them as `.xlsx`).
 
 Each document's name and `doc_path` keep the source file extension (`ModuloA/informe.pdf`), so files that only differ by extension are different documents; the intermediate JSON is written as `informe.pdf.json`. Image, audio and video files are always converted: without their requirement (`vision_llm`, `transcriber`, `ffmpeg`) they become failed documents, which count for `on_partial_failure`. See [Multimodal Ingestion](multimodal-ingestion.md).
 
@@ -140,9 +142,49 @@ Each document's name and `doc_path` keep the source file extension (`ModuloA/inf
 result = await run_pipeline(input_raw="./raw_docs")
 ```
 
-Tabular files (`.csv`, `.xlsx`, `.xls`) found in this directory are automatically routed to the tabular pipeline in addition to the standard Stages 0-4. See [Tabular Options](#tabular_extensions-and-tabular_delimiter-tabular-options) for customizing this behavior.
+Tabular files (`.csv`, `.xlsx`, `.xls`) found in this directory are automatically routed to the tabular pipeline in addition to the standard Stages 0-4. See [Tabular Options](#tabular_extensions-tabular_delimiter-tabular_header_row-and-tabular_header_rows-tabular-options) for customizing this behavior.
 
 > **Mutual exclusion:** `input_raw` cannot be used together with `extraction_input_dir` or `ingestion_input_dir`. These parameters represent different entry points into the pipeline.
+
+#### DOCX conversion
+
+The DOCX converter keeps **all the text of the document**, in reading order,
+and labels where each piece comes from; it does not decide what is relevant
+(the prompts and the ontology do). Labels in the page Markdown:
+
+| Label | Meaning |
+|---|---|
+| `<page-header>…</page-header>`, `<page-footer>…</page-footer>` | Header and footer of each section, once (`variant="first"` / `"even"` for the other variants); not written if linked to the previous section, identical to the last one, or empty (only the page number) |
+| `[^n]` and `[^n]: text` | Footnote or endnote; the definition goes at the end of the page of its reference (one sequence for both kinds) |
+| `<comment author="…">…</comment>` | Comment, after the commented text |
+| `~~…~~` | Text deleted under track changes (inserted text is current text and is not marked) |
+| `<textbox>…</textbox>` | Text box, at its anchor position |
+| `<hidden>…</hidden>` | Hidden text |
+| `<image index="N" alt="…"/>` | Picture not described by vision |
+| `[text](url)` | Hyperlink |
+| `{FIELD CODE}` | Field with no cached result; `{PAGE}`, `{NUMPAGES}` for page-number fields |
+
+Automatic numbers (`numbering.xml`, numbered styles) are written in front of the
+paragraph (`# 5.2 Line clearance`, `1. Step`, `a)`, `-` for bullets). Merged
+table cells appear once; a nested table goes inside its cell as an HTML
+`<table>`. Pages are cut at explicit page breaks, at body-level section breaks
+and every 4 paragraphs or tables; header, footer and note lines do not count.
+
+What the converter could not represent is counted, not only logged:
+`IntermediateDocument.losses` has `docx_unknown_elements` (elements with text no
+rule covers, which are written anyway by a generic branch) and
+`docx_numbering_unresolved` (paragraphs whose number could not be resolved). They are
+returned in `DocumentResult.losses` of the `preprocess` stage (`None` when both are zero),
+and a document with `losses` appears in `PipelineResult.documents_with_omissions`:
+
+```python
+result = await run_pipeline(input_raw="./raw_docs")
+for doc in result.preprocess.documents:
+    if doc.losses:
+        print(doc.document_name, doc.losses)  # {'docx_unknown_elements': 2}
+```
+
+Not converted: the text of Word charts and SmartArt, and `w:altChunk` content.
 
 ### Directory Parameters — Intermediate Data Flow
 
@@ -631,9 +673,9 @@ The effect of `on_partial_failure` depends on which stage failed:
 
 Stages 0-2 (preprocess, extraction, ingestion) are **total** failures for a document — there is nothing valid to continue with. Only Stages 3-4 (annotation, entity_extraction) are **partial** failures where `on_partial_failure` has an effect.
 
-### `tabular_extensions` and `tabular_delimiter` — Tabular Options
+### `tabular_extensions`, `tabular_delimiter`, `tabular_header_row` and `tabular_header_rows` — Tabular Options
 
-**Type:** `set[str] | None` / `str | None`  **Default:** `{".csv", ".xlsx", ".xls"}` / `None`
+**Type:** `set[str] | None` / `str | None` / `int | None`  **Default:** `{".csv", ".xlsx", ".xls"}` / `None` / `None`
 
 #### `tabular_extensions`
 
@@ -649,7 +691,7 @@ result = await run_pipeline(
 
 #### `tabular_delimiter`
 
-Delimiter character for CSV tabular files. When `None`, the pipeline auto-detects the delimiter (`,` , `;`, `\t`, `|`).
+Delimiter character for CSV tabular files. When `None`, the pipeline detects the delimiter (`,` , `;`, `\t`, `|`) from the first rows; a file that none of them splits is read as one column ([Tabular pipeline §4.3](tabular-pipeline.md#43-custom-delimiter)).
 
 ```python
 # Force tab-delimited CSV processing
@@ -659,7 +701,19 @@ result = await run_pipeline(
 )
 ```
 
-Both parameters are also forwarded to the tabular pipeline when it runs as an auto-detected sidecar alongside the main pipeline.
+#### `tabular_header_row` and `tabular_header_rows`
+
+`tabular_header_row` is the 1-based row of the file where the header starts and `tabular_header_rows` how many rows make it up (their cells are joined with ` / `). With `None` the header is detected: a title or report line above the table is kept as context (the *preamble*) and is not read as the header. Both apply to every sheet of every tabular file of the call; they must be positive integers ([Tabular pipeline §5.1](tabular-pipeline.md#51-header-preamble-and-width)).
+
+```python
+result = await run_pipeline(
+    input_raw="./data",
+    tabular_header_row=4,     # the table starts at row 4
+    tabular_header_rows=2,    # and its header takes rows 4 and 5
+)
+```
+
+All of these parameters are also forwarded to the tabular pipeline when it runs as an auto-detected sidecar alongside the main pipeline.
 
 ### `callbacks` — Progress Reporting
 
@@ -819,7 +873,7 @@ asyncio.run(main())
 
 ### 5. Process Tabular Data Only
 
-Process only CSV/XLSX/XLS files without running the standard document pipeline.
+Process only CSV/XLSX files without running the standard document pipeline.
 
 ```python
 import asyncio
