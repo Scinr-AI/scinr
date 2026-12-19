@@ -19,6 +19,7 @@ from scinr.newton.navigation.sql._instances import _ModelInstancesMixin
 from scinr.newton.navigation.sql._introspection import _IntrospectionMixin
 from scinr.newton.navigation.sql._power import _PowerMixin
 from scinr.newton.navigation.sql._structure import _StructureMixin
+from scinr.newton.navigation.sql._summaries import _SummariesMixin
 
 __all__ = ["SqlGraphNavigator"]
 
@@ -33,6 +34,7 @@ class SqlGraphNavigator(
     _IntrospectionMixin,
     _PowerMixin,
     _ExploreMixin,
+    _SummariesMixin,
     GraphNavigator,
 ):
     """SQLAlchemy Core implementation of :class:`GraphNavigator`.

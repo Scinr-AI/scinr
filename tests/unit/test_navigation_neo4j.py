@@ -593,13 +593,8 @@ def _mi(uid: str, model_class: str, **props):
     return {"uid": uid, "model_class": model_class, "tenant_id": "t", **props}
 
 
-async def test_summarize_model_classes_counts_real_empty_and_placeholders() -> None:
-    rows = [
-        {"mi": _mi("a", "Drug", name="x", dose="1"), "extracted": False},
-        {"mi": _mi("b", "Drug"), "extracted": False},
-        {"mi": _mi("c", "Drug", name="y"), "extracted": False},
-        {"mi": _mi("d", "Drug", name="z"), "extracted": True},
-    ]
+async def test_summarize_model_classes_reads_the_aggregate_rows() -> None:
+    rows = [{"model_class": "Drug", "records": 2, "empty": 1, "placeholders": 1, "extracted": 3}]
     nav, drv = _mk(
         _resp(
             {
@@ -608,43 +603,110 @@ async def test_summarize_model_classes_counts_real_empty_and_placeholders() -> N
             }
         )
     )
-    out = await nav.summarize_model_classes(ignore_keys=_BOOK, tenant_id="t")
-    assert [(s.model_class, s.records, s.empty, s.placeholders, s.selectable) for s in out] == [
-        ("Drug", 2, 1, 1, True)
-    ]
+    out = await nav.summarize_model_classes(ignore_keys=_BOOK, limit=5, tenant_id="t")
+    assert [
+        (s.model_class, s.records, s.empty, s.placeholders, s.extracted, s.selectable, s.kind)
+        for s in out
+    ] == [("Drug", 2, 1, 1, 3, True, "model")]
     cypher, params = drv.last_queries[0]
     assert "mi.model_class IS NOT NULL" in cypher and params["scope_tenant"] == "t"
+    assert "ORDER BY records DESC, model_class LIMIT 5" in cypher
+    assert params["ignore"] == sorted({"uid", "model_class", "_labels", "_elementId", "_id", *_BOOK})
 
 
-async def test_summarize_model_instance_links_counts_links_to_empty_records() -> None:
+async def test_summarize_model_classes_with_entities_merges_and_limits_in_python() -> None:
+    nav, drv = _mk(
+        _resp(
+            {
+                "MATCH (mi:ModelInstance)": [
+                    {"model_class": "Drug", "records": 2, "empty": 0, "placeholders": 0, "extracted": 2}
+                ],
+                "MATCH (le:LabeledEntity)": [{"label": "LotOrBatch", "records": 5}],
+            }
+        )
+    )
+    out = await nav.summarize_model_classes(include_entities=True, limit=1)
+    assert [(s.model_class, s.kind, s.records, s.selectable) for s in out] == [
+        ("LotOrBatch", "entity", 5, None)
+    ]
+    assert "LIMIT" not in drv.last_queries[0][0]
+
+
+async def test_summarize_model_instance_links_reads_the_aggregate_rows() -> None:
     rows = [
-        {"from_uid": "a", "from_class": "Drug", "rel_type": "MADE_BY", "b": _mi("c", "Co", n="x"), "extracted": True},
-        {"from_uid": "a", "from_class": "Drug", "rel_type": "MADE_BY", "b": _mi("e", "Co"), "extracted": False},
+        {"from_type": "Drug", "link": "MADE_BY", "to_type": "Co", "links": 2, "to_empty": 1, "from_to_empty": 1}
     ]
     nav, _ = _mk(_resp({"MATCH (a:ModelInstance)-[r]->(b:ModelInstance)": rows}))
     out = await nav.summarize_model_instance_links(ignore_keys=_BOOK)
     assert [(s.from_class, s.rel_type, s.to_class, s.links, s.to_empty, s.from_to_empty) for s in out] == [
         ("Drug", "MADE_BY", "Co", 2, 1, 1)
     ]
+    assert (out[0].to_kind, out[0].field_name, out[0].shared) == ("model", None, None)
+
+
+async def test_summarize_model_instance_links_with_entities() -> None:
+    nav, drv = _mk(
+        _resp(
+            {
+                "[r:REFERENCES]": [
+                    {"from_type": "A", "field_name": "batch", "label": "Lot", "links": 3, "shared": 2},
+                    {"from_type": "B", "field_name": "lot", "label": "Lot", "links": 1, "shared": 1},
+                ],
+                "MATCH (a:ModelInstance)-[r]->(b:ModelInstance)": [
+                    {"from_type": "A", "link": "X", "to_type": "B", "links": 2, "to_empty": 0, "from_to_empty": 0}
+                ],
+            }
+        )
+    )
+    out = await nav.summarize_model_instance_links(include_entities=True, limit=2, tenant_id="t")
+    assert [(s.from_class, s.rel_type, s.to_class, s.to_kind, s.field_name, s.shared) for s in out] == [
+        ("A", "REFERENCES", "Lot", "entity", "batch", 2),
+        ("A", "X", "B", "model", None, None),
+    ]
+    assert (out[0].to_empty, out[0].from_to_empty) == (0, 0)
+    assert all("LIMIT" not in q for q, _ in drv.last_queries)
+    assert all(p.get("scope_tenant") == "t" for q, p in drv.last_queries if "scope_tenant" in q)
 
 
 async def test_summarize_sources_groups_records_by_job() -> None:
     docs = [{"d": {"path": "a.pdf", "tenant_id": "t", "version": 2, "job_id": "j1", "load_date": "2026-02-01"}}]
-    nav, _ = _mk(
+    nav, drv = _mk(
         _resp(
             {
                 "d.latest = true": docs,
                 "d.path IN $paths": docs
                 + [{"d": {"path": "a.pdf", "tenant_id": "t", "version": 1, "job_id": "j0", "load_date": "2026-01-01"}}],
-                "MATCH (mi:ModelInstance)": [
-                    {"mi": _mi("a", "Drug", name="x", job_ids=["j1"]), "extracted": True}
-                ],
+                "MATCH (mi:ModelInstance)": [{"jobs": ["j1"], "model_class": "Drug", "records": 1}],
             }
         )
     )
     [source] = await nav.summarize_sources(ignore_keys=_BOOK + ["job_ids"], tenant_id="t")
     assert source.job_ids == ["j1", "j0"]
     assert [(c.model_class, c.job_ids, c.records) for c in source.contributions] == [("Drug", ["j1"], 1)]
+    assert "RETURN mi," not in drv.last_queries[-1][0]
+
+
+async def test_memory_fingerprint_aggregates_documents_and_records() -> None:
+    nav, drv = _mk(
+        _resp(
+            {
+                "MATCH (d:Document)": [
+                    {
+                        "documents": 2,
+                        "versions": 3,
+                        "last_load_date": "2026-02-01T00:00:00Z",
+                        "frozen": 1,
+                        "last_frozen_at": None,
+                    }
+                ],
+                "MATCH (mi:ModelInstance)": [{"records": 8}],
+            }
+        )
+    )
+    fp = await nav.memory_fingerprint(tenant_id="t")
+    assert (fp.documents, fp.versions, fp.frozen, fp.records) == (2, 3, 1, 8)
+    assert (fp.last_load_date, fp.last_frozen_at) == ("2026-02-01T00:00:00Z", None)
+    assert len(drv.last_queries) == 2 and all("RETURN d," not in q for q, _ in drv.last_queries)
 
 
 async def test_get_model_instance_links_orders_and_limits() -> None:

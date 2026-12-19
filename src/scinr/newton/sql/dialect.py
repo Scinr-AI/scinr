@@ -852,6 +852,11 @@ class Dialect(ABC):
         """JSON array of the keys of the JSON object *value*."""
 
     @abstractmethod
+    def json_member_count(self, value: Any, ignore: Sequence[str] = ()) -> ColumnElement:
+        """Scalar subquery: how many members of the JSON object *value* are not a JSON
+        ``null`` and whose key is not in *ignore*. Correlated with the row of *value*."""
+
+    @abstractmethod
     def json_number_text(self, value: Any) -> ColumnElement:
         """A JSON number as text, as written (``1`` / ``1.5`` / ``2.0``)."""
 
@@ -1369,6 +1374,18 @@ class PostgresDialect(Dialect):
         aggregate = sa.func.jsonb_agg(keys.c.k, type_=self.json_type)
         result = sa.func.coalesce(aggregate, self._jsonb("[]"), type_=self.json_type)
         return sa.select(result).select_from(keys).scalar_subquery()
+
+    def json_member_count(self, value: Any, ignore: Sequence[str] = ()) -> ColumnElement:
+        members = (
+            sa.func.jsonb_each(value)
+            .table_valued(sa.column("key", sa.Text), sa.column("value", self.json_type))
+            .render_derived()
+            .alias("__members")
+        )
+        conditions = [sa.func.jsonb_typeof(members.c.value) != "null"]
+        if ignore:
+            conditions.append(members.c.key.not_in(list(ignore)))
+        return sa.select(sa.func.count()).select_from(members).where(*conditions).scalar_subquery()
 
     def json_number_text(self, value: Any) -> ColumnElement:
         return self._scalar_text(value)
@@ -2095,6 +2112,13 @@ class SqliteDialect(Dialect):
         return (
             sa.select(sa.type_coerce(aggregate, self.json_type)).select_from(keys).scalar_subquery()
         )
+
+    def json_member_count(self, value: Any, ignore: Sequence[str] = ()) -> ColumnElement:
+        members = sa.func.json_each(value).table_valued("key", "type").alias("__members")
+        conditions = [members.c.type != "null"]
+        if ignore:
+            conditions.append(members.c.key.not_in(list(ignore)))
+        return sa.select(sa.func.count()).select_from(members).where(*conditions).scalar_subquery()
 
     def json_number_text(self, value: Any) -> ColumnElement:
         return sa.cast(self._native(value, sa.Float), sa.Text)

@@ -14,14 +14,15 @@ from scinr.newton.exceptions import NavigationError
 from scinr.newton.navigation import _map
 from scinr.newton.navigation._labels import resolve_label
 from scinr.newton.navigation._records import (
-    build_sources,
-    class_summaries,
+    NON_FIELD_KEYS,
+    build_sources_from_groups,
+    cap,
     field_keys,
-    link_summaries,
     search_hits,
 )
 from scinr.newton.navigation.models import (
     ExtractionLink,
+    MemoryFingerprint,
     ModelClassSummary,
     ModelInstanceLink,
     ModelInstanceMatch,
@@ -35,6 +36,20 @@ from scinr.newton.navigation.neo4j._translate import translate_where
 from scinr.newton.navigation.scope import make_scope
 
 _EXTRACTED = "EXISTS { (:ExtractionResult)-->(%s) }"
+
+#: Number of fields of node ``%s`` (``$ignore`` = identity keys plus ``ignore_keys``): the
+#: definition of ``record_fields`` of ``navigation/_records.py``, evaluated in the database.
+_N_FIELDS = "size([k IN keys(%s) WHERE NOT k IN $ignore AND %s[k] IS NOT NULL])"
+
+#: ``record_kind`` of ``navigation/_records.py`` over ``n`` (fields) and ``ext`` (extracted).
+_KIND = "CASE WHEN n = 0 THEN 'empty' WHEN n = 1 AND NOT ext THEN 'placeholder' ELSE 'real' END"
+
+ENTITY_KIND = "entity"
+REFERENCES = "REFERENCES"
+
+
+def _ignored(ignore: Sequence[str]) -> list[str]:
+    return sorted(NON_FIELD_KEYS | set(ignore))
 
 
 def _where(clauses: list[str]) -> str:
@@ -112,25 +127,75 @@ class _ExploreMixin(_Neo4jRuntime):
         include_public: bool = False,
         created_by_user_id: str | Sequence[str] | None = None,
         job_id: str | Sequence[str] | None = None,
+        include_entities: bool = False,
     ) -> list[ModelClassSummary]:
         sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
         ignore = safe_keys(ignore_keys, kind="ignore_keys key")
-        records = await self._records(sc)
+        params: dict[str, Any] = {"ignore": _ignored(ignore)}
+        clauses = ["mi.model_class IS NOT NULL"]
+        self._scope_where("mi", clauses, params, sc, "array")
+        # Entity rows are merged and ordered with these in Python, so the limit waits for them.
+        tail = "" if include_entities else self._limit_clause(limit)
+        rows = await self._read(
+            f"MATCH (mi:ModelInstance) {_where(clauses)}"
+            f"WITH mi, {_N_FIELDS % ('mi', 'mi')} AS n, {_EXTRACTED % 'mi'} AS ext "
+            f"WITH mi.model_class AS model_class, {_KIND} AS kind, ext "
+            "RETURN model_class, "
+            "sum(CASE WHEN kind = 'real' THEN 1 ELSE 0 END) AS records, "
+            "sum(CASE WHEN kind = 'empty' THEN 1 ELSE 0 END) AS empty, "
+            "sum(CASE WHEN kind = 'placeholder' THEN 1 ELSE 0 END) AS placeholders, "
+            "sum(CASE WHEN ext THEN 1 ELSE 0 END) AS extracted "
+            f"ORDER BY records DESC, model_class{tail}",
+            **params,
+        )
         selectable: dict[str, bool | None] = {}
-        classes = sorted({node["model_class"] for node, _ in records})
+        classes = sorted({r["model_class"] for r in rows})
         if classes:
-            params: dict[str, Any] = {"classes": classes}
-            clauses = ["cm.name IN $classes"]
-            self._catalog_where("cm", clauses, params, sc)
+            cparams: dict[str, Any] = {"classes": classes}
+            cclauses = ["cm.name IN $classes"]
+            self._catalog_where("cm", cclauses, cparams, sc)
             # The tenant's model, read after the global one, takes over its name.
             for r in await self._read(
-                f"MATCH (cm:CatalogModel) WHERE {' AND '.join(clauses)} "
+                f"MATCH (cm:CatalogModel) WHERE {' AND '.join(cclauses)} "
                 "RETURN cm.name AS name, cm.selectable AS selectable "
                 "ORDER BY coalesce(cm.tenant_id, '__global__') <> '__global__'",
-                **params,
+                **cparams,
             ):
                 selectable[r["name"]] = None if r["selectable"] is None else bool(r["selectable"])
-        return class_summaries(records, selectable, ignore, limit)
+        out = [
+            ModelClassSummary(
+                model_class=r["model_class"],
+                records=int(r["records"]),
+                empty=int(r["empty"]),
+                placeholders=int(r["placeholders"]),
+                extracted=int(r["extracted"]),
+                selectable=selectable.get(r["model_class"]),
+            )
+            for r in rows
+        ]
+        if not include_entities:
+            return out
+        eparams: dict[str, Any] = {}
+        eclauses: list[str] = []
+        self._scope_where("le", eclauses, eparams, sc, "array")
+        for r in await self._read(
+            f"MATCH (le:LabeledEntity) {_where(eclauses)}"
+            "RETURN le.label AS label, count(*) AS records",
+            **eparams,
+        ):
+            out.append(
+                ModelClassSummary(
+                    model_class=r["label"],
+                    records=int(r["records"]),
+                    empty=0,
+                    placeholders=0,
+                    extracted=0,
+                    selectable=None,
+                    kind=ENTITY_KIND,
+                )
+            )
+        out.sort(key=lambda s: (-s.records, s.model_class, s.kind))
+        return cap(out, limit)
 
     async def summarize_model_instance_links(
         self,
@@ -141,24 +206,109 @@ class _ExploreMixin(_Neo4jRuntime):
         include_public: bool = False,
         created_by_user_id: str | Sequence[str] | None = None,
         job_id: str | Sequence[str] | None = None,
+        include_entities: bool = False,
     ) -> list[ModelLinkSummary]:
         sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
         ignore = safe_keys(ignore_keys, kind="ignore_keys key")
-        params: dict[str, Any] = {}
+        params: dict[str, Any] = {"ignore": _ignored(ignore)}
         clauses = ["a.model_class IS NOT NULL", "b.model_class IS NOT NULL"]
         self._scope_where("a", clauses, params, sc, "array")
         self._scope_where("b", clauses, params, sc, "array", tenant=False)
+        tail = "" if include_entities else self._limit_clause(limit)
         rows = await self._read(
             f"MATCH (a:ModelInstance)-[r]->(b:ModelInstance) {_where(clauses)}"
-            "RETURN a.uid AS from_uid, a.model_class AS from_class, type(r) AS rel_type, b, "
-            f"{_EXTRACTED % 'b'} AS extracted",
+            f"WITH a, type(r) AS link, b, {_N_FIELDS % ('b', 'b')} AS n, "
+            f"{_EXTRACTED % 'b'} AS ext "
+            "WITH a.model_class AS from_type, link, b.model_class AS to_type, a.uid AS from_uid, "
+            "(n = 0 OR (n = 1 AND NOT ext)) AS to_empty "
+            "RETURN from_type, link, to_type, count(*) AS links, "
+            "sum(CASE WHEN to_empty THEN 1 ELSE 0 END) AS to_empty, "
+            "count(DISTINCT CASE WHEN to_empty THEN from_uid END) AS from_to_empty "
+            f"ORDER BY links DESC, from_type, link, to_type{tail}",
             **params,
         )
-        links = [
-            (r["from_uid"], r["from_class"], r["rel_type"], r["b"], bool(r["extracted"]))
+        out = [
+            ModelLinkSummary(
+                from_class=r["from_type"],
+                rel_type=r["link"],
+                to_class=r["to_type"],
+                links=int(r["links"]),
+                to_empty=int(r["to_empty"]),
+                from_to_empty=int(r["from_to_empty"]),
+            )
             for r in rows
         ]
-        return link_summaries(links, ignore, limit)
+        if not include_entities:
+            return out
+        eparams: dict[str, Any] = {}
+        eclauses = ["a.model_class IS NOT NULL"]
+        self._scope_where("a", eclauses, eparams, sc, "array")
+        self._scope_where("l", eclauses, eparams, sc, "array", tenant=False)
+        for r in await self._read(
+            f"MATCH (a:ModelInstance)-[r:{REFERENCES}]->(l:LabeledEntity) {_where(eclauses)}"
+            "WITH l, collect({model_class: a.model_class, field_name: r.field_name}) AS refs, "
+            "size(collect(DISTINCT a.model_class)) AS n_classes "
+            "UNWIND refs AS ref "
+            "WITH ref.model_class AS from_type, ref.field_name AS field_name, "
+            "l.label AS label, l, n_classes "
+            "RETURN from_type, field_name, label, count(*) AS links, "
+            "count(DISTINCT CASE WHEN n_classes >= 2 THEN l.uid END) AS shared",
+            **eparams,
+        ):
+            out.append(
+                ModelLinkSummary(
+                    from_class=r["from_type"],
+                    rel_type=REFERENCES,
+                    to_class=r["label"],
+                    links=int(r["links"]),
+                    to_empty=0,
+                    from_to_empty=0,
+                    to_kind=ENTITY_KIND,
+                    field_name=r["field_name"],
+                    shared=int(r["shared"]),
+                )
+            )
+        out.sort(key=lambda s: (-s.links, s.from_class, s.rel_type, s.to_class, s.field_name or ""))
+        return cap(out, limit)
+
+    async def memory_fingerprint(
+        self,
+        *,
+        tenant_id: str | None = None,
+        include_public: bool = False,
+        created_by_user_id: str | Sequence[str] | None = None,
+        job_id: str | Sequence[str] | None = None,
+    ) -> MemoryFingerprint:
+        sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
+        dparams: dict[str, Any] = {}
+        dclauses: list[str] = []
+        self._scope_where("d", dclauses, dparams, sc, "scalar")
+        docs = await self._read_one(
+            f"MATCH (d:Document) {_where(dclauses)}"
+            "RETURN sum(CASE WHEN d.latest = true THEN 1 ELSE 0 END) AS documents, "
+            "count(d) AS versions, "
+            "max(CASE WHEN d.load_date IS NOT NULL THEN toString(d.load_date) END) "
+            "AS last_load_date, "
+            "sum(CASE WHEN d.frozen = true THEN 1 ELSE 0 END) AS frozen, "
+            "max(CASE WHEN d.frozen_at IS NOT NULL THEN toString(d.frozen_at) END) "
+            "AS last_frozen_at",
+            **dparams,
+        )
+        mparams: dict[str, Any] = {}
+        mclauses = ["mi.model_class IS NOT NULL"]
+        self._scope_where("mi", mclauses, mparams, sc, "array")
+        recs = await self._read_one(
+            f"MATCH (mi:ModelInstance) {_where(mclauses)}RETURN count(mi) AS records", **mparams
+        )
+        docs = docs or {}
+        return MemoryFingerprint(
+            documents=int(docs.get("documents") or 0),
+            versions=int(docs.get("versions") or 0),
+            last_load_date=docs.get("last_load_date"),
+            frozen=int(docs.get("frozen") or 0),
+            last_frozen_at=docs.get("last_frozen_at"),
+            records=int((recs or {}).get("records") or 0),
+        )
 
     async def summarize_sources(
         self,
@@ -185,7 +335,23 @@ class _ExploreMixin(_Neo4jRuntime):
             paths=sorted({n["path"] for n in latest}),
         ):
             versions.setdefault((r["d"].get("tenant_id"), r["d"]["path"]), []).append(r["d"])
-        return build_sources(latest, versions, await self._records(sc), ignore, limit)
+        rparams: dict[str, Any] = {"ignore": _ignored(ignore)}
+        rclauses = ["mi.model_class IS NOT NULL"]
+        self._scope_where("mi", rclauses, rparams, sc, "array")
+        # The real records by (job ids, model_class); ``record_jobs`` of ``_records.py``.
+        rows = await self._read(
+            f"MATCH (mi:ModelInstance) {_where(rclauses)}"
+            f"WITH mi, {_N_FIELDS % ('mi', 'mi')} AS n, {_EXTRACTED % 'mi'} AS ext "
+            "WITH mi, n, ext WHERE NOT (n = 0 OR (n = 1 AND NOT ext)) "
+            "WITH CASE WHEN mi.job_ids IS NOT NULL THEN mi.job_ids "
+            "WHEN mi.job_id IS NOT NULL THEN [mi.job_id] ELSE [] END AS jobs, "
+            "mi.model_class AS model_class "
+            "WHERE size(jobs) > 0 "
+            "RETURN jobs, model_class, count(*) AS records",
+            **rparams,
+        )
+        groups = {(tuple(r["jobs"]), r["model_class"]): int(r["records"]) for r in rows}
+        return build_sources_from_groups(latest, versions, groups, limit)
 
     # -- explore ------------------------------------------------------------------
 

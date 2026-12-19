@@ -499,6 +499,9 @@ class ModelClassSummary(_Base):
     empty: int
     placeholders: int
     selectable: bool | None = None  # ``CatalogModel.selectable`` of the class, if any
+    extracted: int = 0  # records an ``ExtractionResult`` of any kind points at
+    #: ``"entity"`` for a ``:LabeledEntity`` label (only with ``include_entities=True``).
+    kind: Literal["model", "entity"] = "model"
 
 
 class ModelLinkSummary(_Base):
@@ -510,6 +513,25 @@ class ModelLinkSummary(_Base):
     links: int  # relationships (a)-[r]->(b) between ModelInstance nodes
     to_empty: int  # of them, those that end at an empty record or a placeholder
     from_to_empty: int  # distinct ``a`` records that have any of those
+    #: ``"entity"`` when the link ends at a ``:LabeledEntity`` (``include_entities=True``).
+    to_kind: Literal["model", "entity"] = "model"
+    field_name: str | None = None  # field of ``from_class`` that holds the entity (entity links)
+    #: Entities of this row referenced by two or more ``model_class`` es (entity links only).
+    shared: int | None = None
+
+
+class MemoryFingerprint(_Base):
+    """A cheap summary of the state of the memory, to tell whether it changed.
+
+    See :meth:`~GraphNavigator.memory_fingerprint`.
+    """
+
+    documents: int  # ``latest`` documents in the scope
+    versions: int  # documents of every version
+    last_load_date: str | None = None  # greatest ``load_date``, ISO text
+    frozen: int  # frozen documents
+    last_frozen_at: str | None = None  # greatest ``frozen_at``, ISO text
+    records: int  # ``:ModelInstance`` nodes with a ``model_class``
 
 
 class SourceContribution(_Base):

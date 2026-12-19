@@ -18,22 +18,16 @@ from scinr.newton.ingest.nodes import ROLE_TO_LABEL
 from scinr.newton.navigation import _map
 from scinr.newton.navigation._labels import resolve_label
 from scinr.newton.navigation._records import (
-    build_sources,
-    class_summaries,
     field_keys,
-    link_summaries,
     search_hits,
 )
 from scinr.newton.navigation._safe import safe_ident, safe_keys
 from scinr.newton.navigation.filters import Contains
 from scinr.newton.navigation.models import (
     ExtractionLink,
-    ModelClassSummary,
     ModelInstanceLink,
     ModelInstanceMatch,
     ModelInstanceRef,
-    ModelLinkSummary,
-    SourceSummary,
 )
 from scinr.newton.navigation.scope import Scope, make_scope
 from scinr.newton.navigation.sql._common import _SqlRuntime
@@ -41,7 +35,6 @@ from scinr.newton.navigation.sql._translate import translate_where
 from scinr.newton.navigation.sql._walk import UNBOUNDED_HOPS, reached, walk
 from scinr.newton.sql import tables as T
 from scinr.newton.sql.names import LABEL_TABLE
-from scinr.newton.utils.tenancy import GLOBAL_CATALOG_TENANT
 
 _STRUCTURE_EDGES = ("HAS_STRUCTURE", "HAS_CHILD")
 _ROLE_OF_LABEL = {label: role for role, label in ROLE_TO_LABEL.items()}
@@ -71,27 +64,6 @@ def _paths(document_paths: Sequence[str] | None) -> list[str] | None:
 
 class _ExploreMixin(_SqlRuntime):
     # -- shared pieces -------------------------------------------------------
-
-    @staticmethod
-    def _extracted(mi: Any) -> sa.ColumnElement[bool]:
-        """``EXISTS { (:ExtractionResult)-->(mi) }``."""
-        e = T.edges.alias("extracted_by")
-        return sa.exists(
-            sa.select(sa.literal(1)).where(
-                e.c.src_label == "ExtractionResult",
-                e.c.dst_label == "ModelInstance",
-                e.c.dst_key == mi.c.uid,
-            )
-        )
-
-    def _records_statement(
-        self, sc: Scope, extra: Sequence[sa.ColumnElement[bool]] = ()
-    ) -> sa.Select:
-        """The records with a ``model_class`` in the scope, with their ``_extracted`` flag."""
-        mi = T.model_instances
-        return sa.select(mi, self._extracted(mi).label("_extracted")).where(
-            mi.c.model_class.is_not(None), *self._scope(mi, sc, "array"), *extra
-        )
 
     def _documents_start(self, paths: list[str] | None, sc: Scope) -> sa.Select:
         """``(label, key)`` of the ``latest`` documents (of *paths*, or all) in the scope."""
@@ -172,121 +144,6 @@ class _ExploreMixin(_SqlRuntime):
                 raise NavigationError(f"field_contains value for {key!r} must be a string.")
             pairs.append((key, value))
         return pairs
-
-    # -- 2.2 summaries -----------------------------------------------------------
-
-    async def summarize_model_classes(
-        self,
-        *,
-        ignore_keys: Sequence[str] = (),
-        limit: int | None = None,
-        tenant_id: str | None = None,
-        include_public: bool = False,
-        created_by_user_id: str | Sequence[str] | None = None,
-        job_id: str | Sequence[str] | None = None,
-    ) -> list[ModelClassSummary]:
-        """Records, empty records and placeholders of each ``model_class``."""
-        sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
-        ignore = safe_keys(ignore_keys, kind="ignore_keys key")
-        records = [
-            (self._node("model_instances", row), bool(row["_extracted"]))
-            for row in await self._read(self._records_statement(sc))
-        ]
-        selectable: dict[str, bool | None] = {}
-        classes = sorted({node["model_class"] for node, _ in records})
-        if classes:
-            cm = T.catalog_models
-            # The tenant's model, read after the global one, takes over its name.
-            models = await self._read(
-                sa.select(cm)
-                .where(cm.c.name.in_(classes), *self._catalog_conditions(cm, sc))
-                .order_by(cm.c.tenant_id != GLOBAL_CATALOG_TENANT, cm.c.tenant_id)
-            )
-            for row in models:
-                value = self._node("catalog_models", row).get("selectable")
-                selectable[row["name"]] = None if value is None else bool(value)
-        return class_summaries(records, selectable, ignore, limit)
-
-    async def summarize_model_instance_links(
-        self,
-        *,
-        ignore_keys: Sequence[str] = (),
-        limit: int | None = None,
-        tenant_id: str | None = None,
-        include_public: bool = False,
-        created_by_user_id: str | Sequence[str] | None = None,
-        job_id: str | Sequence[str] | None = None,
-    ) -> list[ModelLinkSummary]:
-        """Relationships between records, aggregated by (from class, type, to class)."""
-        sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
-        ignore = safe_keys(ignore_keys, kind="ignore_keys key")
-        a, b, e = T.model_instances.alias("a"), T.model_instances.alias("b"), T.edges
-        stmt = (
-            sa.select(
-                e.c.type.label("_rel_type"),
-                a.c.uid.label("_a_uid"),
-                a.c.model_class.label("_a_class"),
-                b,
-                self._extracted(b).label("_extracted"),
-            )
-            .select_from(e.join(a, a.c.uid == e.c.src_key).join(b, b.c.uid == e.c.dst_key))
-            .where(
-                e.c.src_label == "ModelInstance",
-                e.c.dst_label == "ModelInstance",
-                a.c.model_class.is_not(None),
-                b.c.model_class.is_not(None),
-                *self._scope(a, sc, "array"),
-                *self._scope(b, sc, "array"),
-            )
-        )
-        links = [
-            (
-                row["_a_uid"],
-                row["_a_class"],
-                row["_rel_type"],
-                self._node("model_instances", row),
-                bool(row["_extracted"]),
-            )
-            for row in await self._read(stmt)
-        ]
-        return link_summaries(links, ignore, limit)
-
-    async def summarize_sources(
-        self,
-        *,
-        ignore_keys: Sequence[str] = (),
-        limit: int | None = None,
-        tenant_id: str | None = None,
-        include_public: bool = False,
-        created_by_user_id: str | Sequence[str] | None = None,
-        job_id: str | Sequence[str] | None = None,
-    ) -> list[SourceSummary]:
-        """The latest version of each source document and the records it brought."""
-        sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
-        ignore = safe_keys(ignore_keys, kind="ignore_keys key")
-        doc, latest = T.documents, T.documents.alias("latest")
-        latest_rows = await self._read(
-            sa.select(latest).where(
-                latest.c.latest == sa.true(),
-                sa.or_(latest.c.is_folder.is_(None), latest.c.is_folder == sa.false()),
-                *self._scope(latest, sc, "scalar"),
-            )
-        )
-        if not latest_rows:
-            return []
-        paths = sorted({r["path"] for r in latest_rows})
-        versions: dict[tuple[str, str], list[dict[str, Any]]] = {}
-        for row in await self._read(sa.select(doc).where(doc.c.path.in_(paths))):
-            versions.setdefault((row["tenant_id"], row["path"]), []).append(
-                self._node("documents", row)
-            )
-
-        records = [
-            (self._node("model_instances", row), bool(row["_extracted"]))
-            for row in await self._read(self._records_statement(sc))
-        ]
-        latest = [self._node("documents", row) for row in latest_rows]
-        return build_sources(latest, versions, records, ignore, limit)
 
     # -- 2.3 explore -------------------------------------------------------------
 
