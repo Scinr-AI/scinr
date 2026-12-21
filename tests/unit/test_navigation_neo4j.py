@@ -569,6 +569,16 @@ async def test_list_model_classes_in_use_by_document() -> None:
     assert p["doc_path"] == "p"
 
 
+async def test_list_model_classes_in_use_include_descendants() -> None:
+    nav, drv = _mk(_resp({"RETURN 1 AS ok": [{"ok": 1}]}))
+    await nav.list_model_classes_in_use(document="p", include_descendants=True, tenant_id="acme")
+    q, p = _query_with(drv, "UNION ALL")
+    for branch in q.split("UNION ALL"):
+        assert "(dd:Document)<-[:IS_COMPOSED_OF*0..]-(:Document {path: $doc_path})" in branch
+        assert "dd.latest = true OR dd.path = $doc_path" in branch
+    assert p["doc_path"] == "p"
+
+
 async def test_list_model_classes_in_use_unscoped_has_no_where() -> None:
     nav, drv = _mk(_resp({"RETURN 1 AS ok": [{"ok": 1}]}))
     await nav.list_model_classes_in_use()

@@ -35,6 +35,9 @@ from scinr.newton.navigation.neo4j._safe import safe_ident, safe_keys
 from scinr.newton.navigation.neo4j._translate import translate_where
 from scinr.newton.navigation.scope import make_scope
 
+#: The ``latest`` documents below ``d`` (``dd``; ``d`` itself included).
+_BELOW = "MATCH (d)-[:IS_COMPOSED_OF*0..]->(dd:Document) WHERE dd.latest = true "
+
 _EXTRACTED = "EXISTS { (:ExtractionResult)-->(%s) }"
 
 #: Number of fields of node ``%s`` (``$ignore`` = identity keys plus ``ignore_keys``): the
@@ -94,7 +97,12 @@ class _ExploreMixin(_Neo4jRuntime):
         return [(r["mi"], bool(r["extracted"])) for r in rows]
 
     def _extraction_match(
-        self, sc: Any, paths: list[str] | None, pairs: list[tuple[str, str]], params: dict[str, Any]
+        self,
+        sc: Any,
+        paths: list[str] | None,
+        pairs: list[tuple[str, str]],
+        params: dict[str, Any],
+        include_descendants: bool = False,
     ) -> str:
         """``MATCH`` of document -> structure -> extraction result -> record, with its filters."""
         doc_clauses = ["d.latest = true"]
@@ -111,8 +119,9 @@ class _ExploreMixin(_Neo4jRuntime):
             clauses.append(f"(er[$fk{i}] CONTAINS $fv{i} OR mi[$fk{i}] CONTAINS $fv{i})")
         return (
             f"MATCH (d:Document) {_where(doc_clauses)}"
-            "MATCH (d)-[:HAS_STRUCTURE|HAS_CHILD*1..]->(:StructureNode)"
-            "-[:HAS_EXTRACTION]->(er:ExtractionResult)-[r]->(mi:ModelInstance) "
+            f"{_BELOW if include_descendants else ''}"
+            f"MATCH ({'dd' if include_descendants else 'd'})-[:HAS_STRUCTURE|HAS_CHILD*1..]->"
+            "(:StructureNode)-[:HAS_EXTRACTION]->(er:ExtractionResult)-[r]->(mi:ModelInstance) "
             f"{_where(clauses)}"
         )
 
@@ -393,6 +402,7 @@ class _ExploreMixin(_Neo4jRuntime):
         self,
         *,
         document_paths: Sequence[str] | None = None,
+        include_descendants: bool = False,
         field_contains: Sequence[tuple[str, str]] = (),
         limit: int | None = None,
         tenant_id: str | None = None,
@@ -402,7 +412,9 @@ class _ExploreMixin(_Neo4jRuntime):
     ) -> list[ExtractionLink]:
         sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
         params: dict[str, Any] = {}
-        match = self._extraction_match(sc, _paths(document_paths), _pairs(field_contains), params)
+        match = self._extraction_match(
+            sc, _paths(document_paths), _pairs(field_contains), params, include_descendants
+        )
         rows = await self._read(
             f"{match}RETURN DISTINCT er {{.*, embedding: null}} AS er, type(r) AS rel_type, mi "
             f"ORDER BY er.uid, type(r), mi.uid{self._limit_clause(limit)}",
@@ -424,6 +436,7 @@ class _ExploreMixin(_Neo4jRuntime):
         self,
         *,
         document_paths: Sequence[str] | None = None,
+        include_descendants: bool = False,
         tenant_id: str | None = None,
         include_public: bool = False,
         created_by_user_id: str | Sequence[str] | None = None,
@@ -431,7 +444,7 @@ class _ExploreMixin(_Neo4jRuntime):
     ) -> list[str]:
         sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
         params: dict[str, Any] = {}
-        match = self._extraction_match(sc, _paths(document_paths), [], params)
+        match = self._extraction_match(sc, _paths(document_paths), [], params, include_descendants)
         rows = await self._read(
             f"{match}WITH collect(DISTINCT er) AS ers, collect(DISTINCT mi) AS mis "
             "UNWIND ers + mis AS n UNWIND keys(n) AS k RETURN DISTINCT k ORDER BY k",
@@ -444,6 +457,7 @@ class _ExploreMixin(_Neo4jRuntime):
         model_class: str,
         *,
         document_paths: Sequence[str] | None = None,
+        include_descendants: bool = False,
         where: Mapping[str, Any] | None = None,
         limit: int | None = None,
         tenant_id: str | None = None,
@@ -467,8 +481,9 @@ class _ExploreMixin(_Neo4jRuntime):
             params.update(wp)
         rows = await self._read(
             f"MATCH (d:Document) {_where(doc_clauses)}"
-            "MATCH (d)-[:HAS_STRUCTURE|HAS_CHILD*1..]->(:StructureNode)"
-            "-[:HAS_EXTRACTION]->(:ExtractionResult)-->(x:ModelInstance) "
+            f"{_BELOW if include_descendants else ''}"
+            f"MATCH ({'dd' if include_descendants else 'd'})-[:HAS_STRUCTURE|HAS_CHILD*1..]->"
+            "(:StructureNode)-[:HAS_EXTRACTION]->(:ExtractionResult)-->(x:ModelInstance) "
             "WITH DISTINCT x OPTIONAL MATCH (x)--(n:ModelInstance) "
             "WITH collect(DISTINCT x) + collect(DISTINCT n) AS candidates "
             "UNWIND candidates AS mi WITH DISTINCT mi "

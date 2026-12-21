@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Navigation: `include_descendants`.** `list_model_classes_in_use(document=...)`, `get_extraction_links`,
+  `list_extraction_field_keys` and `get_model_instances_in_documents` accept `include_descendants=True` to also
+  cover the `latest` documents below the given one(s) through `IS_COMPOSED_OF` (any depth), resolved in the
+  database on both backends. A folder can be passed instead of listing its leaf documents; a record reachable
+  from several documents is counted once. The default (`False`) keeps the previous behaviour.
+
 ## [0.8.0] - 2026-12-15
 
 Faithful ingestion: ingestion no longer discards content silently; what cannot be kept is counted in

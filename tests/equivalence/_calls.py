@@ -611,6 +611,7 @@ def build_calls(dump: dict[str, Any]) -> list[Call]:
     add("get_catalog_graph_in_use", {"include_fields": False, "include_relationships": False})
     add("list_model_classes_in_use", {})
     add("list_model_classes_in_use", {"document": doc["path"]})
+    add("list_model_classes_in_use", {"document": doc["path"], "include_descendants": True})
     add("get_model_properties", {"model_class": cls})
     add("get_model_properties", {"model_class": cls, "document": doc["path"]})
     add("get_model_properties", {"model_class": MISSING})
@@ -712,15 +713,24 @@ def build_calls(dump: dict[str, Any]) -> list[Call]:
     add("get_extraction_links", {})
     add("get_extraction_links", {"document_paths": [doc["path"]], "limit": 2})
     add("get_extraction_links", {"document_paths": [MISSING]})
+    add("get_extraction_links", {"document_paths": [doc["path"]], "include_descendants": True})
     add("get_extraction_links", {"field_contains": [("model_class", cls[:2])]})
     add("list_extraction_field_keys", {})
     add("list_extraction_field_keys", {"document_paths": [doc["path"], MISSING]})
+    add(
+        "list_extraction_field_keys",
+        {"document_paths": [doc["path"]], "include_descendants": True},
+    )
     add("get_model_instances_in_documents", {"model_class": cls})
     add(
         "get_model_instances_in_documents",
         {"model_class": cls, "document_paths": [doc["path"]], "limit": 1},
     )
     add("get_model_instances_in_documents", {"model_class": MISSING})
+    add(
+        "get_model_instances_in_documents",
+        {"model_class": cls, "document_paths": [doc["path"]], "include_descendants": True},
+    )
     add("search_model_instances", {"text": str(instance["uid"])})
     add("search_model_instances", {"text": cls[:2], "ignore_keys": bookkeeping, "limit": 3})
     add("search_model_instances", {"text": ""}, scoped=False)

@@ -403,6 +403,7 @@ class _IntrospectionMixin(_SqlRuntime):
         self,
         *,
         document: str | DocumentRef | None = None,
+        include_descendants: bool = False,
         tenant_id: str | None = None,
         include_public: bool = False,
         created_by_user_id: str | Sequence[str] | None = None,
@@ -416,14 +417,16 @@ class _IntrospectionMixin(_SqlRuntime):
         er_conditions: list[sa.ColumnElement[bool]] = []
         if document is not None:
             path, sc = resolve_selector(document, sc)
-            mi_conditions.append(mi.c.uid.in_(self._instances_of_path(path, cd)))
+            mi_conditions.append(
+                mi.c.uid.in_(self._instances_of_path(path, cd, include_descendants))
+            )
             er_conditions.append(
                 er.c.uid.in_(
                     sa.select(e.c.dst_key).where(
                         e.c.type == "HAS_EXTRACTION",
                         e.c.src_label == "StructureNode",
                         e.c.dst_label == "ExtractionResult",
-                        self._in_document_path(path, e.c.src_key),
+                        self._in_document_path(path, e.c.src_key, include_descendants),
                     )
                 )
             )

@@ -502,9 +502,9 @@ the same path.
 | `memory_fingerprint()` | `MemoryFingerprint` of the scope |
 | `summarize_sources(ignore_keys=, limit=)` | `list[SourceSummary]`, newest `added_at` first |
 | `get_model_instance_links(uids, limit=)` | `list[ModelInstanceLink]`: relationships between records that touch any of `uids` (both ends in scope) |
-| `get_extraction_links(document_paths=, field_contains=, limit=)` | `list[ExtractionLink]`: extraction result to record, below the documents. Each `(key, value)` of `field_contains` is an AND condition (case-sensitive substring on a property of the extraction result or of the record) |
-| `list_extraction_field_keys(document_paths=)` | `list[str]`: sorted property keys of those extraction results and records (`embedding` included) |
-| `get_model_instances_in_documents(model_class, document_paths=, where=, limit=)` | `list[ModelInstanceRef]`: records of the class extracted from the documents **plus their direct neighbours**, filtered by `where=` |
+| `get_extraction_links(document_paths=, include_descendants=, field_contains=, limit=)` | `list[ExtractionLink]`: extraction result to record, below the documents. Each `(key, value)` of `field_contains` is an AND condition (case-sensitive substring on a property of the extraction result or of the record) |
+| `list_extraction_field_keys(document_paths=, include_descendants=)` | `list[str]`: sorted property keys of those extraction results and records (`embedding` included) |
+| `get_model_instances_in_documents(model_class, document_paths=, include_descendants=, where=, limit=)` | `list[ModelInstanceRef]`: records of the class extracted from the documents **plus their direct neighbours**, filtered by `where=` |
 | `search_model_instances(text, ignore_keys=, limit=)` | `list[ModelInstanceMatch]`: `uid` equals `text` (`field="uid"`), or a field contains it (case-insensitive). Scans every record of the scope |
 | `list_model_instance_field_keys(model_class, ignore_keys=, sample_limit=200)` | `list[str]`: keys with a non-blank value in the first `sample_limit` records of the class |
 | `get_node_property_keys(label)` | `list[str]`: property keys of the nodes with that label (role labels such as `Section` and catalogue labels accepted; `[]` if none in scope; unknown label raises `NavigationError`) |
@@ -516,6 +516,12 @@ found = await acme.get_model_instances_in_documents(
     "VariationCodeModel", document_paths=["dossier/module3"], where={"code": "IA"}
 )
 ```
+
+`include_descendants=True` (default `False`) also walks the `latest` documents below each path
+(`IS_COMPOSED_OF`, any depth), so a folder or an archive can be passed instead of its leaf
+documents; the database resolves it in one query and a record reachable from several documents
+is returned once. `list_model_classes_in_use(document=..., include_descendants=True)` takes the
+same option.
 
 ---
 

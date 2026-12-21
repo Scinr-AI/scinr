@@ -65,20 +65,28 @@ def _paths(document_paths: Sequence[str] | None) -> list[str] | None:
 class _ExploreMixin(_SqlRuntime):
     # -- shared pieces -------------------------------------------------------
 
-    def _documents_start(self, paths: list[str] | None, sc: Scope) -> sa.Select:
-        """``(label, key)`` of the ``latest`` documents (of *paths*, or all) in the scope."""
+    def _documents_start(
+        self, paths: list[str] | None, sc: Scope, include_descendants: bool = False, name: str = "d"
+    ) -> sa.Select | sa.CompoundSelect:
+        """``(label, key)`` of the ``latest`` documents (of *paths*, or all) in the scope.
+
+        With *include_descendants* also the ``latest`` documents below them (``IS_COMPOSED_OF``).
+        """
         doc = T.documents
         conditions = [doc.c.latest == sa.true(), *self._scope(doc, sc, "tenant_only")]
         if paths is not None:
             conditions.append(doc.c.path.in_(paths))
-        return self._node_start("Document", doc.c._key, conditions)
+        start = self._node_start("Document", doc.c._key, conditions)
+        return self._with_descendants(start, name) if include_descendants else start
 
-    def _extraction_result_keys(self, paths: list[str] | None, sc: Scope, name: str) -> sa.Select:
+    def _extraction_result_keys(
+        self, paths: list[str] | None, sc: Scope, name: str, include_descendants: bool = False
+    ) -> sa.Select:
         """Keys of the ``ExtractionResult`` nodes below the documents (any depth)."""
         e = T.edges
         structure = reached(
             walk(
-                self._documents_start(paths, sc),
+                self._documents_start(paths, sc, include_descendants, name),
                 max_hops=UNBOUNDED_HOPS,
                 types=_STRUCTURE_EDGES,
                 name=f"{name}_sn",
@@ -99,13 +107,14 @@ class _ExploreMixin(_SqlRuntime):
         sc: Scope,
         field_contains: Sequence[tuple[str, str]],
         limit: int | None,
+        include_descendants: bool = False,
     ) -> sa.Subquery:
         """Distinct ``(s, t, d)`` = (extraction result uid, rel type, record uid), ordered."""
         er, mi, link = T.extraction_results, T.model_instances, T.edges.alias("link")
         conditions: list[sa.ColumnElement[bool]] = [
             link.c.src_label == "ExtractionResult",
             link.c.dst_label == "ModelInstance",
-            link.c.src_key.in_(self._extraction_result_keys(paths, sc, "xl")),
+            link.c.src_key.in_(self._extraction_result_keys(paths, sc, "xl", include_descendants)),
             *self._scope(er, sc, "scalar", tenant=False),
             *self._scope(mi, sc, "array", tenant=False),
         ]
@@ -209,6 +218,7 @@ class _ExploreMixin(_SqlRuntime):
         self,
         *,
         document_paths: Sequence[str] | None = None,
+        include_descendants: bool = False,
         field_contains: Sequence[tuple[str, str]] = (),
         limit: int | None = None,
         tenant_id: str | None = None,
@@ -221,7 +231,7 @@ class _ExploreMixin(_SqlRuntime):
         paths = _paths(document_paths)
         pairs = self._check_field_contains(field_contains)
         mi, er, dl = T.model_instances, T.extraction_results, self._dl
-        triples = self._extraction_triples(paths, sc, pairs, limit)
+        triples = self._extraction_triples(paths, sc, pairs, limit, include_descendants)
         src, dst = er.alias("src"), mi.alias("dst")
         stmt = (
             sa.select(triples.c.t.label("_rel_type"), *_prefixed(src, "s_"), *_prefixed(dst, "d_"))
@@ -250,6 +260,7 @@ class _ExploreMixin(_SqlRuntime):
         self,
         *,
         document_paths: Sequence[str] | None = None,
+        include_descendants: bool = False,
         tenant_id: str | None = None,
         include_public: bool = False,
         created_by_user_id: str | Sequence[str] | None = None,
@@ -259,7 +270,7 @@ class _ExploreMixin(_SqlRuntime):
         sc = make_scope(tenant_id, include_public, created_by_user_id, job_id)
         paths = _paths(document_paths)
         er, mi = T.extraction_results, T.model_instances
-        triples = self._extraction_triples(paths, sc, [], None)
+        triples = self._extraction_triples(paths, sc, [], None, include_descendants)
         keys: set[str] = set()
         for table, name, column in ((er, "extraction_results", "s"), (mi, "model_instances", "d")):
             rows = await self._read(
@@ -274,6 +285,7 @@ class _ExploreMixin(_SqlRuntime):
         model_class: str,
         *,
         document_paths: Sequence[str] | None = None,
+        include_descendants: bool = False,
         where: Mapping[str, Any] | None = None,
         limit: int | None = None,
         tenant_id: str | None = None,
@@ -289,7 +301,7 @@ class _ExploreMixin(_SqlRuntime):
         extracted = sa.select(link.c.dst_key.label("key")).where(
             link.c.src_label == "ExtractionResult",
             link.c.dst_label == "ModelInstance",
-            link.c.src_key.in_(self._extraction_result_keys(paths, sc, "xi")),
+            link.c.src_key.in_(self._extraction_result_keys(paths, sc, "xi", include_descendants)),
         )
         out_edge, in_edge = e.alias("out_edge"), e.alias("in_edge")
         candidates = sa.union(

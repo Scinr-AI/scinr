@@ -198,3 +198,119 @@ async def test_get_node_property_keys(nav) -> None:
     assert "path" in await nav.get_node_property_keys("Document", **KW)
     with pytest.raises(NavigationError):
         await nav.get_node_property_keys("Nope", **KW)
+
+
+@pytest.fixture
+async def tree(sql_backend):
+    """``top`` (folder) -> ``sub`` (folder) -> ``f1.pdf`` / ``f2.pdf``, ``top`` -> ``f3.pdf``.
+
+    ``f1`` and ``f2`` share the record ``r1``; ``f2`` also has ``r2``; ``f3`` has ``r3`` (another
+    class). ``f2`` has an old version (``latest`` false) with ``r4``, which is never counted.
+    """
+    navigator = SqlGraphNavigator()
+    await navigator.connect()
+
+    def compose(parent, child):
+        return _edge("IS_COMPOSED_OF", ("Document", parent), ("Document", child))
+
+    def leaf(doc_key, sn, er, records):
+        out = [
+            T.structure_nodes.insert().values(
+                id=sn, tenant_id=TENANT, role="Section", _document_key=doc_key, props={}
+            ),
+            _edge("HAS_STRUCTURE", ("Document", doc_key), ("StructureNode", sn)),
+            T.extraction_results.insert().values(
+                uid=er, tenant_id=TENANT, job_id="j1", model_class="Drug", props={}
+            ),
+            _edge("HAS_EXTRACTION", ("StructureNode", sn), ("ExtractionResult", er)),
+        ]
+        out += [
+            _edge("HAS_RECORD", ("ExtractionResult", er), ("ModelInstance", r)) for r in records
+        ]
+        return out
+
+    with get_sync_engine().begin() as c:
+        for stmt in (
+            _mi("r1", "Drug", ["j1"], {"name": "Aspirin"}),
+            _mi("r2", "Drug", ["j1"], {"name": "Placebo"}),
+            _mi("r3", "Company", ["j1"], {"name": "Bayer"}),
+            _mi("r4", "Company", ["j1"], {"name": "Old"}),
+            _doc("t|top|1", "top", 1, True, None, None, folder=True),
+            _doc("t|sub|1", "sub", 1, True, None, None, folder=True),
+            _doc("t|f1.pdf|1", "f1.pdf", 1, True, "j1", None),
+            _doc("t|f2.pdf|1", "f2.pdf", 1, False, "j1", None),
+            _doc("t|f2.pdf|2", "f2.pdf", 2, True, "j1", None),
+            _doc("t|f3.pdf|1", "f3.pdf", 1, True, "j1", None),
+            compose("t|top|1", "t|sub|1"),
+            compose("t|top|1", "t|f3.pdf|1"),
+            compose("t|sub|1", "t|f1.pdf|1"),
+            compose("t|sub|1", "t|f2.pdf|1"),
+            compose("t|sub|1", "t|f2.pdf|2"),
+            *leaf("t|f1.pdf|1", "s1", "e1", ["r1"]),
+            *leaf("t|f2.pdf|1", "s2o", "e2o", ["r4"]),
+            *leaf("t|f2.pdf|2", "s2", "e2", ["r1", "r2"]),
+            *leaf("t|f3.pdf|1", "s3", "e3", ["r3"]),
+        ):
+            c.execute(stmt)
+    try:
+        yield navigator
+    finally:
+        await navigator.close()
+
+
+async def _in_use(nav, document, **kw):
+    rows = await nav.list_model_classes_in_use(document=document, tenant_id=TENANT, **kw)
+    return {r.model_class: (r.model_instances, r.extraction_results) for r in rows}
+
+
+async def test_in_use_include_descendants(tree) -> None:
+    # Default: a folder has no structure of its own.
+    assert await _in_use(tree, "top") == {}
+    assert await _in_use(tree, "top", include_descendants=False) == {}
+    # r1 is shared by f1 and f2 and counted once; the old version of f2 (r4) is left out.
+    assert await _in_use(tree, "top", include_descendants=True) == {
+        "Drug": (2, 3),
+        "Company": (1, 0),
+    }
+    assert await _in_use(tree, "sub", include_descendants=True) == {"Drug": (2, 2)}
+    # A leaf behaves as before.
+    leaf = await _in_use(tree, "f1.pdf")
+    assert leaf == {"Drug": (1, 1)}
+    assert await _in_use(tree, "f1.pdf", include_descendants=True) == leaf
+
+
+async def test_explore_include_descendants(tree) -> None:
+    async def uids(**kw):
+        got = await tree.get_model_instances_in_documents(
+            "Drug", document_paths=["top"], tenant_id=TENANT, **kw
+        )
+        return [r.uid for r in got]
+
+    assert await uids() == []
+    assert await uids(include_descendants=True) == ["r1", "r2"]
+
+    links = await tree.get_extraction_links(
+        document_paths=["sub"], include_descendants=True, tenant_id=TENANT
+    )
+    assert sorted((r.source.properties["uid"], r.target.uid) for r in links) == [
+        ("e1", "r1"),
+        ("e2", "r1"),
+        ("e2", "r2"),
+    ]
+    assert await tree.get_extraction_links(document_paths=["sub"], tenant_id=TENANT) == []
+    assert await tree.list_extraction_field_keys(document_paths=["top"], tenant_id=TENANT) == []
+    keys = await tree.list_extraction_field_keys(
+        document_paths=["top"], include_descendants=True, tenant_id=TENANT
+    )
+    assert "name" in keys
+
+    # A leaf path gives the same with or without the option.
+    plain = await tree.get_extraction_links(document_paths=["f3.pdf"], tenant_id=TENANT)
+    same = await tree.get_extraction_links(
+        document_paths=["f3.pdf"], include_descendants=True, tenant_id=TENANT
+    )
+    assert (
+        [(r.source.properties["uid"], r.target.uid) for r in same]
+        == [("e3", "r3")]
+        == [(r.source.properties["uid"], r.target.uid) for r in plain]
+    )

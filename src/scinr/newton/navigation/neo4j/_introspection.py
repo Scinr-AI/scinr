@@ -335,6 +335,7 @@ class _IntrospectionMixin(_Neo4jRuntime):
         self,
         *,
         document: str | DocumentRef | None = None,
+        include_descendants: bool = False,
         tenant_id: str | None = None,
         include_public: bool = False,
         created_by_user_id: str | Sequence[str] | None = None,
@@ -347,14 +348,22 @@ class _IntrospectionMixin(_Neo4jRuntime):
         er_clauses: list[str] = []
         if document is not None:
             path, sc = resolve_selector(document, sc)
+            # The document, or with *include_descendants* it and the ``latest`` ones below it.
+            doc = (
+                "(dd:Document)<-[:IS_COMPOSED_OF*0..]-(:Document {path: $doc_path})"
+                if include_descendants
+                else "(:Document {path: $doc_path})"
+            )
+            below = " AND (dd.latest = true OR dd.path = $doc_path)" if include_descendants else ""
             mi_clauses.append(
                 f"EXISTS {{ MATCH (mi)<-[hr*1..{cd}]-(:ExtractionResult)<-[:HAS_EXTRACTION]-"
-                "(:StructureNode)<-[:HAS_STRUCTURE|HAS_CHILD*1..]-(:Document {path: $doc_path}) "
-                "WHERE all(r IN hr WHERE type(r) STARTS WITH 'HAS_') }"
+                f"(:StructureNode)<-[:HAS_STRUCTURE|HAS_CHILD*1..]-{doc} "
+                f"WHERE all(r IN hr WHERE type(r) STARTS WITH 'HAS_'){below} }}"
             )
             er_clauses.append(
                 "EXISTS { MATCH (er)<-[:HAS_EXTRACTION]-(:StructureNode)"
-                "<-[:HAS_STRUCTURE|HAS_CHILD*1..]-(:Document {path: $doc_path}) }"
+                f"<-[:HAS_STRUCTURE|HAS_CHILD*1..]-{doc}"
+                f"{' WHERE (dd.latest = true OR dd.path = $doc_path)' if include_descendants else ''} }}"
             )
             params["doc_path"] = path
         self._scope_where("mi", mi_clauses, params, sc, "array")

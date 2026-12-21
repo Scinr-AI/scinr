@@ -1625,6 +1625,7 @@ class GraphNavigator(ABC):
         self,
         *,
         document: _Selector | None = None,
+        include_descendants: bool = False,
         tenant_id: str | None = None,
         include_public: bool = False,
         created_by_user_id: str | Sequence[str] | None = None,
@@ -1636,6 +1637,11 @@ class GraphNavigator(ABC):
 
         A primary model whose fields are all scalars only has ``:ExtractionResult``
         nodes, so it appears with ``model_instances=0``.
+
+        With *include_descendants* the counts of *document* also cover the ``latest``
+        documents below it (``IS_COMPOSED_OF``, any depth), in one query. A record
+        reachable from several of those documents is counted once. Without *document* it
+        has no effect.
         """
 
     @abstractmethod
@@ -2266,6 +2272,7 @@ class GraphNavigator(ABC):
         self,
         *,
         document_paths: Sequence[str] | None = None,
+        include_descendants: bool = False,
         field_contains: Sequence[tuple[str, str]] = (),
         limit: int | None = None,
         tenant_id: str | None = None,
@@ -2281,6 +2288,10 @@ class GraphNavigator(ABC):
         is an AND condition: property *key* of the extraction result **or** of the record
         contains *value* (case sensitive, strings only); keys must be identifiers. No
         duplicates; ordered by ``source`` uid, ``rel_type``, ``target.uid``.
+
+        With *include_descendants* the ``latest`` documents below each of them
+        (``IS_COMPOSED_OF``, any depth) are walked too, so a folder or an archive can be
+        passed instead of its leaf documents.
         """
 
     @abstractmethod
@@ -2288,13 +2299,15 @@ class GraphNavigator(ABC):
         self,
         *,
         document_paths: Sequence[str] | None = None,
+        include_descendants: bool = False,
         tenant_id: str | None = None,
         include_public: bool = False,
         created_by_user_id: str | Sequence[str] | None = None,
         job_id: str | Sequence[str] | None = None,
     ) -> list[str]:
         """Sorted union of the property keys of the extraction results and records that
-        :meth:`get_extraction_links` walks (same documents, no field filter).
+        :meth:`get_extraction_links` walks (same documents, *include_descendants*, no field
+        filter).
         """
 
     @abstractmethod
@@ -2303,6 +2316,7 @@ class GraphNavigator(ABC):
         model_class: str,
         *,
         document_paths: Sequence[str] | None = None,
+        include_descendants: bool = False,
         where: _Where = None,
         limit: int | None = None,
         tenant_id: str | None = None,
@@ -2316,6 +2330,8 @@ class GraphNavigator(ABC):
         *document_paths*, or all) point at, **and** their direct ``:ModelInstance``
         neighbours (either direction), keeping those of *model_class* that satisfy
         ``where=`` (same contract as :meth:`get_model_instances_by_class`). Ordered by ``uid``.
+        *include_descendants* adds the ``latest`` documents below *document_paths*
+        (``IS_COMPOSED_OF``, any depth), as in :meth:`get_extraction_links`.
         """
 
     @abstractmethod

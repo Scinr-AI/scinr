@@ -19,7 +19,7 @@ from typing import Any
 
 import sqlalchemy as sa
 from sqlalchemy.sql.elements import ColumnElement
-from sqlalchemy.sql.expression import Select
+from sqlalchemy.sql.expression import CompoundSelect, Select
 
 from scinr.newton.exceptions import GraphConnectionError, NavigationError
 from scinr.newton.graph.identity import decode_key
@@ -197,15 +197,34 @@ class _SqlRuntime:
         )
 
     @staticmethod
-    def _in_document_path(path: str, key_column: Any) -> ColumnElement[bool]:
+    def _with_descendants(start: Select | CompoundSelect, name: str) -> CompoundSelect:
+        """The documents of *start* plus the ``latest`` ones below them through ``IS_COMPOSED_OF``."""
+        doc = T.documents
+        below = reached(
+            walk(start, max_hops=UNBOUNDED_HOPS, types=("IS_COMPOSED_OF",), name=f"{name}_dd"),
+            "Document",
+            name=f"{name}_ddr",
+        )
+        descendants = sa.select(
+            sa.literal("Document", sa.Text).label("label"), below.c.key.label("key")
+        ).where(below.c.key.in_(sa.select(doc.c._key).where(doc.c.latest == sa.true())))
+        return sa.union(start, descendants)
+
+    @classmethod
+    def _in_document_path(
+        cls, path: str, key_column: Any, include_descendants: bool = False
+    ) -> ColumnElement[bool]:
         """``EXISTS { MATCH (n)<-[:HAS_STRUCTURE|HAS_CHILD*1..]-(:Document {path: $p}) }``.
 
-        *key_column* holds the id of a structure node.
+        *key_column* holds the id of a structure node. With *include_descendants* the documents
+        below *path* (``IS_COMPOSED_OF``, ``latest`` only) count as well.
         """
         doc = T.documents
-        start = sa.select(
+        start: Select | CompoundSelect = sa.select(
             sa.literal("Document", sa.Text).label("label"), doc.c._key.label("key")
         ).where(doc.c.path == path)
+        if include_descendants:
+            start = cls._with_descendants(start, "in_doc")
         cte = walk(
             start,
             max_hops=UNBOUNDED_HOPS,
@@ -215,7 +234,7 @@ class _SqlRuntime:
         return key_column.in_(sa.select(reached(cte, "StructureNode", name="in_doc_r").c.key))
 
     @staticmethod
-    def _instances_from(documents_start: Select, depth: int, name: str) -> Select:
+    def _instances_from(documents_start: Select | CompoundSelect, depth: int, name: str) -> Select:
         """Keys of the ``ModelInstance`` nodes extracted from the given documents.
 
         ``(doc)-[:HAS_STRUCTURE|HAS_CHILD*1..]->(:StructureNode)-[:HAS_EXTRACTION]->
@@ -248,11 +267,15 @@ class _SqlRuntime:
         )
         return sa.select(contained.c.key)
 
-    def _instances_of_path(self, path: str, depth: int) -> Select:
+    def _instances_of_path(
+        self, path: str, depth: int, include_descendants: bool = False
+    ) -> Select:
         """:meth:`_instances_from` the documents at *path* (any tenant and version)."""
-        start = sa.select(
+        start: Select | CompoundSelect = sa.select(
             sa.literal("Document", sa.Text).label("label"), T.documents.c._key.label("key")
         ).where(T.documents.c.path == path)
+        if include_descendants:
+            start = self._with_descendants(start, "by_path")
         return self._instances_from(start, depth, "by_path")
 
     def _order_by_property(self, table: Any, field: str, *, desc: bool = False) -> list[Any]:
