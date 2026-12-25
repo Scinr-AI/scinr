@@ -1,0 +1,58 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  lint:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v7
+      # Only the files the PR touches: the tree still has older findings, so a whole-tree check would always fail.
+      - name: ruff on changed files
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          git diff --name-only --diff-filter=ACMR "$BASE...HEAD" -- '*.py' > "$RUNNER_TEMP/changed"
+          mapfile -t files < "$RUNNER_TEMP/changed"
+          if [ ${#files[@]} -eq 0 ]; then echo "no Python files changed"; exit 0; fi
+          uvx ruff@0.15.20 check --force-exclude "${files[@]}"
+          uvx ruff@0.15.20 format --check --force-exclude "${files[@]}"
+
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: unit, args: tests/unit }
+          # Slow: run in parallel. Some test ids come from sets, so workers need the same hash seed to collect alike.
+          - { name: sql, args: tests/sql -n auto }
+          # Everything else, so a new test folder is picked up without editing this file.
+          - { name: rest, args: tests --ignore=tests/unit --ignore=tests/sql }
+    name: test (${{ matrix.name }})
+    env:
+      PYTHONHASHSEED: "0"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+        with:
+          enable-cache: true
+      - run: uv sync --frozen --all-extras
+      # Suites that need Neo4j, MongoDB or Postgres containers are left out here.
+      - run: uv run --frozen --all-extras --with pytest-xdist==3.9.0 pytest -q -m "not integration and not sql_rls" ${{ matrix.args }}
