@@ -42,7 +42,7 @@ jobs:
         include:
           - { name: unit, args: tests/unit }
           # Slow: run in parallel. Some test ids come from sets, so workers need the same hash seed to collect alike.
-          - { name: sql, args: tests/sql -n auto }
+          - { name: sql, args: "tests/sql -n auto --deselect tests/sql/test_blobs.py::test_memory_peak_is_bounded" }
           # Everything else, so a new test folder is picked up without editing this file.
           - { name: rest, args: tests --ignore=tests/unit --ignore=tests/sql }
     name: test (${{ matrix.name }})
@@ -56,3 +56,7 @@ jobs:
       - run: uv sync --frozen --all-extras
       # Suites that need Neo4j, MongoDB or Postgres containers are left out here.
       - run: uv run --frozen --all-extras --with pytest-xdist==3.9.0 pytest -q -m "not integration and not sql_rls" ${{ matrix.args }}
+      # It measures the memory of the whole process, so it gets a process of its own. In a parallel worker it read
+      # 3.2 MiB against its 3 MiB limit; on its own it reads about 2.2 MiB.
+      - if: matrix.name == 'sql'
+        run: uv run --frozen --all-extras pytest -q tests/sql/test_blobs.py::test_memory_peak_is_bounded
